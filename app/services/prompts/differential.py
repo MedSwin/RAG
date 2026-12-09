@@ -50,3 +50,23 @@ SCHEMA = {
     },
     "required": ["most_likely", "expanded", "cant_miss"],
 }
+
+PROBLEM_SYSTEM = """You turn a clinical case into a search query for medical literature. Return JSON only.
+representation: one sentence in the style of a problem representation, for example
+'78 year old man with melena and frequent stools after recent cardiac surgery', using only facts in the case.
+key_findings: the 2 to 4 most diagnostically specific findings or conditions, each one to three words,
+spelled out in standard medical terms with no abbreviations (for example 'melena', 'aortic stenosis',
+'coronary artery bypass'). No narrative words, no times, no drug doses, no age or sex.
+candidate_diagnoses: the 3 to 5 diagnoses you would consider first, as standard names (for example
+'periprosthetic femoral fracture'), including at least one dangerous one. They are search terms for
+evidence, not a conclusion."""
+
+PROBLEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "representation": {"type": "string"},
+        "key_findings": {"type": "array", "items": {"type": "string"}},
+        "candidate_diagnoses": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["representation", "key_findings", "candidate_diagnoses"],
+}

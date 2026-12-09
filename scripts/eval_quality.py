@@ -228,6 +228,7 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
     out = {
         "query": query,
         "abstained": abstained,
+        "exact_answer": art.get("exact_answer"),
         "action": pol.get("action"),
         "answer": (d.get("answer") or "")[:600],
         "wall_s": round(wall, 1),
@@ -330,7 +331,9 @@ def main() -> int:
                 for row, (_, _, q) in zip(ans_rows, jobs):
                     if q["question_type"] == "yesno" and "error" not in row:
                         row["truth"] = str(q["exact_answer"]).strip().lower()
-                        row["pred"] = yes_no(row["answer"])
+                        exact = row.get("exact_answer")
+                        exact = exact[0] if isinstance(exact, list) and exact else exact
+                        row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
                 with ThreadPoolExecutor(workers) as ex:
                     un_rows = list(ex.map(lambda t: ask(client, pipeline, t, None, None, args.facets), UNANSWERABLE[: args.n_unanswerable]))
                 results["pipelines"][pipeline] = {

@@ -132,12 +132,30 @@ RULES: Tuple[RedFlagRule, ...] = (
 )
 
 
+_NEGATION = re.compile(
+    r"\b(?:no|not|nil|denies|denied|denying|without|negative for|absent|free of|ruled out|no history of|no evidence of)\b"
+    r"(?:\W+\w+){0,3}\W*$",
+    re.I,
+)
+
+
+def _present(pattern: str, body: str) -> bool:
+    """True when the pattern appears in the text and at least one match is not negated.
+
+    "No head trauma or loss of consciousness" must not raise a syncope reminder.
+    """
+    for match in re.finditer(pattern, body, re.I):
+        if not _NEGATION.search(body[max(0, match.start() - 40) : match.start()]):
+            return True
+    return False
+
+
 def check_red_flags(text: str) -> List[Dict[str, object]]:
     """Return the must-not-miss reminders whose wording appears in ``text``."""
     body = text or ""
     alerts: List[Dict[str, object]] = []
     for rule in RULES:
-        if all(any(re.search(p, body, re.I) for p in group) for group in rule.all_of):
+        if all(any(_present(p, body) for p in group) for group in rule.all_of):
             alerts.append(
                 {
                     "rule_id": rule.rule_id,

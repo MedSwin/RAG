@@ -99,9 +99,16 @@ def test_checklist_adds_only_diagnoses_the_model_missed():
     assert all(i.source == "checklist" for i in tiers["cant_miss"])
 
 
-def test_presentation_facet_uses_only_the_most_specific_terms():
-    facet = presentation_facet(
-        "A 54 year old man presents with three days of progressive exertional dyspnoea, orthopnoea, bilateral ankle oedema and "
-        "a raised jugular venous pressure after a recent viral illness"
-    )
-    assert 0 < len(facet.keywords) <= 6
+def test_presentation_facet_uses_the_named_findings_and_caps_them():
+    facet = presentation_facet("A long case note about a patient", ["Melena", " aortic stenosis ", "", "a", "b", "c", "d"])
+    assert facet.keywords == ["melena", "aortic stenosis", "a", "b"]
+
+
+def test_presentation_facet_without_findings_has_no_terms():
+    assert presentation_facet("transferred reportedly yesterday").keywords == []
+
+
+def test_negated_red_flag_wording_does_not_fire():
+    assert not any(a["rule_id"] == "rf-syncope" for a in check_red_flags("Fell. No head trauma or loss of consciousness."))
+    assert not check_red_flags("Denies chest pain.")
+    assert any(a["rule_id"] == "rf-syncope" for a in check_red_flags("Collapsed at home with brief loss of consciousness."))

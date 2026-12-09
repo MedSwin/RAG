@@ -27,10 +27,11 @@ from pydantic import BaseModel, Field
 
 from app.agents.base import prioritize_passages
 from app.core.config import settings
-from app.medswin.topical import key_terms, term_weight, topical_facet
+from app.medswin.topical import topical_coverage, topical_facet
 from app.safety.grounding import GroundingChecker, split_sentences
 from app.safety.redflags import REVIEWED, check_red_flags, merge_alerts
 from app.safety.verifier import get_verifier
+from app.schemas.evidence import QuerySpec
 from app.schemas.traces import AuditTrace, ToolCall
 from app.services.medswin.governance import redact_phi_text
 from app.services.prompts import differential as prompt
@@ -44,7 +45,7 @@ DISCLAIMER = (
 )
 INSUFFICIENT = "The retrieved evidence is not sufficient to rank a differential for this presentation."
 _LOCAL_BACKENDS = {"medswin_local", "local_http"}
-_MAX_PASSAGES = 8
+_MAX_PASSAGES = 10
 _PASSAGE_CHARS = 900
 _LOCAL_PASSAGES = 3
 _LOCAL_PASSAGE_CHARS = 700
@@ -81,6 +82,7 @@ class DifferentialResponse(BaseModel):
     degraded_mode: Dict[str, bool] = Field(default_factory=dict)
     timing_ms: Dict[str, float] = Field(default_factory=dict)
     generator_profile: Optional[str] = None
+    gate: Dict[str, Any] = Field(default_factory=dict)
 
 
 def _norm(name: str) -> str:
@@ -105,15 +107,17 @@ def _strings(value: Any) -> List[str]:
     return []
 
 
-def presentation_facet(presentation: str):
-    """The topical facet over the presentation's most specific terms.
+def presentation_facet(presentation: str, findings: Optional[Sequence[str]] = None):
+    """The topical facet for a case.
 
-    A case write-up has far more terms than a one-line question, so requiring all of them to
-    appear in the evidence would withhold every case. The six most specific terms stand in.
+    Raw case notes are mostly narrative ('transferred', 'reportedly', 'yesterday'), so their words
+    say nothing about whether the evidence is on topic. When the model has named the key findings
+    those are used (at most four). Without them the facet has no terms and the decision rests on
+    the reranker's score alone.
     """
     facet = topical_facet(presentation, settings.SUFF_TOPICAL_THRESHOLD)
-    ranked = sorted(facet.keywords, key=lambda t: (-term_weight(t), -len(t)))[:6]
-    return facet.model_copy(update={"keywords": ranked})
+    terms = [t.strip().lower() for t in (findings or []) if str(t or "").strip()][:4]
+    return facet.model_copy(update={"keywords": terms})
 
 
 def build_items(
@@ -226,23 +230,35 @@ class DifferentialService:
         response = DifferentialResponse(trace_id=trace_id, red_flag_alerts=alerts)
         tiers: Dict[str, List[DifferentialItem]] = {"most_likely": [], "expanded": [], "cant_miss": []}
         try:
-            spec = await self.o.normalizer.normalize(presentation, trace)
-            spec.facets = [presentation_facet(presentation)]
-            bundle, _check = await self.o._retrieve_with_sufficiency(
-                query=presentation,
-                query_spec=spec,
-                org_id=org_id,
-                patient_id=patient_id,
-                constraints={"source_policy": "ANY"},
-                trace=trace,
+            representation, findings, candidates = await self._represent(presentation)
+            # Evidence is fetched for each hypothesis, the way i-MedRAG and MAI-DxO iterate, and for
+            # the leading findings, so each candidate is ranked against passages about it.
+            queries = list(dict.fromkeys(candidates[:5] + findings[:2])) or [representation]
+            passages, decision = await self._gather(queries, presentation, org_id, patient_id, trace, findings)
+            strength_basis = sorted(passages, key=lambda p: -(p.calibrated_score or 0.0))
+            # The differential lists hypotheses, each tied to a cited passage. It does not recommend
+            # treatment, so unresolved "caution" conflicts between literature passages (the clinical
+            # gate's veto) do not apply. What matters is whether the evidence is on topic.
+            strength = topical_coverage(
+                presentation_facet(presentation).model_copy(update={"keywords": []}),
+                strength_basis,
+                settings.SUFF_T_INCLUSION,
             )
-            decision = bundle.policy_decision
-            if decision is None or not decision.passed:
+            response.gate = {
+                "gate_passed": decision.passed if decision else None,
+                "gate_reason": decision.reason if decision else None,
+                "topical_probability": round(strength.coverage_probability, 3),
+                "threshold": strength.threshold,
+                "search_queries": queries,
+                "representation": representation,
+                "top_scores": [round(p.calibrated_score or 0.0, 3) for p in strength_basis[:5]],
+            }
+            if strength.status != "satisfied":
                 response.abstained = True
                 response.reason = INSUFFICIENT
                 response.generator_profile = None
             else:
-                tiers, raw_extra = await self._generate(presentation, bundle, response, degraded)
+                tiers, raw_extra = await self._generate(presentation, passages, response, degraded)
                 response.next_best_tests = raw_extra.get("next_best_tests", [])
                 response.missing_information = raw_extra.get("missing_information", [])
                 if not any(tiers.values()):
@@ -269,10 +285,79 @@ class DifferentialService:
         await self.o._persist_trace(trace, org_id, degraded)
         return response
 
-    async def _generate(self, presentation, bundle, response, degraded):
+    async def _call(self, messages, schema, temperature, max_tokens: int):
+        """One model call, retried: a router sometimes returns an empty completion, and a reasoning
+        model can spend a small token budget before it writes anything."""
+        last: Optional[Exception] = None
+        for _ in range(3):
+            try:
+                return await self.o.supervisor.call_llm(
+                    messages, json_schema=schema, temperature=temperature, max_tokens=max_tokens
+                )
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+        raise last  # type: ignore[misc]
+
+    async def _gather(self, queries, presentation, org_id, patient_id, trace, findings):
+        """Retrieve per query and merge by best score.
+
+        Each query is a single key finding. A reranker scores one finding against the literature
+        far higher than a sentence mixing age, history and findings, and a differential needs
+        evidence for each candidate cause, not for the case as a whole. The query specification is
+        built directly so no model call is needed for it.
+        """
+        per_query: List[List[Any]] = []
+        decision = None
+        for query in queries:
+            spec = QuerySpec(canonical_terms=[query], facets=[presentation_facet(presentation, [])])
+            bundle, _check = await self.o._retrieve_with_sufficiency(
+                query=query,
+                query_spec=spec,
+                org_id=org_id,
+                patient_id=patient_id,
+                constraints={"source_policy": "ANY"},
+                trace=trace,
+            )
+            decision = decision or bundle.policy_decision
+            per_query.append(sorted(bundle.passages, key=lambda p: -(p.calibrated_score or 0.0)))
+        # Round robin, so every query contributes before any one of them fills the prompt.
+        ordered: List[Any] = []
+        seen: set = set()
+        for rank in range(max((len(q) for q in per_query), default=0)):
+            for passages in per_query:
+                if rank < len(passages) and passages[rank].chunk_id not in seen:
+                    seen.add(passages[rank].chunk_id)
+                    ordered.append(passages[rank])
+        return ordered, decision
+
+    async def _represent(self, presentation: str) -> tuple[str, List[str], List[str]]:
+        """A one-sentence problem representation and its key findings, used to search.
+
+        A reranker scores a whole case note poorly against literature passages; a short problem
+        representation is how MAI-DxO, Glass and clinicians themselves frame a search. If the model
+        call fails the first 400 characters of the case stand in, with no key findings.
+        """
+        try:
+            reply = await self._call(
+                [{"role": "system", "content": prompt.PROBLEM_SYSTEM}, {"role": "user", "content": presentation[:3000]}],
+                prompt.PROBLEM_SCHEMA,
+                0.0,
+                2048,
+            )
+            data = extract_json_object(str(reply.get("content") or ""))
+            rep = str((data or {}).get("representation") or "").strip()
+            findings = _strings((data or {}).get("key_findings"))
+            candidates = _strings((data or {}).get("candidate_diagnoses"))
+            if rep:
+                return rep, findings, candidates
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Problem representation failed: %s", exc)
+        return presentation[:400], [], []
+
+    async def _generate(self, presentation, passages, response, degraded):
         local = getattr(self.o.supervisor, "backend", "") in _LOCAL_BACKENDS
         limit, chars = (_LOCAL_PASSAGES, _LOCAL_PASSAGE_CHARS) if local else (_MAX_PASSAGES, _PASSAGE_CHARS)
-        shown = prioritize_passages(list(bundle.passages))[:limit]
+        shown = list(passages)[:limit]
         by_id = {p.chunk_id: (p.text or "")[:chars] for p in shown}
         evidence = "\n\n".join(f"[{cid}] {text}" for cid, text in by_id.items())
         user = (
@@ -280,10 +365,11 @@ class DifferentialService:
             f"Valid chunk_ids: {', '.join(by_id)}\n\n"
             "Return the differential as JSON with most_likely, expanded, cant_miss, next_best_tests, missing_information."
         )
-        reply = await self.o.supervisor.call_llm(
+        reply = await self._call(
             [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": user}],
-            json_schema=prompt.SCHEMA,
-            temperature=0.2,
+            prompt.SCHEMA,
+            0.2,
+            6000,
         )
         try:
             raw = extract_json_object(str(reply.get("content") or ""))
