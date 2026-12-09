@@ -146,6 +146,13 @@ class Settings(BaseSettings):
     SUFF_MAX_CONTRADICTIONS: int = 0
     SUFF_MIN_MARGINAL_UTILITY: float = 0.0002
     SUFF_BOOTSTRAP_N: int = 64
+    # Factual literature questions are judged on topical evidence, not CPG/SAFETY facets.
+    TOPICAL_GATE_ENABLED: bool = True
+    # MiniCheck-Flan-T5-Large checks each answer sentence against the evidence (about 3 GB).
+    CLAIM_VERIFIER_ENABLED: bool = False
+    CLAIM_VERIFIER_PATH: str = "./models/MiniCheck-Flan-T5-Large"
+    CLAIM_VERIFIER_MIN_SUPPORT: float = 0.5
+    SUFF_TOPICAL_THRESHOLD: float = 0.60
     DEFAULT_CLINICAL_SCOPE: str = "clinician_cds"
     RERANK_CALIBRATION_PATH: str = "./data/calibration/rerank.json"
     AGENT_RELIABILITY_PATH: str = "./data/calibration/agents.json"

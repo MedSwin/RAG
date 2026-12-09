@@ -86,3 +86,35 @@ async def test_synthesis_keeps_a_grounded_answer_unchanged():
     assert artifact.abstained is False
     assert provenance.unsupported_claims == []
     assert "approved for smallpox" in rendered
+
+
+def test_verify_answer_drops_sentences_the_verifier_rejects():
+    from app.safety.grounding import verify_answer
+
+    data = {
+        "answer": "Endostatin is an antiangiogenic factor. Endostatin promotes new blood vessel formation. Consult a clinician.",
+        "contraindications_risks": ["Apixaban is contraindicated in all patients over 70."],
+    }
+    table = {
+        "Endostatin is an antiangiogenic factor.": 0.97,
+        "Endostatin promotes new blood vessel formation.": 0.03,
+        "Apixaban is contraindicated in all patients over 70.": 0.04,
+    }
+
+    def scorer(evidence, claims):
+        assert "Consult a clinician." not in claims
+        return [table[c] for c in claims]
+
+    out, removed = verify_answer(data, ["Endostatin is antiangiogenic."], scorer, 0.5)
+    assert out["answer"] == "Endostatin is an antiangiogenic factor. Consult a clinician."
+    assert out["contraindications_risks"] == []
+    assert {r["field"] for r in removed} == {"answer", "contraindications_risks"}
+    assert all(r["reason"] == "claim_verifier" for r in removed)
+
+
+def test_verify_answer_keeps_everything_when_the_verifier_is_unavailable():
+    from app.safety.grounding import verify_answer
+
+    data = {"answer": "Endostatin is an antiangiogenic factor in tumours."}
+    out, removed = verify_answer(data, ["text"], lambda e, c: None, 0.5)
+    assert out == data and removed == []

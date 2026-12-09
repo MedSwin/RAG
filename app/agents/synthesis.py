@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -11,13 +12,15 @@ from app.agents.base import (
     _make_room_for_new_drug,
     prioritize_passages,
 )
+from app.core.config import settings
 from app.schemas.evidence import AnswerArtifact, AnswerProvenance, CandidatePassage, EvidenceBundle
 from app.schemas.facets import FacetCoverage
 from app.services.adapters.llm import LLMClient
 from app.services.medswin.governance import ensure_cds_language, lead_with_caution, redact_phi_text
 from app.services.prompts import answer as answer_prompt
 from app.services.prompts.structured import extract_json_object
-from app.safety.grounding import ground_answer
+from app.safety.grounding import ground_answer, verify_answer
+from app.safety.verifier import get_verifier
 
 UNGROUNDED_ANSWER = (
     "The model's answer named doses or drugs that the accepted evidence does not contain, "
@@ -288,6 +291,12 @@ class SynthesisAgent:
             original_answer = str(answer_data.get("answer") or "").strip()
             answer_data, report = ground_answer(answer_data, shown_texts, [query])
             removed = report.removed
+            if settings.CLAIM_VERIFIER_ENABLED and str(answer_data.get("answer") or "").strip():
+                verifier = get_verifier()
+                answer_data, unsupported = await asyncio.to_thread(
+                    verify_answer, answer_data, shown_texts, verifier.support, settings.CLAIM_VERIFIER_MIN_SUPPORT
+                )
+                removed = removed + unsupported
             if original_answer and not str(answer_data.get("answer") or "").strip():
                 answer_data = {"answer": UNGROUNDED_ANSWER, "insufficient_evidence": True}
         rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids)

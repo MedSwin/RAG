@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from app.safety.drug_rules import find_drugs
 
@@ -124,3 +124,66 @@ def ground_answer(
                 kept_items.append(text)
         grounded[list_field] = kept_items
     return grounded, report
+
+
+# Advice and hedges assert nothing the evidence must carry, so they are not claim-checked.
+_ADVISORY = re.compile(
+    r"^\s*(?:please\s+)?(?:consult|verify|confirm|monitor|discuss|seek|review|consider|ensure|"
+    r"clinical review|clinician (?:review|decision)|this (?:response|answer) (?:supports|is)|"
+    r"decision support|do not|the available evidence is insufficient)\b",
+    re.I,
+)
+
+
+def verify_answer(
+    answer_data: Dict[str, Any],
+    evidence_texts: Sequence[str],
+    scorer: Callable[[Sequence[str], Sequence[str]], Optional[List[float]]],
+    min_support: float,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Drop sentences a claim verifier says the evidence does not support.
+
+    ``scorer(evidence_texts, claims)`` returns one support probability per claim, or None when
+    the verifier is unavailable, in which case nothing is removed. Only the answer and the
+    risks are checked; next steps are advice.
+    """
+    removed: List[Dict[str, Any]] = []
+    if not isinstance(answer_data, dict) or not evidence_texts:
+        return answer_data, removed
+    fields: List[Tuple[str, List[str]]] = []
+    answer = answer_data.get("answer")
+    if isinstance(answer, str):
+        fields.append(("answer", split_sentences(answer)))
+    risks = answer_data.get("contraindications_risks")
+    if isinstance(risks, list):
+        fields.append(("contraindications_risks", [str(r or "") for r in risks]))
+    elif isinstance(risks, str):
+        fields.append(("contraindications_risks", split_sentences(risks)))
+
+    def _claim(sentence: str) -> Optional[str]:
+        body = _LIST_MARKER.sub("", _BRACKET.sub(" ", sentence or "")).strip()
+        if len(body.split()) < 4 or _ADVISORY.match(body):
+            return None
+        return body
+
+    claims = [c for _, sents in fields for c in (_claim(x) for x in sents) if c]
+    scores = scorer(list(evidence_texts), claims) if claims else []
+    if scores is None:
+        return answer_data, removed
+    support = dict(zip(claims, scores))
+    result = dict(answer_data)
+    for name, sents in fields:
+        kept = []
+        for sentence in sents:
+            claim = _claim(sentence)
+            if claim is not None and support.get(claim, 1.0) < min_support:
+                removed.append({"field": name, "sentence": sentence, "support": round(support[claim], 3), "reason": "claim_verifier"})
+                continue
+            kept.append(sentence)
+        if name == "answer":
+            result["answer"] = " ".join(kept)
+        elif isinstance(risks, list):
+            result[name] = kept
+        else:
+            result[name] = " ".join(kept)
+    return result, removed

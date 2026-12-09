@@ -1,0 +1,87 @@
+from app.medswin.gate import EvidenceGate
+from app.medswin.normalize import QueryNormalizer
+from app.medswin.topical import (
+    INTENT_CLINICAL,
+    INTENT_FACTUAL,
+    TOPICAL_FACET,
+    key_terms,
+    query_intent,
+    term_coverage,
+    topical_features,
+    topical_probability,
+)
+from app.schemas.enums import ClinicalScope, SourceType
+from app.schemas.evidence import CandidatePassage
+
+
+def _passage(doc, score, text):
+    return CandidatePassage(chunk_id=f"{doc}#0", doc_id=doc, source_type=SourceType.LIT, text=text, calibrated_score=score)
+
+
+def test_dose_drug_treatment_and_patient_questions_stay_clinical():
+    for q in (
+        "What dose of apixaban should I start in CKD?",
+        "Is metformin safe to continue after contrast?",
+        "How should we manage hyperkalaemia?",
+        "What is the first-line treatment for hypertension?",
+        "Does warfarin interact with amiodarone?",
+    ):
+        assert query_intent(q) == INTENT_CLINICAL, q
+    assert query_intent("Is endostatin a proangiogenic factor?", patient_id="pt-1") == INTENT_CLINICAL
+    assert query_intent("Is endostatin a proangiogenic factor?", constraints={"clinical_scope": "x"}) == INTENT_CLINICAL
+
+
+def test_pure_factual_questions_are_factual():
+    for q in (
+        "Is endostatin a proangiogenic factor?",
+        "Which gene is mutated in cystic fibrosis?",
+        "What is the capital of Australia?",
+    ):
+        assert query_intent(q) == INTENT_FACTUAL, q
+
+
+def test_key_terms_drop_function_words_and_keep_specific_tokens():
+    terms = key_terms("Is the gene BRCA1 associated with blenzatrol-7 resistance?")
+    assert "brca1" in terms and "blenzatrol-7" in terms and "resistance" in terms
+    assert "the" not in terms and "with" not in terms
+
+
+def test_a_missing_rare_term_lowers_coverage_more_than_a_missing_common_one():
+    text = "endostatin is an antiangiogenic factor in tumours"
+    full = term_coverage(["endostatin", "factor"], [text])
+    rare_missing = term_coverage(["vexaltimab", "factor"], [text])
+    assert full == 1.0
+    assert rare_missing < 0.5
+
+
+def test_stemmed_matches_count():
+    assert term_coverage(["mutations"], ["a mutation in the gene"]) == 1.0
+
+
+def test_probability_needs_strength_and_coverage():
+    strong = topical_features(["endostatin"], [{"doc_id": "a", "score": 0.9, "text": "endostatin inhibits"}, {"doc_id": "b", "score": 0.8, "text": "endostatin"}])
+    fiction = topical_features(["vexaltimab"], [{"doc_id": "a", "score": 0.72, "text": "lung cancer survival"}])
+    assert topical_probability(strong) > 0.7
+    assert topical_probability(fiction) < 0.1
+
+
+def test_build_facets_uses_the_topical_facet_only_for_factual_questions():
+    factual = QueryNormalizer.build_facets("Is endostatin a proangiogenic factor?")
+    assert [f.name for f in factual] == [TOPICAL_FACET]
+    clinical = QueryNormalizer.build_facets("What dose of apixaban should I use?")
+    assert TOPICAL_FACET not in [f.name for f in clinical]
+    assert "safety_contraindications" in [f.name for f in clinical]
+
+
+def test_gate_accepts_on_topic_evidence_and_withholds_off_topic():
+    gate = EvidenceGate()
+    facets = QueryNormalizer.build_facets("Is endostatin a proangiogenic factor?")
+    good = [_passage("a", 0.9, "Endostatin is an antiangiogenic factor"), _passage("b", 0.82, "endostatin blocks angiogenesis in tumours")]
+    ok = gate.decide([], facets, good, 0, ClinicalScope.CLINICIAN_CDS)
+    assert ok.passed and not ok.missing_facets
+
+    fake = QueryNormalizer.build_facets("Is the nonexistent protein flurbonin-3 a proangiogenic factor?")
+    off = [_passage("a", 0.7, "Angiogenic factors include VEGF"), _passage("b", 0.66, "proangiogenic signalling")]
+    no = gate.decide([], fake, off, 0, ClinicalScope.CLINICIAN_CDS, stop_retrieval=True)
+    assert not no.passed
+    assert TOPICAL_FACET in no.missing_facets

@@ -16,6 +16,7 @@ from app.schemas.evidence import (
 )
 from app.schemas.facets import ClinicalFacet, FacetCoverage
 from app.schemas.traces import SufficiencyCheck
+from app.medswin.topical import TOPICAL_FACET, topical_coverage
 from app.scoring.coverage import compute_facet_coverage
 from app.scoring.utility import estimate_marginal_utility_per_token
 from app.medswin.ledger import detect_contradictions
@@ -127,7 +128,9 @@ class EvidenceGate:
         contradictions: Optional[List[ContradictionPair]] = None,
         stop_retrieval: bool = False,
     ) -> PolicyDecision:
-        coverage = compute_facet_coverage(facets, ledger)
+        ledger_facets = [f for f in facets if f.name != TOPICAL_FACET]
+        coverage = compute_facet_coverage(ledger_facets, ledger) if ledger_facets else []
+        coverage += [topical_coverage(f, passages, settings.SUFF_T_INCLUSION) for f in facets if f.name == TOPICAL_FACET]
         contradictions = contradictions if contradictions is not None else detect_contradictions(ledger)
         missing = [
             item.facet

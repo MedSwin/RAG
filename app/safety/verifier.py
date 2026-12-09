@@ -1,0 +1,145 @@
+"""Sentence-level claim verification with MiniCheck-Flan-T5-Large.
+
+MiniCheck (Tang et al., EMNLP 2024) is a 0.8B model that reads a document and one claim and
+returns the probability that the document supports the claim. On LLM-AggreFact it matches
+GPT-4-class checkers at a small fraction of the cost. The rule-based grounding check catches
+invented numbers and drug names; this catches a fluent sentence whose meaning the evidence
+does not carry.
+
+Input format, from the model's own inference code: ``"predict: " + document + </s> + claim``;
+the decoder is started with token 0 and the logits at ids 3 and 209 are softmaxed, id 209
+being "supported". Long evidence is split into chunks of about 400 words and a claim is scored
+against each chunk; the best chunk wins.
+
+The model is loaded lazily and only when ``CLAIM_VERIFIER_ENABLED`` is true and the weights
+exist. If loading fails the verifier reports itself unavailable and the caller keeps the
+rule-based result; it never blocks an answer.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from pathlib import Path
+from typing import Any, List, Optional, Sequence
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+_LABEL_IDS = (3, 209)
+_CHUNK_WORDS = 400
+_MAX_INPUT_TOKENS = 1024
+
+
+def chunk_passages(texts: Sequence[str], words_per_chunk: int = _CHUNK_WORDS) -> List[str]:
+    """Pack passages into chunks of about words_per_chunk words without splitting a passage
+    unless one alone is longer than a chunk."""
+    chunks: List[str] = []
+    current: List[str] = []
+    count = 0
+    for text in texts:
+        words = (text or "").split()
+        if not words:
+            continue
+        if len(words) > words_per_chunk:
+            if current:
+                chunks.append(" ".join(current))
+                current, count = [], 0
+            for i in range(0, len(words), words_per_chunk):
+                chunks.append(" ".join(words[i : i + words_per_chunk]))
+            continue
+        if count + len(words) > words_per_chunk and current:
+            chunks.append(" ".join(current))
+            current, count = [], 0
+        current.append(" ".join(words))
+        count += len(words)
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
+
+
+class ClaimVerifier:
+    def __init__(self, path: Optional[str] = None):
+        self.path = Path(path or settings.CLAIM_VERIFIER_PATH)
+        self._lock = threading.Lock()
+        self._model: Any = None
+        self._tokenizer: Any = None
+        self._device: Any = None
+        self._failed = False
+
+    @property
+    def available(self) -> bool:
+        return bool(settings.CLAIM_VERIFIER_ENABLED) and not self._failed and self.path.exists()
+
+    def _load(self) -> bool:
+        if self._model is not None:
+            return True
+        if not self.available:
+            return False
+        with self._lock:
+            if self._model is not None:
+                return True
+            try:
+                import torch
+                from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+                device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+                self._tokenizer = AutoTokenizer.from_pretrained(str(self.path))
+                # fp32: T5 overflows in fp16. About 3 GB.
+                self._model = AutoModelForSeq2SeqLM.from_pretrained(str(self.path)).to(device).eval()
+                self._device = device
+                return True
+            except Exception as exc:  # noqa: BLE001 - verifier must never block an answer
+                logger.warning("Claim verifier unavailable: %s", exc)
+                self._failed = True
+                self._model = None
+                return False
+
+    def support(self, evidence_texts: Sequence[str], claims: Sequence[str]) -> Optional[List[float]]:
+        """Best-chunk support probability for each claim, or None when the model is unavailable."""
+        if not claims:
+            return []
+        chunks = chunk_passages(evidence_texts)
+        if not chunks or not self._load():
+            return None
+        import torch
+
+        pairs = [(chunk, claim) for claim in claims for chunk in chunks]
+        eos = self._tokenizer.eos_token
+        scores: List[float] = []
+        batch = 8
+        with torch.inference_mode():
+            for i in range(0, len(pairs), batch):
+                part = pairs[i : i + batch]
+                enc = self._tokenizer(
+                    ["predict: " + eos.join([doc, claim]) for doc, claim in part],
+                    max_length=_MAX_INPUT_TOKENS,
+                    truncation=True,
+                    padding=True,
+                    return_tensors="pt",
+                ).to(self._device)
+                start = torch.zeros((enc["input_ids"].size(0), 1), dtype=torch.long, device=self._device)
+                logits = self._model(**enc, decoder_input_ids=start).logits.squeeze(1)
+                probs = torch.softmax(logits[:, list(_LABEL_IDS)].float(), dim=-1)[:, 1]
+                scores.extend(probs.cpu().tolist())
+        per_claim = len(chunks)
+        return [max(scores[k * per_claim : (k + 1) * per_claim]) for k in range(len(claims))]
+
+
+_VERIFIER: Optional[ClaimVerifier] = None
+
+
+def get_verifier() -> ClaimVerifier:
+    global _VERIFIER
+    if _VERIFIER is None:
+        _VERIFIER = ClaimVerifier()
+    return _VERIFIER
+
+
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\[])")
+
+
+def verifiable_sentences(text: str) -> List[str]:
+    return [s.strip() for s in _SENTENCE.split(text or "") if len(s.split()) >= 4]
