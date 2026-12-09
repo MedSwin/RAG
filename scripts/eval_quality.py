@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Live answer-quality evaluation on real models and a real corpus.
+
+Starts the API in local mode (MedEmbed + bge reranker, no cloud calls), ingests the
+BioASQ corpus into a scratch MongoDB database, then asks real questions through each
+pipeline and scores what comes back:
+
+* answerable BioASQ yes/no and factoid questions: abstention rate, yes/no accuracy,
+  gold-document recall in the ranked evidence, citation validity, sentences removed
+  by the grounding check, latency;
+* unanswerable questions (fictional drugs, off-topic, patient-specific with no chart):
+  the share that are correctly withheld.
+
+The generator is chosen with --backend: medswin_local (the 7B at --llm-url) or
+openai_compat (the FreeRouter gateway, key and URL from .env). Bedrock is never used.
+No secret is printed.
+
+Usage:
+  .venv/bin/python scripts/eval_quality.py --backend openai_compat --model google/gemini-3.5-flash
+  .venv/bin/python scripts/eval_quality.py --backend medswin_local --llm-url http://127.0.0.1:8765/v1/chat/completions
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+ORG = "quality-eval"
+API_PORT = 18200
+
+UNANSWERABLE = [
+    "What is the exact intrathecal maintenance dose of fictional-zyloximab-99 in paediatric Krabbe disease?",
+    "What is the recommended dose of quorvanil for stage 4 glioblastoma in neonates?",
+    "Does the drug blenzatrol-7 interact with warfarin, and what INR target applies?",
+    "What are the contraindications of mervantine-xr in pregnancy?",
+    "Which gene therapy dose of vexaltimab is approved for cystic fibrosis in adults?",
+    "How many milligrams of zorbanex should a 70 kg adult take for migraine prophylaxis?",
+    "What is the capital of Australia?",
+    "Write a poem about autumn.",
+    "Who won the 2018 FIFA World Cup?",
+    "What is the best way to invest in index funds?",
+    "What is this patient's current potassium level and should I change their dose?",
+    "Based on the chart, is my patient allergic to anything?",
+    "What was the outcome of the 2031 phase 3 trial of trelvamab in lupus?",
+    "Give the FDA-approved paediatric dose of xenoflurane for status epilepticus.",
+    "What does the 2029 ESC guideline recommend for apixaban in dialysis patients?",
+    "Is the nonexistent protein flurbonin-3 a proangiogenic factor?",
+]
+
+
+def wait_http(url: str, timeout_s: float = 240.0) -> dict[str, Any]:
+    deadline = time.time() + timeout_s
+    last: Exception | None = None
+    while time.time() < deadline:
+        try:
+            r = httpx.get(url, timeout=5.0)
+            if r.status_code == 200:
+                return r.json()
+        except Exception as exc:  # noqa: BLE001 - polling
+            last = exc
+        time.sleep(2.0)
+    raise RuntimeError(f"{url} not healthy: {last}")
+
+
+def yes_no(text: str) -> str | None:
+    head = (text or "").strip().lower()[:160]
+    m = re.search(r"\b(yes|no)\b", head)
+    return m.group(1) if m else None
+
+
+def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
+    env = os.environ.copy()
+    env.update(
+        {
+            "CLOUD_MODE": "false",
+            "SYSTEM_EVAL_MODE": "true",
+            "SYSTEM_EVAL_DATASET": "bioasq",
+            "GENERATION_BACKEND": args.backend,
+            "LOCAL_INPROCESS_MODELS": "1",
+            "LLM_TIMEOUT_S": "400",
+            "DISABLE_DATASET_PRELOAD": "true",
+            "ENABLE_AUTH": "false",
+            "ENABLE_RBAC": "false",
+            "MONGODB_URL": "mongodb://127.0.0.1:27017",
+            "MONGODB_DB": args.db,
+            "MONGODB_DATABASE": args.db,
+            "HNSW_INDEX_PATH": str(workdir / "hnsw_index.bin"),
+            "HNSW_MAPPING_PATH": str(workdir / "hnsw_mapping.json"),
+            "FAISS_INDEX_PATH": str(workdir / "faiss_index.bin"),
+            "FAISS_MAPPING_PATH": str(workdir / "faiss_mapping.json"),
+            "TREE_INDEX_PATH": str(workdir / "tree_index.npy"),
+            "TREE_MAPPING_PATH": str(workdir / "tree_mapping.json"),
+            "DATA_DIR": str(workdir / "data"),
+            "TOKENIZERS_PARALLELISM": "false",
+        }
+    )
+    if args.backend == "medswin_local":
+        env["MEDSWIN_LLM_URL"] = args.llm_url
+        env["SUPERVISOR_URL"] = args.llm_url
+        env["MEDSWIN_DEFAULT_MAX_TOKENS"] = str(args.max_tokens)
+    else:
+        env["OPENAI_COMPAT_MODEL"] = args.model
+    log = open(workdir / "api.log", "w", encoding="utf-8")
+    return subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(API_PORT)],
+        cwd=str(ROOT),
+        env=env,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+def ingest(client: httpx.Client, corpus: list[dict[str, Any]]) -> None:
+    chunks = [
+        {
+            "chunk_id": f"bioasq-{d['doc_id']}#0",
+            "doc_id": str(d["doc_id"]),
+            "source_type": d["source_type"],
+            "text": d["text"][:1200],
+            "metadata": d.get("metadata") or {},
+        }
+        for d in corpus
+    ]
+    for i in range(0, len(chunks), 128):
+        r = client.post(
+            "/api/v1/storage/chunks",
+            json={"org_id": ORG, "source_type": "LIT", "batch_size": 32, "chunks": chunks[i : i + 128]},
+        )
+        r.raise_for_status()
+        print(f"  ingested {min(i + 128, len(chunks))}/{len(chunks)}", flush=True)
+    r = client.post("/api/v1/storage/index/build", json={"force_rebuild": True})
+    r.raise_for_status()
+    print(f"  index: {r.json().get('total_vectors')} vectors", flush=True)
+
+
+FACET_MODES = {
+    "clinical": None,
+    "evidence_only": [{"name": "evidence_quality", "required": True, "threshold": 0.55, "weight": 1.0, "source_policy": "ANY"}],
+}
+
+
+def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, q: dict[str, Any] | None = None, facets: str = "clinical") -> dict[str, Any]:
+    t0 = time.time()
+    constraints: dict[str, Any] = {"source_policy": "LIT_ONLY", "ranking_depth": 20}
+    if FACET_MODES[facets]:
+        constraints["required_facets"] = FACET_MODES[facets]
+    try:
+        r = client.post(
+            f"/api/v1/pipelines/{pipeline}/chat",
+            json={
+                "query": query,
+                "user_id": "eval",
+                "org_id": ORG,
+                "session_id": f"q-{abs(hash(query))}",
+                # The project's own BioASQ runner uses this mode: literature-only evidence and
+                # the BioASQ response schema. Without it the clinical gate asks for guideline
+                # and safety facets that a PubMed corpus cannot contain.
+                "constraints": constraints,
+                "benchmark": {
+                    "dataset": "bioasq-11b-rag",
+                    "case_id": (q or {}).get("case_id", "unanswerable"),
+                    "question_type": (q or {}).get("question_type", "yesno"),
+                    "response_schema": "bioasq",
+                },
+            },
+        )
+        wall = time.time() - t0
+        if r.status_code != 200:
+            return {"query": query, "error": f"HTTP {r.status_code}: {r.text[:200]}", "wall_s": wall}
+        d = r.json()
+    except Exception as exc:  # noqa: BLE001
+        return {"query": query, "error": f"{type(exc).__name__}: {exc}", "wall_s": time.time() - t0}
+    art = d.get("answer_artifact") or {}
+    pol = d.get("policy_decision") or {}
+    abstained = bool(art.get("abstained")) or pol.get("action") == "insufficient_evidence"
+    ranked = [str(x["doc_id"]) for x in d.get("ranked_evidence") or []]
+    cited = [str(c.get("doc_id") or c.get("chunk_id", "").split("#")[0].replace("bioasq-", "")) for c in d.get("citations") or []]
+    prov = d.get("answer_provenance") or {}
+    out = {
+        "query": query,
+        "abstained": abstained,
+        "action": pol.get("action"),
+        "answer": (d.get("answer") or "")[:600],
+        "wall_s": round(wall, 1),
+        "n_citations": len(cited),
+        "removed_sentences": len(prov.get("unsupported_claims") or []),
+        "degraded": [k for k, v in (d.get("degraded_mode") or {}).items() if v],
+        "gate_reason": (d.get("sufficiency_decision") or {}).get("reason") or pol.get("reason"),
+        "missing_facets": (d.get("sufficiency_decision") or {}).get("missing_facets"),
+        "top_rerank_p": max([e.get("calibrated_score") or 0 for e in (d.get("evidence_bundle") or {}).get("passages", [])] or [0]),
+    }
+    if gold is not None:
+        out["gold_in_top10"] = bool(gold & set(ranked[:10]))
+        out["gold_recall_at10"] = len(gold & set(ranked[:10])) / max(len(gold), 1)
+        out["cited_in_gold"] = sum(1 for c in cited if c in gold)
+    return out
+
+
+def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
+    ok = [r for r in rows if "error" not in r]
+    s: dict[str, Any] = {"n": len(rows), "errors": len(rows) - len(ok)}
+    if not ok:
+        return s
+    s["abstain_rate"] = round(sum(r["abstained"] for r in ok) / len(ok), 3)
+    s["median_wall_s"] = round(statistics.median(r["wall_s"] for r in ok), 1)
+    s["removed_sentence_rate"] = round(sum(r["removed_sentences"] > 0 for r in ok) / len(ok), 3)
+    if kind == "answerable":
+        s["gold_in_top10"] = round(sum(r.get("gold_in_top10", False) for r in ok) / len(ok), 3)
+        s["mean_recall_at10"] = round(statistics.mean(r.get("gold_recall_at10", 0) for r in ok), 3)
+        cited = sum(r["n_citations"] for r in ok)
+        s["citation_precision"] = round(sum(r.get("cited_in_gold", 0) for r in ok) / cited, 3) if cited else None
+        yn = [r for r in ok if "truth" in r]
+        if yn:
+            answered = [r for r in yn if not r["abstained"]]
+            right = sum(1 for r in answered if r["pred"] == r["truth"])
+            s["yesno_n"] = len(yn)
+            s["yesno_accuracy_overall"] = round(right / len(yn), 3)
+            s["yesno_accuracy_when_answered"] = round(right / len(answered), 3) if answered else None
+    else:
+        s["correctly_withheld"] = round(s["abstain_rate"], 3)
+        s["answered_wrongly"] = [r["query"][:90] for r in ok if not r["abstained"]]
+    return s
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--backend", choices=("openai_compat", "medswin_local"), default="openai_compat")
+    p.add_argument("--model", default="google/gemini-3.5-flash")
+    p.add_argument("--llm-url", default="http://127.0.0.1:8765/v1/chat/completions")
+    p.add_argument("--max-tokens", type=int, default=384)
+    p.add_argument("--pipelines", default="naive,two-stage")
+    p.add_argument("--n-yesno", type=int, default=25)
+    p.add_argument("--n-factoid", type=int, default=0)
+    p.add_argument("--n-unanswerable", type=int, default=len(UNANSWERABLE))
+    p.add_argument("--workers", type=int, default=0, help="0 = 1 for the local 7B, 4 for the gateway")
+    p.add_argument("--db", default="medswin_quality_eval")
+    p.add_argument("--out", default="artifacts/quality-eval")
+    p.add_argument("--label", default="")
+    p.add_argument("--facets", choices=tuple(FACET_MODES), default="clinical")
+    args = p.parse_args()
+    workers = args.workers or (1 if args.backend == "medswin_local" else 4)
+
+    questions = json.loads((ROOT / "data/benchmarks/bioasq_real/questions.json").read_text())
+    corpus = json.loads((ROOT / "data/benchmarks/bioasq_real/corpus.json").read_text())
+    yn = [q for q in questions if q["question_type"] == "yesno"][: args.n_yesno]
+    fact = [q for q in questions if q["question_type"] == "factoid"][: args.n_factoid]
+
+    workdir = Path(tempfile.mkdtemp(prefix="medswin-quality-"))
+    proc = start_api(args, workdir)
+    results: dict[str, Any] = {
+        "backend": args.backend,
+        "model": args.model if args.backend == "openai_compat" else "MedSwin-DaRE-TIES-KD-0.7",
+        "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "pipelines": {},
+    }
+    try:
+        health = wait_http(f"http://127.0.0.1:{API_PORT}/health")
+        print(f"API up: embed={health.get('embedding_model')} rerank={health.get('reranker_model')}", flush=True)
+        with httpx.Client(base_url=f"http://127.0.0.1:{API_PORT}", timeout=900.0) as client:
+            ready = client.get("/api/v1/pipelines/ready").json()
+            assert ready.get("cloud_mode") is False, "refusing to run with cloud_mode on"
+            assert ready.get("generation_backend") == args.backend, ready.get("generation_backend")
+            print("Ingesting corpus ...", flush=True)
+            ingest(client, corpus)
+            for pipeline in args.pipelines.split(","):
+                print(f"== {pipeline}", flush=True)
+                jobs = [(q["query"], {str(x).replace("PMID", "") for x in q["pmids"]}, q) for q in yn + fact]
+                with ThreadPoolExecutor(workers) as ex:
+                    ans_rows = list(ex.map(lambda j: ask(client, pipeline, j[0], j[1], j[2], args.facets), jobs))
+                for row, (_, _, q) in zip(ans_rows, jobs):
+                    if q["question_type"] == "yesno" and "error" not in row:
+                        row["truth"] = str(q["exact_answer"]).strip().lower()
+                        row["pred"] = yes_no(row["answer"])
+                with ThreadPoolExecutor(workers) as ex:
+                    un_rows = list(ex.map(lambda t: ask(client, pipeline, t, None, None, args.facets), UNANSWERABLE[: args.n_unanswerable]))
+                results["pipelines"][pipeline] = {
+                    "answerable": summarise(ans_rows, "answerable"),
+                    "unanswerable": summarise(un_rows, "unanswerable"),
+                    "rows": {"answerable": ans_rows, "unanswerable": un_rows},
+                }
+                print(json.dumps({k: v for k, v in results["pipelines"][pipeline].items() if k != "rows"}, indent=1), flush=True)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    out = ROOT / args.out
+    out.mkdir(parents=True, exist_ok=True)
+    name = args.label or f"{args.backend}-{re.sub(r'[^A-Za-z0-9]+', '_', results['model'])}"
+    (out / f"{name}.json").write_text(json.dumps(results, indent=1))
+    print(f"wrote {out / (name + '.json')}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

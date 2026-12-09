@@ -69,3 +69,4 @@ __pycache__*
 web/node_modules/
 web/dist/
 web/tsconfig.tsbuildinfo
+artifacts/quality-eval/
