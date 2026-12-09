@@ -516,3 +516,39 @@ def test_the_generation_lock_covers_only_the_forward_pass():
     assert chat.index('inputs["input_ids"].to(device)') < lock_at
     assert chat.index("tokenizer.decode") > lock_at
     assert chat.index("return ChatResponse") > lock_at
+
+def test_mps_requests_do_not_pin_a_kv_copy(monkeypatch):
+    serve = _import_serve_module()
+    stored = []
+    monkeypatch.setattr(serve, "_store_prefix_from_generate_output", lambda *a: stored.append(a))
+
+    class _Model:
+        def generate(self, **kwargs):
+            class _Out:
+                sequences = torch.tensor([[1, 2, 3]])
+                past_key_values = object()
+
+            return _Out()
+
+    input_ids = torch.tensor([[1, 2, 3, 4, 5]])
+    args = dict(prompt_tokens=5, pad_token_id=0, eos_token_id=1)
+    serve._generate_with_optional_prefix_cache(
+        _Model(), input_ids, torch.ones_like(input_ids), torch.device("mps"),
+        {"max_new_tokens": 2}, **args,
+    )
+    assert stored == []
+    serve._generate_with_optional_prefix_cache(
+        _Model(), input_ids, torch.ones_like(input_ids), torch.device("cpu"),
+        {"max_new_tokens": 2}, **args,
+    )
+    assert len(stored) == 1
+
+
+def test_mps_cache_is_released_after_a_request(monkeypatch):
+    serve = _import_serve_module()
+    freed = []
+    monkeypatch.setattr(serve, "_empty_device_cache", lambda device: freed.append(device.type))
+    serve._release_mps_cache(torch.device("cpu"))
+    assert freed == []
+    serve._release_mps_cache(torch.device("mps"))
+    assert freed == ["mps"]
