@@ -1,9 +1,43 @@
-# System evaluation
+# MedSwin quality evaluation
 
-Six cells execute the real v2 API under isolated cloud (`gpt-5.4`) and local MedSwin profiles. Every cell uses cloud `embed-v-4-0`; two-stage/full use `Cohere-rerank-v4.0-fast`. The runner validates `/health`, restarts between profiles, preserves artifacts, retries transient failures, and excludes degraded observations from aggregate quality statistics while reporting degradation rates.
+Live results from `scripts/eval_quality.py` and `scripts/eval_differential.py`. Raw rows are in `artifacts/quality-eval/` (git-ignored). Date of runs: 9 to 10 December 2026. No Bedrock calls were made. FreeRouter router models (`fr-fast`, `fr-quality`) stand in for cloud generators; the local generator is MedSwin-DaRE-TIES-KD-0.7 (7B, fp16, Apple MPS).
 
-TREC CDS 2016 is LIT-only with complete corpus/qrels and a fixed full-note plus diagnosis/test/treatment-question query. BioASQ uses authenticated BioASQ 13b data, a deterministic 30-per-type sample, and a closed LIT-only corpus. Retrieval uses Precision/Recall/nDCG at 5/10/20 and MRR@20; primary TREC endpoint is nDCG@10. BioASQ primary answer endpoint is ROUGE-SU4 F1 on 200-word ideal answers, with ROUGE-2 and type-specific exact metrics as diagnostics.
+## Method
 
-Paired comparisons use replicate-matched per-case means, 10,000-draw bootstrap intervals, paired sign-randomization, Holm correction, and 90% clean-pair coverage. Reports are automatic and do not include or imply clinician validation.
+- Answerable set: BioASQ yes/no questions over a 1,020-document corpus built from the questions' own gold documents. Unanswerable set: 48 probes (fictional entities, off-topic, patient-specific questions without a chart).
+- Metrics: yes/no accuracy overall and when answered, abstention rate, citation precision (cited chunk is a gold document), gold document in the top 10, share of unanswerable questions withheld.
+- Small samples: 25 questions per local run, so one question is 4 points. Treat differences under about 10 points as noise.
 
-Sources: [TREC CDS overview](https://trec.nist.gov/pubs/trec25/papers/Overview-CL.pdf), [BioASQ datasets](https://participants-area.bioasq.org/datasets/), [TrialMatchAI](https://www.nature.com/articles/s41467-026-70509-w), [TrialGPT](https://www.nature.com/articles/s41467-024-53081-z), [BioASQ evaluation](https://pmc.ncbi.nlm.nih.gov/articles/PMC4450488/).
+## Pipelines against the same questions
+
+| Run | Answerable n | Abstained | Accuracy when answered | Accuracy overall | Citation precision | Unanswerable withheld |
+| --- | --- | --- | --- | --- | --- | --- |
+| `fr-fast` naive | 100 | 0% | 80% | 80% | 68% | 0% of 48 |
+| `fr-quality` naive | 25 | 0% | 76% | 76% | 65% | 0% of 16 |
+| `fr-fast` two-stage, gated | 100 | 49% | 60% | 36% | 98% | 100% of 48 |
+| MedSwin 7B two-stage, gated | 25 | 48% | 62% | 32% | 98% | 100% of 24 (earlier run) |
+
+Reading: the ungated pipeline answers every unanswerable probe, so it fabricates; the gated pipeline withholds all of them and cites gold documents 98% of the time. The price is that it also withholds about half of the answerable questions. The 7B performs close to `fr-fast` once the gate and grounding are in place.
+
+## Defects found and fixed in this round
+
+- The 7B server was killed by macOS (SIGKILL, no traceback) on any answer longer than about 100 tokens. MPS driver memory grew 0.38 GB per decoded token while live tensors stayed at 14 GB. The server now trims the allocator every four decode steps; 384 tokens hold at 14.5 GB at about 11 tokens a second.
+- The benchmark prompt never said what shape `exact_answer` takes, so the 7B wrote sentences. Accuracy when answered moved from 10% to 62% once the format was specified.
+- `POST /api/v1/differential` had no limit on concurrent requests (about eight model calls each). It now returns 429 when `DIFFERENTIAL_MAX_CONCURRENCY` (4) requests are running.
+
+## Differential (TREC-CDS 2016 diagnosis topics, 10 cases)
+
+| Generator | Abstained | Citation relevance | Most-likely items cited | Plausible leader | Dangerous raised | No final diagnosis or orders | No invented findings | Useful next test |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `fr-fast`, judge `fr-quality` | 0% | 51% | 100% | 100% | 100% | 100% | 80% | 100% |
+
+Median 115 s a case. The 7B has not been run on the differential in this round.
+
+## Known gaps
+
+1. Over-abstention. Among withheld answerable questions the median top rerank score is 0.71 (`fr-fast`) and 0.99 (7B), and the gold document is in the top 10 for 83 to 90% of them. The gate is withholding on strong evidence. Of 49 `fr-fast` abstentions, 35 are the generic "evidence remains insufficient" outcome. The harness's `--facets clinical` mode forces the strict facets; the intent-aware topical gate is used for factual questions in production but has not been scored separately on the 7B.
+2. The claim verifier (MiniCheck) removes about 24% of correct yes/no verdicts at the 0.30 threshold. It is off by default.
+3. The red-flag checklist in `app/safety/redflags.py` has not been clinically reviewed; responses carry `red_flags_reviewed: false`.
+4. Differential citation relevance is 51%; no run with the 7B.
+5. Not run: a contract test of the API against a live schema, and any run against a physician-written gold set. BioASQ yes/no is a literature proxy, not a clinical outcome.
+6. The AXION SharePoint lookup returned nothing, so no result here is checked against internal knowledge.
