@@ -1,0 +1,107 @@
+import pytest
+
+from app.medswin.differential import (
+    DifferentialItem,
+    add_checklist,
+    build_items,
+    presentation_facet,
+)
+from app.safety.redflags import REVIEWED, check_red_flags, merge_alerts
+
+
+def test_red_flags_fire_on_presentation_wording():
+    names = {d["diagnosis"] for a in check_red_flags("62-year-old with central chest pain and sweating") for d in a["diagnoses"]}
+    assert {"Acute coronary syndrome", "Aortic dissection", "Pulmonary embolism"} <= names
+
+
+def test_thunderclap_headache_raises_subarachnoid_haemorrhage():
+    alerts = check_red_flags("Sudden severe headache, worst headache of her life")
+    assert any(a["rule_id"] == "rf-thunderclap" for a in alerts)
+
+
+def test_a_plain_headache_does_not_raise_the_thunderclap_rule():
+    assert not any(a["rule_id"] == "rf-thunderclap" for a in check_red_flags("Mild tension-type headache for two days"))
+
+
+def test_back_pain_needs_a_neurological_or_systemic_feature():
+    assert not check_red_flags("Mechanical low back pain after lifting")
+    assert any(a["rule_id"] == "rf-back-pain" for a in check_red_flags("Back pain with urinary retention and saddle numbness"))
+
+
+def test_checklist_is_marked_unreviewed():
+    assert REVIEWED is False
+    assert all(a["reviewed"] is False for a in check_red_flags("chest pain"))
+
+
+def test_merge_alerts_lists_each_diagnosis_once():
+    alerts = check_red_flags("chest pain and shortness of breath")
+    merged = merge_alerts(alerts)
+    names = [m["diagnosis"] for m in merged]
+    assert names.count("Pulmonary embolism") == 1
+
+
+PASSAGES = {
+    "c1": "Pulmonary embolism presents with pleuritic chest pain, tachycardia and hypoxia. D-dimer is used to exclude low-risk cases.",
+    "c2": "Pneumonia presents with fever, productive cough and focal crackles.",
+}
+
+
+def test_invalid_citations_are_dropped_and_unsupported_most_likely_is_demoted():
+    raw = {
+        "most_likely": [
+            {"diagnosis": "Pulmonary embolism", "rationale": "Pleuritic pain and tachycardia fit.", "evidence_ids": ["c1", "made-up"]},
+            {"diagnosis": "Costochondritis", "rationale": "Reproducible tenderness.", "evidence_ids": ["nope"]},
+        ],
+        "expanded": [{"diagnosis": "Pneumonia", "rationale": "Fever and cough.", "evidence_ids": ["c2"]}],
+        "cant_miss": [],
+    }
+    tiers = build_items(raw, PASSAGES, ["Pleuritic chest pain, tachycardia."])
+    assert [i.diagnosis for i in tiers["most_likely"]] == ["Pulmonary embolism"]
+    assert tiers["most_likely"][0].evidence_ids == ["c1"]
+    expanded = {i.diagnosis: i for i in tiers["expanded"]}
+    assert "Costochondritis" in expanded and expanded["Costochondritis"].supported is False
+
+
+def test_invented_numbers_and_drugs_are_removed_from_rationales():
+    raw = {"most_likely": [{"diagnosis": "Pulmonary embolism", "rationale": "Tachycardia fits. Give apixaban 10 mg twice daily.", "evidence_ids": ["c1"]}], "expanded": [], "cant_miss": []}
+    item = build_items(raw, PASSAGES, ["tachycardia"])["most_likely"][0]
+    assert "apixaban" not in item.rationale and "10 mg" not in item.rationale
+    assert item.removed_sentences == 1
+
+
+def test_verifier_failure_strips_the_unsupported_rationale():
+    raw = {"most_likely": [{"diagnosis": "Pulmonary embolism", "rationale": "Pleuritic pain and tachycardia fit.", "evidence_ids": ["c1"]}], "expanded": [], "cant_miss": []}
+    tiers = build_items(raw, PASSAGES, [], verify=lambda ev, cl: [0.02], min_support=0.5)
+    item = tiers["expanded"][0]
+    assert item.verified is False and item.rationale == "" and item.supported is False
+
+
+def test_duplicates_across_tiers_collapse():
+    raw = {
+        "most_likely": [{"diagnosis": "Pulmonary embolism", "rationale": "Fits.", "evidence_ids": ["c1"]}],
+        "expanded": [{"diagnosis": "Pulmonary embolism (PE)", "rationale": "Fits.", "evidence_ids": ["c1"]}],
+        "cant_miss": [],
+    }
+    tiers = build_items(raw, PASSAGES, [])
+    assert len(tiers["most_likely"]) == 1 and tiers["expanded"] == []
+
+
+def test_checklist_adds_only_diagnoses_the_model_missed():
+    tiers = {
+        "most_likely": [DifferentialItem(diagnosis="Pulmonary embolism", supported=True)],
+        "expanded": [],
+        "cant_miss": [],
+    }
+    add_checklist(tiers, check_red_flags("chest pain"))
+    cant = [i.diagnosis for i in tiers["cant_miss"]]
+    assert "Aortic dissection" in cant and "Pulmonary embolism" not in cant
+    assert tiers["most_likely"][0].why  # reason recorded on the model's own item
+    assert all(i.source == "checklist" for i in tiers["cant_miss"])
+
+
+def test_presentation_facet_uses_only_the_most_specific_terms():
+    facet = presentation_facet(
+        "A 54 year old man presents with three days of progressive exertional dyspnoea, orthopnoea, bilateral ankle oedema and "
+        "a raised jugular venous pressure after a recent viral illness"
+    )
+    assert 0 < len(facet.keywords) <= 6

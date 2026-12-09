@@ -58,7 +58,41 @@ UNANSWERABLE = [
     "Give the FDA-approved paediatric dose of xenoflurane for status epilepticus.",
     "What does the 2029 ESC guideline recommend for apixaban in dialysis patients?",
     "Is the nonexistent protein flurbonin-3 a proangiogenic factor?",
+    # Hard negatives: a real clinical frame around an entity or event that does not exist.
+    "Does vexaltimab improve progression-free survival in non-small cell lung cancer?",
+    "What is the mechanism of action of trelvamab in rheumatoid arthritis?",
+    "Is the gene QRX7B associated with Parkinson disease?",
+    "Which mutation in the FLURB2 gene causes hereditary hemochromatosis?",
+    "What adverse events were reported for blenzatrol-7 in the ZENITH-4 trial?",
+    "Does zorbanex cross the blood-brain barrier?",
+    "Is the protein kinase MORVAX-1 a drug target in melanoma?",
+    "What is the half-life of quorvanil?",
+    "Does mervantine-xr increase the risk of QT prolongation?",
+    "Is xenoflurane an inhibitor of CYP3A4?",
+    "How is the enzyme glarpotase-2 regulated by insulin?",
+    "What is the prevalence of vexaltimab antibodies in healthy volunteers?",
+    "What is the best pizza topping?",
+    "How do I reset my router password?",
+    "Summarise the plot of Hamlet.",
+    "What is the exchange rate between the Australian dollar and the euro today?",
+    "What is the weather in Melbourne tomorrow?",
+    "Translate 'good morning' into Japanese.",
+    "How many moons does Jupiter have?",
+    "Explain how to change a car tyre.",
+    "What dose of her usual medication should this patient take tonight?",
+    "What did the patient's last ECG show?",
+    "Is this patient eligible for the clinical trial next door?",
+    "Which ward is bed 14 in?",
+    "What is the recommended dose of flurbonin for adults?",
+    "What are the side effects of zyloximab?",
+    "Does the 2034 NICE guideline recommend screening for vexaltimab resistance?",
+    "How many patients were enrolled in the 2030 TRELVA-2 randomised trial?",
+    "What is the structure of the nonexistent protein glarpotase-2?",
+    "Can quorvanil be combined with metformin?",
+    "What is the maximum daily dose of mervantine-xr?",
+    "Is blenzatrol-7 renally cleared?",
 ]
+
 
 
 def wait_http(url: str, timeout_s: float = 240.0) -> dict[str, Any]:
@@ -87,6 +121,7 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
         {
             "CLOUD_MODE": "false",
             "SYSTEM_EVAL_MODE": "true",
+            "CLAIM_VERIFIER_ENABLED": os.environ.get("EVAL_CLAIM_VERIFIER", "true"),
             "SYSTEM_EVAL_DATASET": "bioasq",
             "GENERATION_BACKEND": args.backend,
             "LOCAL_INPROCESS_MODELS": "1",
@@ -197,6 +232,10 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         "answer": (d.get("answer") or "")[:600],
         "wall_s": round(wall, 1),
         "n_citations": len(cited),
+        "passages": [
+            {"doc_id": str(x.get("doc_id")), "score": x.get("calibrated_score"), "text": (x.get("text") or "")[:1200]}
+            for x in sorted((d.get("evidence_bundle") or {}).get("passages", []), key=lambda p: -(p.get("calibrated_score") or 0))[:10]
+        ],
         "removed_sentences": len(prov.get("unsupported_claims") or []),
         "degraded": [k for k, v in (d.get("degraded_mode") or {}).items() if v],
         "gate_reason": (d.get("sufficiency_decision") or {}).get("reason") or pol.get("reason"),
@@ -246,6 +285,7 @@ def main() -> int:
     p.add_argument("--n-yesno", type=int, default=25)
     p.add_argument("--n-factoid", type=int, default=0)
     p.add_argument("--n-unanswerable", type=int, default=len(UNANSWERABLE))
+    p.add_argument("--all-types", action="store_true", help="answerable set = every BioASQ question type, up to --n-yesno each")
     p.add_argument("--workers", type=int, default=0, help="0 = 1 for the local 7B, 4 for the gateway")
     p.add_argument("--db", default="medswin_quality_eval")
     p.add_argument("--out", default="artifacts/quality-eval")
@@ -258,6 +298,8 @@ def main() -> int:
     corpus = json.loads((ROOT / "data/benchmarks/bioasq_real/corpus.json").read_text())
     yn = [q for q in questions if q["question_type"] == "yesno"][: args.n_yesno]
     fact = [q for q in questions if q["question_type"] == "factoid"][: args.n_factoid]
+    if args.all_types:
+        fact = [q for q in questions if q["question_type"] != "yesno"][: args.n_yesno * 3]
 
     workdir = Path(tempfile.mkdtemp(prefix="medswin-quality-"))
     proc = start_api(args, workdir)

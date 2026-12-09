@@ -152,7 +152,7 @@ class Settings(BaseSettings):
     CLAIM_VERIFIER_ENABLED: bool = False
     CLAIM_VERIFIER_PATH: str = "./models/MiniCheck-Flan-T5-Large"
     CLAIM_VERIFIER_MIN_SUPPORT: float = 0.5
-    SUFF_TOPICAL_THRESHOLD: float = 0.60
+    SUFF_TOPICAL_THRESHOLD: float = 0.40
     DEFAULT_CLINICAL_SCOPE: str = "clinician_cds"
     RERANK_CALIBRATION_PATH: str = "./data/calibration/rerank.json"
     AGENT_RELIABILITY_PATH: str = "./data/calibration/agents.json"

@@ -1,0 +1,38 @@
+"""Clinician differential endpoint: most likely, expanded and can't-miss tiers."""
+
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from app.api.tenant import bind_tenant
+from app.api.v1.endpoints.pipelines import get_two_stage
+from app.medswin.differential import DifferentialResponse, DifferentialService
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+class DifferentialRequest(BaseModel):
+    presentation: str = Field(..., min_length=10, max_length=6000, description="Case presentation in free text.")
+    user_id: str
+    org_id: str
+    session_id: Optional[str] = None
+    patient_id: Optional[str] = None
+
+
+@router.post("", response_model=DifferentialResponse)
+async def differential(request: DifferentialRequest, http_request: Request):
+    user_id, org_id = bind_tenant(http_request, request.user_id, request.org_id)
+    try:
+        return await DifferentialService(get_two_stage()).run(
+            request.presentation, user_id, org_id, patient_id=request.patient_id, session_id=request.session_id
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.error("differential failed: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"differential failed: {type(exc).__name__}") from exc
