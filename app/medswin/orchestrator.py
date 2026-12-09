@@ -53,6 +53,7 @@ from app.services.adapters.embedding import EmbeddingClient
 from app.services.adapters.llm import LLMClient
 from app.services.adapters.reranker import RerankerClient
 from app.services.medswin.governance import build_citation, redact_phi_text, redact_public_chat
+from app.safety.drug_rules import MedicationCheck, chart_allergies, check_medications, find_drugs
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +386,40 @@ def _chart_synopsis(chunks: List, budget: int = 140) -> str:
     return " ".join(parts)
 
 
+_MEDICATION_CHART_LIMIT = 20
+
+
+def medication_alert_lines(check: Optional[MedicationCheck]) -> List[str]:
+    """One sentence per critical or warning alert, for the top of the answer."""
+    lines: List[str] = []
+    for alert in (check.alerts if check else []):
+        if alert.indicator not in {"critical", "warning"}:
+            continue
+        first, second = alert.drugs
+        if alert.kind == "allergy":
+            lines.append(f"Medication rule alert: {second} is in the same class as the recorded {first} allergy.")
+        elif alert.tier == "contraindicated":
+            lines.append(f"Medication rule alert: do not co-prescribe {first} with {second} ({alert.rule_id}).")
+        else:
+            lines.append(f"Medication rule alert: {first} with {second} needs review ({alert.rule_id}).")
+    return lines
+
+
+def run_medication_check(
+    query: str,
+    answer: str,
+    chart_texts: List[str],
+) -> MedicationCheck:
+    """Check drugs the answer names against the chart, the question, and chart allergies."""
+    chart = "\n".join(chart_texts)
+    current = list(dict.fromkeys(find_drugs(chart) + find_drugs(query)))
+    # A drug the answer names is a proposal even when the question named it
+    # first ("Can I start sumatriptan with phenelzine?").
+    proposed = find_drugs(answer)
+    allergies = chart_allergies(chart)
+    return check_medications(current, proposed, allergies)
+
+
 class MedSwinOrchestrator:
     """Centralized orchestrator-mediated multi-agent CDSS runtime."""
 
@@ -614,6 +649,13 @@ class MedSwinOrchestrator:
                 evidence_bundle.policy_decision = decision
                 sufficiency_decision = self.gate.to_sufficiency_decision(decision)
                 trace.sufficiency_decision = sufficiency_decision
+            medication_check = None
+            if not answer_artifact.abstained:
+                answer, medication_check = await self._apply_medication_rules(
+                    query, answer, patient_id, org_id, trace
+                )
+                if medication_check.alerts:
+                    answer_artifact.rendered_text = answer
             citations = self._citations(evidence_bundle)
             trace.answer_provenance = provenance
             trace.completed_at = datetime.utcnow()
@@ -638,6 +680,7 @@ class MedSwinOrchestrator:
                 facet_matrix=facet_matrix,
                 contradiction_ledger=contradiction_ledger,
                 answer_provenance=provenance,
+                medication_safety=medication_check.as_dict() if medication_check else None,
                 retrieval_traces=trace.retrieval_traces,
                 rerank_traces=trace.rerank_traces,
                 pipeline=self.pipeline,
@@ -684,6 +727,45 @@ class MedSwinOrchestrator:
                 retrieval_backend=trace.retrieval_backend,
                 timing_ms=trace.timing_ms,
             ))
+
+    async def _chart_texts(self, patient_id: Optional[str], org_id: str) -> List[str]:
+        """Return recent chart text for the medication rules. A lookup failure returns none."""
+        if not patient_id:
+            return []
+        try:
+            chunks = await self.chunk_repo.get_by_patient_id(
+                patient_id,
+                org_id,
+                source_type=SourceType.EMR.value,
+                limit=_MEDICATION_CHART_LIMIT,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Chart lookup for medication rules failed: %s", exc)
+            return []
+        return [str(c.get("text") or c.get("content") or "") for c in chunks if c.get("text") or c.get("content")]
+
+    async def _apply_medication_rules(
+        self,
+        query: str,
+        answer: str,
+        patient_id: Optional[str],
+        org_id: str,
+        trace: AuditTrace,
+    ) -> tuple:
+        """Run the fixed rule table and lead the answer with any alert it raises."""
+        check = run_medication_check(query, answer, await self._chart_texts(patient_id, org_id))
+        trace.medication_safety = check.as_dict()
+        trace.tool_calls.append(
+            ToolCall(
+                tool_name="safety.medication_rules",
+                parameters={"current": check.current, "proposed": check.proposed},
+                result={"alerts": [alert.rule_id for alert in check.alerts]},
+            )
+        )
+        lines = medication_alert_lines(check)
+        if lines:
+            answer = "\n".join(lines) + "\n\n" + answer
+        return answer, check
 
     async def _patient_query(
         self,

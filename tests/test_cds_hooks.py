@@ -801,3 +801,97 @@ def test_authenticated_feedback_binds_caller_and_redacts_phi(monkeypatch):
         json={"hook": "patient-view", "hookInstance": "hook-2", "context": {"orgId": "org-b"}},
     )
     assert wrong_org.status_code == 403
+
+
+def _bundle(*resources):
+    return {"resourceType": "Bundle", "entry": [{"resource": item} for item in resources]}
+
+
+def _order(drug, status="draft", rid="mr-1"):
+    return {"resourceType": "MedicationRequest", "id": rid, "status": status, "medicationCodeableConcept": {"text": drug}}
+
+
+def test_discovery_lists_one_hook_per_medication_service():
+    services = _app(None).get("/cds-services").json()["services"]
+    ids = [service["id"] for service in services]
+    assert len(ids) == len(set(ids))
+    hooks = {service["id"]: service["hook"] for service in services}
+    assert hooks["medswin-medication-safety"] == "order-sign"
+    assert hooks["medswin-medication-safety-select"] == "order-select"
+    assert "medications" in services[1]["prefetch"]
+
+
+def test_order_sign_returns_a_critical_card_without_calling_a_model():
+    async def chat(**kwargs):
+        raise AssertionError("the medication service must not call the model")
+
+    response = _app(chat).post(
+        "/cds-services/medswin-medication-safety",
+        json={
+            "hook": "order-sign",
+            "hookInstance": "hook-9",
+            "context": {"patientId": "Patient/p1", "userId": "Practitioner/d1", "draftOrders": _bundle(_order("Clarithromycin 500 MG Oral Tablet"))},
+            "prefetch": {
+                "medications": _bundle(_order("Simvastatin 40 MG Oral Tablet", status="active", rid="mr-0")),
+                "allergies": _bundle(),
+            },
+        },
+    )
+    assert response.status_code == 200
+    cards = response.json()["cards"]
+    assert len(cards) == 1
+    assert cards[0]["indicator"] == "critical"
+    assert "clarithromycin" in cards[0]["summary"] and "simvastatin" in cards[0]["summary"]
+    assert cards[0]["extension"]["rule_id"] == "onc12-11"
+    assert "Phansalkar 2012" in cards[0]["detail"]
+    assert cards[0]["overrideReasons"]
+
+
+def test_order_sign_with_a_same_class_allergy():
+    response = _app(None).post(
+        "/cds-services/medswin-medication-safety",
+        json={
+            "hook": "order-sign",
+            "hookInstance": "hook-10",
+            "context": {"patientId": "p1", "draftOrders": _bundle(_order("Amoxicillin 500 MG"))},
+            "prefetch": {
+                "allergies": _bundle(
+                    {"resourceType": "AllergyIntolerance", "clinicalStatus": {"coding": [{"code": "active"}]}, "code": {"text": "Penicillin"}}
+                )
+            },
+        },
+    )
+    cards = response.json()["cards"]
+    assert [card["indicator"] for card in cards] == ["critical"]
+    assert cards[0]["summary"].startswith("Allergy:")
+
+
+def test_a_clean_order_returns_no_cards():
+    response = _app(None).post(
+        "/cds-services/medswin-medication-safety",
+        json={"hook": "order-sign", "hookInstance": "h", "context": {"patientId": "p1", "draftOrders": _bundle(_order("Paracetamol 1 g"))}, "prefetch": {}},
+    )
+    assert response.json() == {"cards": []}
+
+
+def test_the_medication_service_refuses_the_wrong_hook():
+    response = _app(None).post(
+        "/cds-services/medswin-medication-safety",
+        json={"hook": "patient-view", "hookInstance": "h", "context": {"patientId": "p1"}},
+    )
+    assert response.status_code == 400
+
+
+def test_passive_pairs_share_one_info_card():
+    response = _app(None).post(
+        "/cds-services/medswin-medication-safety-select",
+        json={
+            "hook": "order-select",
+            "hookInstance": "h",
+            "context": {"patientId": "p1", "draftOrders": _bundle(_order("Ibuprofen 400 MG"))},
+            "prefetch": {"medications": _bundle(_order("Metoprolol 50 MG", status="active", rid="a"), _order("Ramipril 5 MG", status="active", rid="b"))},
+        },
+    )
+    cards = response.json()["cards"]
+    assert [card["indicator"] for card in cards] == ["info"]
+    assert "2 minor interactions" in cards[0]["summary"]

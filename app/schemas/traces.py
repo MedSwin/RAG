@@ -108,6 +108,7 @@ class ChatResponse(BaseModel):
     ranked_evidence: List[RankedEvidenceItem] = Field(default_factory=list)
     retrieval_backend: Optional[str] = None
     timing_ms: Dict[str, float] = Field(default_factory=dict)
+    medication_safety: Optional[Dict[str, Any]] = None
 
 
 class AuditTrace(BaseModel):
@@ -145,6 +146,7 @@ class AuditTrace(BaseModel):
     hook_instance: Optional[str] = None
     error_type: Optional[str] = None
     timing_ms: Dict[str, float] = Field(default_factory=dict)
+    medication_safety: Optional[Dict[str, Any]] = None
     emr_summary: Optional[EMRSummary] = None
     guideline_summary: Optional[GuidelineSummary] = None
     safety_report: Optional[SafetyReport] = None

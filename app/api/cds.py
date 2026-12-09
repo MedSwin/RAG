@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.tenant import bind_tenant, fhir_id
 from app.medswin.cds import SERVICE_ID, cards_from_chat, discovery, feedback_documents, missing_question_card
+from app.safety.cards import MEDICATION_SERVICES, cards_from_check, check_order_hook
 
 router = APIRouter()
 
@@ -126,6 +127,17 @@ async def cds_service(
     request: Request,
     chat: ChatFunc = Depends(get_cds_chat),
 ) -> Dict[str, Any]:
+    if service_id in MEDICATION_SERVICES:
+        expected_hook = MEDICATION_SERVICES[service_id]
+        if body.hook != expected_hook:
+            raise HTTPException(status_code=400, detail=f"This service expects the {expected_hook} hook")
+        _cds_caller(request, body)
+        extra = body.model_extra or {}
+        prefetch = extra.get("prefetch") if isinstance(extra.get("prefetch"), dict) else {}
+        context = body.context.model_dump()
+        check = check_order_hook(context, prefetch)
+        patient_id = fhir_id(body.context.patientId or "") or None
+        return {"cards": cards_from_check(check, patient_id=patient_id, hook_instance=body.hookInstance)}
     if service_id != SERVICE_ID:
         raise HTTPException(status_code=404, detail="Unknown CDS service")
     if body.hook != "patient-view":

@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Dict, List, Sequence
 
+from app.safety.cards import medication_service_descriptors
 from app.schemas.enums import PolicyAction
 from app.schemas.traces import ChatResponse
 from app.services.medswin.governance import redact_phi_text
@@ -28,7 +29,8 @@ def discovery() -> Dict[str, Any]:
                     "A request with no question returns one warning card. "
                     "POST /cds-services/medswin-evidence/feedback records an accepted or overridden card."
                 ),
-            }
+            },
+            *medication_service_descriptors(),
         ]
     }
 
@@ -140,7 +142,32 @@ def cards_from_chat(
         "patientId": patient_id,
     }
     card["extension"] = {key: value for key, value in extension.items() if value}
-    return [card]
+    return [card] + _medication_cards(response, hook_instance=hook_instance, patient_id=patient_id)
+
+
+def _medication_cards(response: ChatResponse, *, hook_instance: str | None, patient_id: str | None) -> List[Dict[str, Any]]:
+    """Add one card per critical or warning medication rule the answer raised."""
+    from app.safety.cards import cards_from_check
+    from app.safety.drug_rules import MedicationAlert, MedicationCheck
+
+    payload = response.medication_safety or {}
+    alerts = [
+        MedicationAlert(
+            kind=item["kind"],
+            rule_id=item["rule_id"],
+            tier=item["tier"],
+            indicator=item["indicator"],
+            drugs=tuple(item["drugs"]),
+            label=item["label"],
+            source=item["source"],
+        )
+        for item in payload.get("alerts") or []
+        if item.get("indicator") in {"critical", "warning"}
+    ]
+    if not alerts:
+        return []
+    check = MedicationCheck(alerts=alerts)
+    return cards_from_check(check, patient_id=patient_id, hook_instance=hook_instance)
 
 
 def feedback_documents(
