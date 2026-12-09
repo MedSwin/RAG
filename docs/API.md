@@ -7,6 +7,7 @@
 | GET | `/api/v1/pipelines/ready` | v2 profile readiness |
 | GET | `/api/v1/pipelines/traces/{trace_id}` | Redacted trace |
 | GET | `/api/v1/pipelines/sessions/{session_id}` | Session summary |
+| POST | `/api/v1/differential` | Clinician differential: most likely, expanded, can't miss |
 
 Responses include `pipeline`, `generator_profile`, `answer_artifact`, `ranked_evidence`, evidence, policy, degradations, timing, and trace ID. Benchmark metadata is accepted only with `SYSTEM_EVAL_MODE=true`. Ingestion uses `/api/v1/storage/chunks`.
 
@@ -22,3 +23,24 @@ Responses include `pipeline`, `generator_profile`, `answer_artifact`, `ranked_ev
 The medication services read `context.draftOrders` and the `medications` and `allergies` prefetch bundles. They call no model. The rule table in `app/safety/drug_rules.py` holds the ONC high-priority pairs as published: 14 of the 15 "never co-prescribe" pairs (Phansalkar 2012; the QT pair needs the licensed CredibleMeds list), the 16 pairs the 2013 panel kept interruptive, and the 33 pairs it made non-interruptive (Phansalkar 2013). They map to `critical`, `warning`, and one shared `info` card. A drug in the same class as an active allergy is `critical`. A cross-class reaction, such as a penicillin allergy and a cephalosporin, is not asserted, because the table does not hold side chains.
 
 Two-stage and full chat run the same rules after synthesis. The drugs the answer names are checked against drugs in the question, up to 20 recent chart rows, and chart allergy lines. A critical or warning alert leads the answer, is stored as `medication_safety` on the response and the trace, and adds its own card to the `patient-view` result.
+
+## Evidence gate for factual questions
+
+The clinical gate asks for guideline, safety and evidence-quality facets. A question that asks for a dose, a drug, a treatment, a patient-specific decision or a management plan keeps those facets. A purely factual question (for example "Is endostatin a proangiogenic factor?") is judged on topical evidence instead: the best calibrated reranker score, how many documents clear the inclusion threshold, and the weighted share of the question's key terms found in the top passages. `SUFF_TOPICAL_THRESHOLD` (0.40) was set on 118 stored retrievals: 73% of answerable and none of the 29 factual unanswerable questions pass. `TOPICAL_GATE_ENABLED=false` restores the strict gate for every question. See `app/medswin/topical.py`.
+
+## Claim verifier
+
+With `CLAIM_VERIFIER_ENABLED=true` and the MiniCheck-Flan-T5-Large weights in `CLAIM_VERIFIER_PATH` (about 3 GB, not in git), each answer sentence is scored against the shown evidence after the rule-based number and drug check. Sentences below `CLAIM_VERIFIER_MIN_SUPPORT` (0.30) are removed and listed in `answer_provenance.unsupported_claims`. On 100 BioASQ questions at 0.30, 76% of correct yes/no verdicts pass against 18% of flipped ones, and 15% of mismatched answers pass. It is weaker on long abstractive answers. If the weights are missing or fail to load, nothing is removed.
+
+## Differential
+
+`POST /api/v1/differential` takes `presentation`, `user_id` and `org_id`, and optionally `patient_id` and `session_id`.
+
+1. The model writes a one-sentence problem representation, key findings and 3 to 5 candidate diagnoses.
+2. Evidence is retrieved for each candidate and finding, merged round-robin.
+3. If no passage is on topic the response abstains.
+4. The model returns `most_likely`, `expanded` and `cant_miss` items, each with cited `evidence_ids`.
+5. Invented citations are dropped, numbers and drug names the evidence lacks are removed from rationales, and a most-likely item with no valid citation moves to `expanded`.
+6. A fixed must-not-miss checklist (`app/safety/redflags.py`) adds any dangerous diagnosis the model did not raise. It fires on the wording of the presentation, ignores negated phrases, and still runs when retrieval fails.
+
+The checklist is a draft and has not been clinically reviewed. Every response carries `red_flags_reviewed: false` until that changes. The response is clinician decision support and never states a final diagnosis.
