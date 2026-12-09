@@ -148,6 +148,7 @@ class Settings(BaseSettings):
     SUFF_BOOTSTRAP_N: int = 64
     # Factual literature questions are judged on topical evidence, not CPG/SAFETY facets.
     TOPICAL_GATE_ENABLED: bool = True
+    DIFFERENTIAL_MAX_CONCURRENCY: int = 4
     # MiniCheck-Flan-T5-Large checks each answer sentence against the evidence (about 3 GB).
     CLAIM_VERIFIER_ENABLED: bool = False
     CLAIM_VERIFIER_PATH: str = "./models/MiniCheck-Flan-T5-Large"

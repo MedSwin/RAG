@@ -137,3 +137,25 @@ def test_negated_red_flag_wording_does_not_fire():
     assert not any(a["rule_id"] == "rf-syncope" for a in check_red_flags("Fell. No head trauma or loss of consciousness."))
     assert not check_red_flags("Denies chest pain.")
     assert any(a["rule_id"] == "rf-syncope" for a in check_red_flags("Collapsed at home with brief loss of consciousness."))
+
+
+def test_differential_endpoint_answers_429_when_all_slots_are_busy():
+    import asyncio
+
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.api.v1.endpoints import differential as ep
+
+    async def go():
+        ep._slots = asyncio.Semaphore(1)
+        await ep._slots.acquire()
+        req = Request({"type": "http", "headers": [], "state": {}})
+        try:
+            await ep.differential(ep.DifferentialRequest(presentation="a" * 20, user_id="u", org_id="o"), req)
+        except HTTPException as exc:
+            return exc.status_code
+        finally:
+            ep._slots = None
+
+    assert asyncio.run(go()) == 429
