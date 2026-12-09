@@ -237,6 +237,10 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
             for x in sorted((d.get("evidence_bundle") or {}).get("passages", []), key=lambda p: -(p.get("calibrated_score") or 0))[:10]
         ],
         "removed_sentences": len(prov.get("unsupported_claims") or []),
+        "removed": [
+            {k: (v if not isinstance(v, str) else v[:200]) for k, v in c.items()}
+            for c in (prov.get("unsupported_claims") or [])[:6]
+        ],
         "degraded": [k for k, v in (d.get("degraded_mode") or {}).items() if v],
         "gate_reason": (d.get("sufficiency_decision") or {}).get("reason") or pol.get("reason"),
         "missing_facets": (d.get("sufficiency_decision") or {}).get("missing_facets"),

@@ -118,3 +118,13 @@ def test_verify_answer_keeps_everything_when_the_verifier_is_unavailable():
     data = {"answer": "Endostatin is an antiangiogenic factor in tumours."}
     out, removed = verify_answer(data, ["text"], lambda e, c: None, 0.5)
     assert out == data and removed == []
+
+
+def test_chunk_id_suffixes_and_list_enumerators_are_not_quantities():
+    from app.safety.grounding import GroundingChecker
+
+    checker = GroundingChecker(["m6A affects splicing and transport of mRNA."], ["What does m6A affect?"])
+    numbers, _ = checker.unsupported("Evidence from bioasq-23146897#0 shows (1) splicing, (2) transport and 3) stability.")
+    assert numbers == []
+    numbers, _ = checker.unsupported("The dose is 45 mg.")
+    assert numbers == ["45"]

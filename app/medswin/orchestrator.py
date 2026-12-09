@@ -647,6 +647,8 @@ class MedSwinOrchestrator:
                         + (
                             "Every sentence of the model's answer named a dose or a drug that the evidence does not contain."
                             if ungrounded
+                            else "The model judged the retrieved evidence insufficient to answer fully."
+                            if answer_artifact.content.strip()
                             else "The model did not return a structured clinical answer."
                         )
                     ),

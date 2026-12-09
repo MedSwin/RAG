@@ -20,7 +20,9 @@ from app.safety.drug_rules import find_drugs
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\[(])|\n+")
 _BRACKET = re.compile(r"\[[^\[\]]*\]")
 # Ids such as cpg-1, lit_7, or COVID-19 are not quantities.
-_ID_TOKEN = re.compile(r"\b[A-Za-z]+[\-_:][A-Za-z0-9_\-:.]*")
+_ID_TOKEN = re.compile(r"\b[A-Za-z]+[\-_:][A-Za-z0-9_\-:.#]*")
+# Enumerators such as "(1)" or "2)" inside a sentence number a list, not a quantity.
+_ENUMERATOR = re.compile(r"(?:(?<=\s)|^)\(?\d{1,2}\)(?=\s)")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![A-Za-z0-9])")
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 
@@ -30,7 +32,7 @@ _EXTRA_NOT_DRUGS = frozenset({"guideline", "routine", "medicine", "examine", "de
 
 def _numbers(text: str) -> Set[str]:
     out: Set[str] = set()
-    for match in _NUMBER.finditer(_ID_TOKEN.sub(" ", text or "")):
+    for match in _NUMBER.finditer(_ENUMERATOR.sub(" ", _ID_TOKEN.sub(" ", text or ""))):
         value = match.group(1).replace(",", "")
         try:
             number = float(value)

@@ -151,7 +151,7 @@ class Settings(BaseSettings):
     # MiniCheck-Flan-T5-Large checks each answer sentence against the evidence (about 3 GB).
     CLAIM_VERIFIER_ENABLED: bool = False
     CLAIM_VERIFIER_PATH: str = "./models/MiniCheck-Flan-T5-Large"
-    CLAIM_VERIFIER_MIN_SUPPORT: float = 0.5
+    CLAIM_VERIFIER_MIN_SUPPORT: float = 0.3
     SUFF_TOPICAL_THRESHOLD: float = 0.40
     DEFAULT_CLINICAL_SCOPE: str = "clinician_cds"
     RERANK_CALIBRATION_PATH: str = "./data/calibration/rerank.json"
