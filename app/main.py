@@ -59,6 +59,8 @@ def _active_generation_identity() -> tuple[str, str]:
         return backend, os.getenv("BEDROCK_CHAT_MODEL") or settings.BEDROCK_CHAT_MODEL
     if backend == "foundry":
         return backend, os.getenv("FOUNDRY_MODEL") or settings.FOUNDRY_MODEL or settings.CLOUD_MODEL
+    if backend == "openai_compat":
+        return backend, settings.openai_compat_model()
     return backend, "default"
 
 

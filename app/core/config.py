@@ -68,6 +68,15 @@ class Settings(BaseSettings):
     MEDSWIN_LLM_MODEL: str = "MedSwin/MedSwin-DaRE-TIES-KD-0.7"
     MEDSWIN_LLM_URL: str = "http://127.0.0.1:8000/v1/chat/completions"
     MEDSWIN_MODEL_REVISION: Optional[str] = None
+    # OpenAI-compatible gateway (FreeRouter or any /v1/chat/completions host).
+    # GENERATION_BACKEND=openai_compat (alias freerouter) sends chat here with a
+    # bearer key. Retrieval stays on whatever CLOUD_MODE selects.
+    OPENAI_COMPAT_BASE_URL: Optional[str] = None
+    OPENAI_COMPAT_API_KEY: Optional[str] = None
+    OPENAI_COMPAT_MODEL: str = "google/gemini-3.5-flash"
+    OPENAI_COMPAT_MAX_OUTPUT_TOKENS: int = 1024
+    FREE_ROUTER_API_URL: Optional[str] = None
+    FREE_ROUTER_API_KEY: Optional[str] = None
     SYSTEM_EVAL_MODE: bool = False
     SYSTEM_EVAL_ARTIFACT_DIR: str = "./artifacts/system-eval"
     SYSTEM_EVAL_REPLICATES: int = 3
@@ -298,6 +307,10 @@ class Settings(BaseSettings):
             "cloud": "foundry",
             "aws": "bedrock",
             "bedrock": "bedrock",
+            "freerouter": "openai_compat",
+            "free_router": "openai_compat",
+            "openai": "openai_compat",
+            "openai_compat": "openai_compat",
         }
         if value:
             resolved = aliases.get(value, value)
@@ -355,9 +368,36 @@ class Settings(BaseSettings):
             return (self.MEDSWIN_LLM_MODEL or "").strip()
         if backend == "bedrock":
             return (self.BEDROCK_CHAT_MODEL or "").strip()
+        if backend == "openai_compat":
+            return self.openai_compat_model()
         if backend == "foundry" or self.CLOUD_MODE:
             return (self.FOUNDRY_MODEL or self.CLOUD_MODEL).strip()
         return "default"
+
+    def openai_compat_model(self) -> str:
+        return (os.getenv("OPENAI_COMPAT_MODEL") or self.OPENAI_COMPAT_MODEL or "").strip()
+
+    def openai_compat_chat_url(self) -> str:
+        """Return ``{base}/chat/completions`` for the OpenAI-compatible gateway."""
+        base = (
+            os.getenv("OPENAI_COMPAT_BASE_URL")
+            or self.OPENAI_COMPAT_BASE_URL
+            or self.FREE_ROUTER_API_URL
+            or ""
+        ).strip().rstrip("/")
+        if not base:
+            return ""
+        if base.endswith("/chat/completions"):
+            return base
+        return f"{base}/chat/completions"
+
+    def openai_compat_api_key(self) -> str:
+        return (
+            os.getenv("OPENAI_COMPAT_API_KEY")
+            or self.OPENAI_COMPAT_API_KEY
+            or self.FREE_ROUTER_API_KEY
+            or ""
+        ).strip()
 
     def active_llm_url(self, fallback_url: str) -> str:
         return self.cloud_chat_url() if self.CLOUD_MODE else fallback_url

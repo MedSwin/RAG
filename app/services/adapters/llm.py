@@ -432,6 +432,15 @@ class LLMClient:
             base_url = f"bedrock://{settings.AWS_BEDROCK_REGION}"
             model = os.getenv("BEDROCK_CHAT_MODEL") or settings.BEDROCK_CHAT_MODEL or model
             api_key = None
+        elif self.backend == "openai_compat":
+            base_url = settings.openai_compat_chat_url()
+            model = settings.openai_compat_model() or model
+            api_key = settings.openai_compat_api_key()
+            if not base_url or not api_key:
+                raise ValueError(
+                    "GENERATION_BACKEND=openai_compat needs OPENAI_COMPAT_BASE_URL and "
+                    "OPENAI_COMPAT_API_KEY (or FREE_ROUTER_API_URL and FREE_ROUTER_API_KEY)."
+                )
         elif self.backend == "foundry":
             model = os.getenv("FOUNDRY_MODEL") or settings.active_generation_model() or model
             api_key = api_key or settings.AZURE_AI_FOUNDRY_API_KEY
@@ -470,6 +479,9 @@ class LLMClient:
             # Luna can emit 128000 tokens. A clinical answer stays inside this cap.
             configured = int(settings.BEDROCK_MAX_OUTPUT_TOKENS or 0)
             effective_max_tokens = configured if configured > 0 else 1024
+        if not effective_max_tokens and self.backend == "openai_compat":
+            configured = int(settings.OPENAI_COMPAT_MAX_OUTPUT_TOKENS or 0)
+            effective_max_tokens = configured if configured > 0 else 1024
 
         if json_schema and not _schema_already_in_messages(messages, local_budget):
             system_msg = {"role": "system", "content": schema_instruction(json_schema)}
@@ -484,6 +496,14 @@ class LLMClient:
             else:
                 payload["max_tokens"] = effective_max_tokens
 
+        if json_schema and self.backend == "openai_compat":
+            # Gateways that honour response_format keep every required key.
+            # Strict mode would demand additionalProperties false everywhere.
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "medswin_output", "schema": json_schema, "strict": False},
+            }
+
         if self.backend == "bedrock":
             return await self._call_bedrock(
                 payload["messages"],
@@ -492,7 +512,9 @@ class LLMClient:
             )
 
         headers = {}
-        if self.api_key:
+        if self.api_key and self.backend == "openai_compat":
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        elif self.api_key:
             headers["api-key"] = self.api_key
         if request_id:
             headers["X-Request-ID"] = request_id
@@ -515,6 +537,19 @@ class LLMClient:
                 headers=headers,
                 replay_safe=False,
             )
+            if getattr(response, "status_code", None) == 400 and "response_format" in payload:
+                # Some routed models reject response_format. The schema stays
+                # in the system message, so one plain retry is safe.
+                payload.pop("response_format", None)
+                response = await request_with_model_rate_limit(
+                    self.client,
+                    self.base_url,
+                    rate_limit_key=self.rate_limit_key,
+                    logger=logger,
+                    json=payload,
+                    headers=headers,
+                    replay_safe=False,
+                )
             response.raise_for_status()
             data = response.json()
 
