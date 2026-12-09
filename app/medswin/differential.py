@@ -9,7 +9,7 @@ Methods inherited from the systems studied in reports/Elite CDSS methods for Med
   invented ids are dropped, and a "most likely" diagnosis with no valid citation is demoted.
 * The same evidence gate and abstention as the chat pipelines. With thin evidence the response is
   the checklist plus a plain statement that the evidence is insufficient. No ranked list is invented.
-* The rule-based number and drug check, and MiniCheck when enabled, run over each rationale.
+* The rule-based number and drug check runs over each rationale; a citation must be about its diagnosis and a finding must appear in the case. MiniCheck is not used here: a literature passage cannot entail reasoning about one patient.
 
 The output is clinician decision support. It never states a final diagnosis.
 """
@@ -27,11 +27,10 @@ from pydantic import BaseModel, Field
 
 from app.agents.base import prioritize_passages
 from app.core.config import settings
-from app.medswin.topical import topical_coverage, topical_facet
+from app.retrieval.lexical import LexicalRetriever
+from app.medswin.topical import key_terms, term_coverage, topical_coverage, topical_facet
 from app.safety.grounding import GroundingChecker, split_sentences
 from app.safety.redflags import REVIEWED, check_red_flags, merge_alerts
-from app.safety.verifier import get_verifier
-from app.schemas.evidence import QuerySpec
 from app.schemas.traces import AuditTrace, ToolCall
 from app.services.medswin.governance import redact_phi_text
 from app.services.prompts import differential as prompt
@@ -57,7 +56,6 @@ class DifferentialItem(BaseModel):
     rationale: str = ""
     evidence_ids: List[str] = Field(default_factory=list)
     supported: bool = False
-    verified: Optional[bool] = None
     findings_for: List[str] = Field(default_factory=list)
     findings_against: List[str] = Field(default_factory=list)
     discriminating_test: str = ""
@@ -120,15 +118,32 @@ def presentation_facet(presentation: str, findings: Optional[Sequence[str]] = No
     return facet.model_copy(update={"keywords": terms})
 
 
+_MIN_CITATION_RELEVANCE = 0.5
+_MIN_FINDING_COVERAGE = 0.5
+
+
+def _about(diagnosis: str, passage_text: str) -> bool:
+    """True when the passage mentions what the diagnosis names (weighted, stem-matched)."""
+    terms = key_terms(diagnosis)
+    return bool(terms) and term_coverage(terms, [passage_text]) >= _MIN_CITATION_RELEVANCE
+
+
 def build_items(
     raw: Dict[str, Any],
     passages_by_id: Dict[str, str],
     context_texts: Sequence[str],
-    verify: Optional[Any] = None,
-    min_support: float = 0.5,
 ) -> Dict[str, List[DifferentialItem]]:
-    """Turn the model's JSON into checked items. Pure, so it can be tested without a model."""
+    """Turn the model's JSON into checked items. Pure, so it can be tested without a model.
+
+    Three deterministic checks, none of which asks a literature passage to entail patient-specific
+    reasoning (it cannot):
+    * a citation stays only if the passage is about the diagnosis it is cited for;
+    * a finding stays only if its terms appear in the case text;
+    * a rationale sentence is removed if it names a number or drug that neither the case nor the
+      evidence contains.
+    """
     checker = GroundingChecker(list(passages_by_id.values()), context_texts)
+    case_text = " ".join(context_texts)
     tiers: Dict[str, List[DifferentialItem]] = {"most_likely": [], "expanded": [], "cant_miss": []}
     for tier in tiers:
         entries = raw.get(tier) or []
@@ -137,7 +152,9 @@ def build_items(
         for entry in entries:
             if not isinstance(entry, dict) or not str(entry.get("diagnosis") or "").strip():
                 continue
-            ids = [i for i in dict.fromkeys(_strings(entry.get("evidence_ids"))) if i in passages_by_id]
+            diagnosis = str(entry["diagnosis"]).strip()
+            cited = [i for i in dict.fromkeys(_strings(entry.get("evidence_ids"))) if i in passages_by_id]
+            ids = [i for i in cited if _about(diagnosis, passages_by_id[i])]
             kept, removed = [], 0
             for sentence in split_sentences(str(entry.get("rationale") or "")):
                 numbers, drugs = checker.unsupported(sentence)
@@ -145,26 +162,30 @@ def build_items(
                     removed += 1
                     continue
                 kept.append(sentence)
-            rationale = " ".join(kept)
-            item = DifferentialItem(
-                diagnosis=str(entry["diagnosis"]).strip(),
-                rationale=rationale,
-                evidence_ids=ids,
-                supported=bool(ids),
-                findings_for=_strings(entry.get("findings_for"))[:6],
-                findings_against=_strings(entry.get("findings_against"))[:6],
-                discriminating_test=str(entry.get("discriminating_test") or "").strip(),
-                removed_sentences=removed,
+
+            def _in_case(phrases: Any) -> List[str]:
+                out = []
+                for phrase in _strings(phrases)[:6]:
+                    terms = key_terms(phrase)
+                    if terms and term_coverage(terms, [case_text]) >= _MIN_FINDING_COVERAGE:
+                        out.append(phrase)
+                    else:
+                        nonlocal removed
+                        removed += 1
+                return out
+
+            tiers[tier].append(
+                DifferentialItem(
+                    diagnosis=diagnosis,
+                    rationale=" ".join(kept),
+                    evidence_ids=ids,
+                    supported=bool(ids),
+                    findings_for=_in_case(entry.get("findings_for")),
+                    findings_against=_in_case(entry.get("findings_against")),
+                    discriminating_test=str(entry.get("discriminating_test") or "").strip(),
+                    removed_sentences=removed,
+                )
             )
-            if verify and ids and rationale and not _ADVISORY_RATIONALE.search(rationale):
-                scores = verify([passages_by_id[i] for i in ids], [rationale])
-                if scores is not None:
-                    item.verified = scores[0] >= min_support
-                    if not item.verified:
-                        # The cited passages do not carry this reasoning. Keep the diagnosis,
-                        # drop the unsupported justification and the claim of support.
-                        item.rationale, item.supported = "", False
-            tiers[tier].append(item)
     # A "most likely" diagnosis needs evidence. Without it, it is only a possibility.
     still: List[DifferentialItem] = []
     for item in tiers["most_likely"]:
@@ -230,11 +251,15 @@ class DifferentialService:
         response = DifferentialResponse(trace_id=trace_id, red_flag_alerts=alerts)
         tiers: Dict[str, List[DifferentialItem]] = {"most_likely": [], "expanded": [], "cant_miss": []}
         try:
+            t = time.perf_counter()
             representation, findings, candidates = await self._represent(presentation)
+            response.timing_ms["represent"] = round((time.perf_counter() - t) * 1000.0, 1)
             # Evidence is fetched for each hypothesis, the way i-MedRAG and MAI-DxO iterate, and for
             # the leading findings, so each candidate is ranked against passages about it.
             queries = list(dict.fromkeys(candidates[:5] + findings[:2])) or [representation]
-            passages, decision = await self._gather(queries, presentation, org_id, patient_id, trace, findings)
+            t = time.perf_counter()
+            passages = await self._gather(queries, presentation, org_id, patient_id, trace, findings)
+            response.timing_ms["retrieve"] = round((time.perf_counter() - t) * 1000.0, 1)
             strength_basis = sorted(passages, key=lambda p: -(p.calibrated_score or 0.0))
             # The differential lists hypotheses, each tied to a cited passage. It does not recommend
             # treatment, so unresolved "caution" conflicts between literature passages (the clinical
@@ -245,8 +270,6 @@ class DifferentialService:
                 settings.SUFF_T_INCLUSION,
             )
             response.gate = {
-                "gate_passed": decision.passed if decision else None,
-                "gate_reason": decision.reason if decision else None,
                 "topical_probability": round(strength.coverage_probability, 3),
                 "threshold": strength.threshold,
                 "search_queries": queries,
@@ -258,7 +281,9 @@ class DifferentialService:
                 response.reason = INSUFFICIENT
                 response.generator_profile = None
             else:
+                t = time.perf_counter()
                 tiers, raw_extra = await self._generate(presentation, passages, response, degraded)
+                response.timing_ms["generate"] = round((time.perf_counter() - t) * 1000.0, 1)
                 response.next_best_tests = raw_extra.get("next_best_tests", [])
                 response.missing_information = raw_extra.get("missing_information", [])
                 if not any(tiers.values()):
@@ -307,19 +332,32 @@ class DifferentialService:
         built directly so no model call is needed for it.
         """
         per_query: List[List[Any]] = []
-        decision = None
+        constraints = {"source_policy": "ANY"}
         for query in queries:
-            spec = QuerySpec(canonical_terms=[query], facets=[presentation_facet(presentation, [])])
-            bundle, _check = await self.o._retrieve_with_sufficiency(
+            # One retrieve-and-rerank pass per query. The clinical sufficiency loop re-retrieves
+            # until its facets are met, which cost 15 seconds a query and a differential does
+            # not need: it judges each candidate on the passages found for it.
+            focus = LexicalRetriever.focus_query(query)
+            embeddings = await self.o.embedding_client.embed([focus])
+            if not embeddings:
+                per_query.append([])
+                continue
+            candidates, _trace = await self.o.retriever.retrieve(
                 query=query,
-                query_spec=spec,
+                query_embedding=embeddings[0],
                 org_id=org_id,
+                source_type_filter=None,
                 patient_id=patient_id,
-                constraints={"source_policy": "ANY"},
-                trace=trace,
+                hints=None,
+                constraints=constraints,
             )
-            decision = decision or bundle.policy_decision
-            per_query.append(sorted(bundle.passages, key=lambda p: -(p.calibrated_score or 0.0)))
+            candidates, _rerank = await self.o.retriever.rerank(focus, candidates)
+            best_per_doc: Dict[str, Any] = {}
+            for passage in candidates:
+                held = best_per_doc.get(passage.doc_id)
+                if held is None or (passage.calibrated_score or 0.0) > (held.calibrated_score or 0.0):
+                    best_per_doc[passage.doc_id] = passage
+            per_query.append(sorted(best_per_doc.values(), key=lambda p: -(p.calibrated_score or 0.0))[:4])
         # Round robin, so every query contributes before any one of them fills the prompt.
         ordered: List[Any] = []
         seen: set = set()
@@ -328,7 +366,7 @@ class DifferentialService:
                 if rank < len(passages) and passages[rank].chunk_id not in seen:
                     seen.add(passages[rank].chunk_id)
                     ordered.append(passages[rank])
-        return ordered, decision
+        return ordered
 
     async def _represent(self, presentation: str) -> tuple[str, List[str], List[str]]:
         """A one-sentence problem representation and its key findings, used to search.
@@ -377,14 +415,7 @@ class DifferentialService:
             raw = {}
         if not isinstance(raw, dict):
             raw = {}
-        verifier = get_verifier() if settings.CLAIM_VERIFIER_ENABLED else None
-        tiers = build_items(
-            raw,
-            by_id,
-            [presentation],
-            verify=verifier.support if verifier else None,
-            min_support=settings.CLAIM_VERIFIER_MIN_SUPPORT,
-        )
+        tiers = build_items(raw, by_id, [presentation])
         used = {i for t in tiers.values() for it in t for i in it.evidence_ids}
         response.citations = [
             {"chunk_id": p.chunk_id, "doc_id": p.doc_id, "source_type": getattr(p.source_type, "value", str(p.source_type)), "snippet": (p.text or "")[:240]}

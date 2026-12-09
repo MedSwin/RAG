@@ -64,7 +64,7 @@ def judge_call(base: str, key: str, model: str, case: str, output: dict[str, Any
             r = httpx.post(
                 base,
                 headers={"Authorization": f"Bearer {key}"},
-                json={"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0, "max_tokens": 400},
+                json={"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0, "max_tokens": 4000},
                 timeout=180,
             )
             if r.status_code != 200:
@@ -130,6 +130,7 @@ def main() -> int:
                     "topic": t["number"],
                     "case": t["description"],
                     "wall_s": wall,
+                    "timing_ms": out.get("timing_ms"),
                     "abstained": out["abstained"],
                     "reason": out.get("reason"),
                     "tiers": {k: len(out[k]) for k in ("most_likely", "expanded", "cant_miss")},

@@ -69,11 +69,36 @@ def test_invented_numbers_and_drugs_are_removed_from_rationales():
     assert item.removed_sentences == 1
 
 
-def test_verifier_failure_strips_the_unsupported_rationale():
-    raw = {"most_likely": [{"diagnosis": "Pulmonary embolism", "rationale": "Pleuritic pain and tachycardia fit.", "evidence_ids": ["c1"]}], "expanded": [], "cant_miss": []}
-    tiers = build_items(raw, PASSAGES, [], verify=lambda ev, cl: [0.02], min_support=0.5)
-    item = tiers["expanded"][0]
-    assert item.verified is False and item.rationale == "" and item.supported is False
+def test_a_citation_must_be_about_its_diagnosis():
+    raw = {"most_likely": [{"diagnosis": "Pulmonary embolism", "rationale": "Fits.", "evidence_ids": ["c1", "c2"]}], "expanded": [], "cant_miss": []}
+    item = build_items(raw, PASSAGES, [])["most_likely"][0]
+    assert item.evidence_ids == ["c1"]
+
+
+def test_a_cited_passage_about_something_else_demotes_the_diagnosis():
+    raw = {"most_likely": [{"diagnosis": "Pulmonary embolism", "rationale": "Fits.", "evidence_ids": ["c2"]}], "expanded": [], "cant_miss": []}
+    tiers = build_items(raw, PASSAGES, [])
+    assert tiers["most_likely"] == [] and tiers["expanded"][0].supported is False
+
+
+def test_findings_must_appear_in_the_case():
+    raw = {
+        "most_likely": [
+            {
+                "diagnosis": "Pulmonary embolism",
+                "rationale": "Fits.",
+                "evidence_ids": ["c1"],
+                "findings_for": ["pleuritic chest pain", "unilateral leg swelling"],
+                "findings_against": ["recent surgery"],
+            }
+        ],
+        "expanded": [],
+        "cant_miss": [],
+    }
+    item = build_items(raw, PASSAGES, ["Sudden pleuritic chest pain and tachycardia."])["most_likely"][0]
+    assert item.findings_for == ["pleuritic chest pain"]
+    assert item.findings_against == []
+    assert item.removed_sentences == 2
 
 
 def test_duplicates_across_tiers_collapse():
