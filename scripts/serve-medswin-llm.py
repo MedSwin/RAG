@@ -278,7 +278,42 @@ def _render_prompt(tokenizer: Any, messages: list[dict[str, Any]]) -> str:
     ]
     if getattr(tokenizer, "chat_template", None):
         return tokenizer.apply_chat_template(cleaned, tokenize=False, add_generation_prompt=True)
-    return "\n".join(f"{item['role'].upper()}: {item['content']}" for item in cleaned) + "\nASSISTANT:"
+    if os.getenv("MEDSWIN_PROMPT_TEMPLATE", "alpaca").strip().lower() == "role":
+        return "\n".join(f"{item['role'].upper()}: {item['content']}" for item in cleaned) + "\nASSISTANT:"
+    return _render_alpaca(cleaned)
+
+
+# MedSwin-7B-SFT and MedSwin-7B-KD were trained on this layout (model cards,
+# "Output Format"). The DaRE-TIES merge has no chat template of its own.
+_ALPACA_STOP = "\n### "
+
+
+def _render_alpaca(messages: list[dict[str, str]]) -> str:
+    """Render system text as the instruction and the conversation as the input."""
+    system = [item["content"].strip() for item in messages if item["role"] == "system" and item["content"].strip()]
+    turns = [item for item in messages if item["role"] != "system" and item["content"].strip()]
+    if not system and turns:
+        instruction = turns[-1]["content"].strip()
+        context = turns[:-1]
+    else:
+        instruction = "\n\n".join(system)
+        context = turns
+    if len(context) == 1:
+        body = context[0]["content"].strip()
+    else:
+        body = "\n\n".join(f"{item['role'].capitalize()}: {item['content'].strip()}" for item in context)
+    prompt = f"### Instruction:\n{instruction}\n\n"
+    if body:
+        prompt += f"### Input:\n{body}\n\n"
+    return prompt + "### Output:\n"
+
+
+def _cut_template_echo(text: str) -> str:
+    """Stop the completion where the model starts a new template section."""
+    index = text.find(_ALPACA_STOP)
+    if text.startswith("### "):
+        index = 0
+    return text[:index].rstrip() if index >= 0 else text
 
 
 def _resolve_token_ids(model: Any, tokenizer: Any) -> tuple[int | None, int | None]:
@@ -604,7 +639,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
 
     generated_ids = output[0][prompt_tokens:]
     completion_tokens = int(generated_ids.shape[-1])
-    content = tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
+    content = _cut_template_echo(tokenizer.decode(generated_ids, skip_special_tokens=True).strip())
     if not content:
         raise HTTPException(status_code=500, detail="MedSwin generated an empty completion")
     return ChatResponse(

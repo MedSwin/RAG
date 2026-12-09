@@ -49,6 +49,57 @@ def test_the_medswin_prompt_drops_a_phone_number():
     assert "metformin" in prompt
 
 
+def test_the_medswin_prompt_uses_the_trained_instruction_layout(monkeypatch):
+    serve = _import_serve_module()
+    monkeypatch.delenv("MEDSWIN_PROMPT_TEMPLATE", raising=False)
+
+    class _Tokenizer:
+        chat_template = None
+
+    prompt = serve._render_prompt(
+        _Tokenizer(),
+        [
+            {"role": "system", "content": "Answer from the evidence."},
+            {"role": "user", "content": "Question: apixaban?\n[cpg-1] Apixaban is recommended."},
+        ],
+    )
+    assert prompt == (
+        "### Instruction:\nAnswer from the evidence.\n\n"
+        "### Input:\nQuestion: apixaban?\n[cpg-1] Apixaban is recommended.\n\n"
+        "### Output:\n"
+    )
+    assert "ASSISTANT:" not in prompt
+
+
+def test_a_lone_user_message_becomes_the_instruction(monkeypatch):
+    serve = _import_serve_module()
+    monkeypatch.delenv("MEDSWIN_PROMPT_TEMPLATE", raising=False)
+
+    class _Tokenizer:
+        chat_template = None
+
+    prompt = serve._render_prompt(_Tokenizer(), [{"role": "user", "content": "List apixaban contraindications."}])
+    assert prompt == "### Instruction:\nList apixaban contraindications.\n\n### Output:\n"
+
+
+def test_the_role_layout_stays_available_for_comparison(monkeypatch):
+    serve = _import_serve_module()
+    monkeypatch.setenv("MEDSWIN_PROMPT_TEMPLATE", "role")
+
+    class _Tokenizer:
+        chat_template = None
+
+    prompt = serve._render_prompt(_Tokenizer(), [{"role": "user", "content": "Q"}])
+    assert prompt == "USER: Q\nASSISTANT:"
+
+
+def test_a_new_template_section_ends_the_completion():
+    serve = _import_serve_module()
+    assert serve._cut_template_echo('{"a": 1}\n### Instruction:\nmore') == '{"a": 1}'
+    assert serve._cut_template_echo("plain answer") == "plain answer"
+    assert serve._cut_template_echo("### Input:\nx") == ""
+
+
 @pytest.fixture
 def serve():
     mod = _import_serve_module()
