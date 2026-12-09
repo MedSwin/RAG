@@ -2,7 +2,9 @@
 
 SYSTEM_SUFFIX = """
 For this benchmark request, additionally return `exact_answer` and
-`ideal_answer`. `ideal_answer` must be a concise substantive answer no longer
+`ideal_answer`. For a yes/no question `exact_answer` is exactly "yes" or "no".
+For a factoid question it is a short phrase naming the entity asked for, and for
+a list question an array of such phrases. Never put a full sentence in it. `ideal_answer` must be a concise substantive answer no longer
 than 200 words. Do not change retrieval, evidence selection, or policy.
 """
 
