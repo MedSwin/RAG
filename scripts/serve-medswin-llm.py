@@ -31,7 +31,7 @@ from typing import Any
 import torch
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList
 from transformers.cache_utils import DynamicCache
 
 MODEL_ID = os.getenv("MEDSWIN_LLM_MODEL", "MedSwin/MedSwin-DaRE-TIES-KD-0.7")
@@ -171,6 +171,26 @@ def _empty_device_cache(device: torch.device) -> None:
         mps = getattr(torch, "mps", None)
         if mps is not None and hasattr(mps, "empty_cache"):
             mps.empty_cache()
+
+
+class _MpsCacheTrim(LogitsProcessor):
+    """Return spare allocator blocks to the driver every few decode steps.
+
+    On MPS the driver reservation grew by about 0.38 GB per decoded token while live tensors stayed
+    flat at 14 GB, because the growing key-value cache never reuses a freed block. A 200-token
+    answer reached 58 GB and macOS killed the server with SIGKILL, with no traceback. Trimming every
+    four steps held the reservation at 14.5 GB for 384 tokens at about 11 tokens a second.
+    """
+
+    def __init__(self, every: int = 4) -> None:
+        self.every = every
+        self.steps = 0
+
+    def __call__(self, input_ids, scores):
+        self.steps += 1
+        if self.steps % self.every == 0:
+            torch.mps.empty_cache()
+        return scores
 
 
 def _release_mps_cache(device: torch.device) -> None:
@@ -620,6 +640,10 @@ async def chat(request: ChatRequest) -> ChatResponse:
     # MPS float16 multinomial yields non-finite probabilities on long clinical prompts.
     force_greedy = str(device).startswith("mps") and os.getenv("MEDSWIN_MPS_SAMPLE", "0") != "1"
     do_sample = temperature > 0.0 and not force_greedy
+    dump_dir = os.getenv("MEDSWIN_DEBUG_PROMPT_DIR", "").strip()
+    if dump_dir:
+        Path(dump_dir).mkdir(parents=True, exist_ok=True)
+        (Path(dump_dir) / f"{time.time_ns()}.txt").write_text(prompt, encoding="utf-8")
     print(
         f"MedSwin generate start prompt_tokens={prompt_tokens} max_new_tokens={max_new_tokens} sample={do_sample}",
         flush=True,
@@ -631,6 +655,8 @@ async def chat(request: ChatRequest) -> ChatResponse:
         "pad_token_id": pad_token_id,
         "eos_token_id": eos_token_id,
     }
+    if str(device).startswith("mps"):
+        generation_kwargs["logits_processor"] = LogitsProcessorList([_MpsCacheTrim()])
     if do_sample:
         generation_kwargs["temperature"] = max(temperature, 1e-5)
         generation_kwargs["top_p"] = float(request.top_p or 0.95)

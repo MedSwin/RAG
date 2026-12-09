@@ -552,3 +552,14 @@ def test_mps_cache_is_released_after_a_request(monkeypatch):
     assert freed == []
     serve._release_mps_cache(torch.device("mps"))
     assert freed == ["mps"]
+
+
+def test_mps_cache_trim_runs_every_few_steps_and_leaves_scores_alone(monkeypatch):
+    serve = _import_serve_module()
+    calls = []
+    monkeypatch.setattr(serve.torch.mps, "empty_cache", lambda: calls.append(1))
+    trim = serve._MpsCacheTrim(every=4)
+    scores = torch.zeros(1, 3)
+    for _ in range(9):
+        assert trim(None, scores) is scores
+    assert len(calls) == 2
