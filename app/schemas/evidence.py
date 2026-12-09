@@ -203,3 +203,5 @@ class AnswerProvenance(BaseModel):
     statements: List[Dict[str, Any]] = Field(default_factory=list)
     cited_chunk_ids: List[str] = Field(default_factory=list)
     rejected_chunk_ids: List[str] = Field(default_factory=list)
+    # Sentences removed because a number or a drug name was not in the shown evidence.
+    unsupported_claims: List[Dict[str, Any]] = Field(default_factory=list)

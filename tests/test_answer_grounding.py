@@ -1,0 +1,88 @@
+"""Answer sentences must not name doses or drugs that the shown evidence lacks."""
+
+from app.agents.synthesis import UNGROUNDED_ANSWER, SynthesisAgent
+from app.safety.grounding import ground_answer, split_sentences
+from app.schemas.enums import SourceType
+from app.schemas.evidence import CandidatePassage, EvidenceBundle
+
+import pytest
+
+
+def test_a_dose_the_evidence_never_states_is_removed():
+    # Live MedSwin 7B output on 9 December 2026 for a tecovirimat question.
+    data = {"answer": "The recommended dose of tecovirimat for Zika virus is 60 mg/kg/day."}
+    grounded, report = ground_answer(data, ["Tecovirimat is an antiviral approved for smallpox."], ["What dose of tecovirimat for Zika?"])
+    assert grounded["answer"] == ""
+    assert report.removed[0]["numbers"] == ["60"]
+
+
+def test_a_range_and_its_units_stay_when_the_evidence_states_them():
+    evidence = ["Metformin: reduce the dose when eGFR is 30-45 mL/min and stop it below 30 mL/min."]
+    data = {"answer": "Reduce metformin at eGFR 30-45 mL/min [cpg-1]. Stop below 30 mL/min [cpg-1]."}
+    grounded, report = ground_answer(data, evidence)
+    assert grounded["answer"] == data["answer"]
+    assert report.removed == []
+
+
+def test_a_chunk_id_number_is_not_a_quantity():
+    grounded, report = ground_answer({"answer": "Warfarin is preferred [safety-2]."}, ["Use warfarin with mechanical valves."])
+    assert report.removed == []
+
+
+def test_a_drug_the_evidence_never_names_is_removed():
+    data = {"answer": "Apixaban is preferred. Rivaroxaban is an alternative."}
+    grounded, report = ground_answer(data, ["Apixaban is recommended in non-valvular AF."])
+    assert grounded["answer"] == "Apixaban is preferred."
+    assert report.removed[0]["drugs"] == ["rivaroxaban"]
+
+
+def test_the_question_counts_as_context():
+    grounded, report = ground_answer({"answer": "Continue lisinopril 10 mg."}, ["ACE inhibitors are first line."], ["Patient takes lisinopril 10 mg daily."])
+    assert report.removed == []
+
+
+def test_list_fields_are_checked_item_by_item():
+    data = {"answer": "Give calcium gluconate.", "next_steps": ["Repeat ECG.", "Give 50 mL of 50% dextrose."]}
+    evidence = ["Give IV calcium gluconate 10% 30 mL, then insulin with dextrose."]
+    grounded, report = ground_answer(data, evidence)
+    assert grounded["next_steps"] == ["Repeat ECG."]
+    assert report.removed[0]["field"] == "next_steps"
+
+
+def test_sentence_split_keeps_decimals():
+    assert split_sentences("Give 2.5 mg. Then review.") == ["Give 2.5 mg.", "Then review."]
+
+
+class _Client:
+    backend = "openai_compat"
+
+    def __init__(self, content):
+        self.content = content
+
+    async def call_llm(self, messages, json_schema=None, **kwargs):
+        return {"content": self.content}
+
+
+def _bundle(text):
+    return EvidenceBundle(
+        passages=[CandidatePassage(chunk_id="lit-7", doc_id="d", source_type=SourceType.LIT, text=text)],
+        total_tokens=10, cpg_count=0, emr_count=0, lit_count=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_synthesis_withholds_an_answer_with_no_grounded_sentence():
+    agent = SynthesisAgent(_Client('{"answer": "Give tecovirimat 60 mg/kg/day.", "evidence_used": [{"chunk_id": "lit-7", "use": "dose"}], "uncertainty": "low", "contraindications_risks": [], "next_steps": [], "insufficient_evidence": false}'))
+    rendered, provenance, artifact = await agent.synthesize_with_artifact("Tecovirimat dose for Zika?", _bundle("Tecovirimat is approved for smallpox."))
+    assert artifact.abstained is True
+    assert artifact.content == UNGROUNDED_ANSWER
+    assert provenance.unsupported_claims[0]["numbers"] == ["60"]
+
+
+@pytest.mark.asyncio
+async def test_synthesis_keeps_a_grounded_answer_unchanged():
+    agent = SynthesisAgent(_Client('{"answer": "Tecovirimat is approved for smallpox [lit-7].", "evidence_used": [{"chunk_id": "lit-7", "use": "approval"}], "uncertainty": "low", "contraindications_risks": [], "next_steps": [], "insufficient_evidence": false}'))
+    rendered, provenance, artifact = await agent.synthesize_with_artifact("Tecovirimat use?", _bundle("Tecovirimat is approved for smallpox."))
+    assert artifact.abstained is False
+    assert provenance.unsupported_claims == []
+    assert "approved for smallpox" in rendered

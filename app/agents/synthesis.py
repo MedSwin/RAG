@@ -17,6 +17,12 @@ from app.services.adapters.llm import LLMClient
 from app.services.medswin.governance import ensure_cds_language, lead_with_caution, redact_phi_text
 from app.services.prompts import answer as answer_prompt
 from app.services.prompts.structured import extract_json_object
+from app.safety.grounding import ground_answer
+
+UNGROUNDED_ANSWER = (
+    "The model's answer named doses or drugs that the accepted evidence does not contain, "
+    "so it was withheld."
+)
 
 
 _LOCAL_BACKENDS = {"medswin_local", "local_http"}
@@ -272,7 +278,20 @@ class SynthesisAgent:
                 "answer": "The model did not return a structured clinical answer.",
                 "insufficient_evidence": True,
             }
+        removed: List[Dict[str, Any]] = []
+        if isinstance(answer_data, dict) and not answer_data.get("insufficient_evidence"):
+            shown_texts = [
+                passage.text or ""
+                for passage in evidence_bundle.passages
+                if shown_ids is None or passage.chunk_id in shown_ids
+            ]
+            original_answer = str(answer_data.get("answer") or "").strip()
+            answer_data, report = ground_answer(answer_data, shown_texts, [query])
+            removed = report.removed
+            if original_answer and not str(answer_data.get("answer") or "").strip():
+                answer_data = {"answer": UNGROUNDED_ANSWER, "insufficient_evidence": True}
         rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids)
+        provenance.unsupported_claims = removed
         ideal = " ".join(str(answer_data.get("ideal_answer") or answer_data.get("answer") or "").split()[:200]) if benchmark else None
         artifact = AnswerArtifact(
             content=str(answer_data.get("answer") or ""),

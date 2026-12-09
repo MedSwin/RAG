@@ -1,0 +1,126 @@
+"""Drop answer sentences whose doses, numbers, or drug names the evidence does not contain.
+
+This is a deterministic check that runs after generation. It does not judge
+meaning. It asks a narrower question that small models fail often: does every
+number and every named drug in a sentence appear in the text the model was
+shown? A sentence that names a dose the evidence never mentions is removed,
+and the removal is recorded. Citation recall work in medicine (MedCite, ACL
+2025) and SourceCheckup (Nature Communications 2025) both found that a large
+share of LLM medical statements are not supported by the cited sources.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Sequence, Set, Tuple
+
+from app.safety.drug_rules import find_drugs
+
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\[(])|\n+")
+_BRACKET = re.compile(r"\[[^\[\]]*\]")
+# Ids such as cpg-1, lit_7, or COVID-19 are not quantities.
+_ID_TOKEN = re.compile(r"\b[A-Za-z]+[\-_:][A-Za-z0-9_\-:.]*")
+_NUMBER = re.compile(r"(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![A-Za-z0-9])")
+_LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+
+# Words that look like drug suffix hits but are not drugs.
+_EXTRA_NOT_DRUGS = frozenset({"guideline", "routine", "medicine", "examine", "determine", "baseline", "online", "decline"})
+
+
+def _numbers(text: str) -> Set[str]:
+    out: Set[str] = set()
+    for match in _NUMBER.finditer(_ID_TOKEN.sub(" ", text or "")):
+        value = match.group(1).replace(",", "")
+        try:
+            number = float(value)
+        except ValueError:
+            continue
+        out.add(f"{number:g}")
+    return out
+
+
+def _drugs(text: str) -> Set[str]:
+    from app.medswin.ledger import intervention_tokens
+
+    names = set(find_drugs(text, skip_negated=False))
+    names.update(intervention_tokens(text))
+    return {name for name in names if name not in _EXTRA_NOT_DRUGS}
+
+
+def split_sentences(text: str) -> List[str]:
+    return [part.strip() for part in _SENTENCE.split(text or "") if part and part.strip()]
+
+
+@dataclass
+class GroundingReport:
+    removed: List[Dict[str, Any]] = field(default_factory=list)
+    checked: int = 0
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.removed)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"checked_sentences": self.checked, "removed": list(self.removed)}
+
+
+class GroundingChecker:
+    """Hold the evidence vocabulary once and test sentences against it."""
+
+    def __init__(self, evidence_texts: Sequence[str], context_texts: Iterable[str] = ()):
+        corpus = "\n".join(list(evidence_texts) + list(context_texts))
+        self.numbers = _numbers(corpus)
+        self.drugs = _drugs(corpus)
+        self._lower = corpus.lower()
+
+    def unsupported(self, sentence: str) -> Tuple[List[str], List[str]]:
+        """Return the numbers and the drugs in ``sentence`` that the evidence lacks."""
+        body = _LIST_MARKER.sub("", _BRACKET.sub(" ", sentence or ""))
+        numbers = sorted(n for n in _numbers(body) if n not in self.numbers)
+        drugs = sorted(
+            d for d in _drugs(body)
+            if d not in self.drugs and not re.search(rf"(?<![a-z]){re.escape(d)}", self._lower)
+        )
+        return numbers, drugs
+
+    def filter_text(self, text: str, field_name: str, report: GroundingReport) -> str:
+        kept: List[str] = []
+        for sentence in split_sentences(text):
+            report.checked += 1
+            numbers, drugs = self.unsupported(sentence)
+            if numbers or drugs:
+                report.removed.append(
+                    {"field": field_name, "sentence": sentence, "numbers": numbers, "drugs": drugs}
+                )
+                continue
+            kept.append(sentence)
+        return " ".join(kept)
+
+
+def ground_answer(
+    answer_data: Dict[str, Any],
+    evidence_texts: Sequence[str],
+    context_texts: Iterable[str] = (),
+) -> Tuple[Dict[str, Any], GroundingReport]:
+    """Return a copy of the model's answer with unsupported sentences removed."""
+    report = GroundingReport()
+    if not isinstance(answer_data, dict):
+        return answer_data, report
+    checker = GroundingChecker(evidence_texts, context_texts)
+    grounded = dict(answer_data)
+    if isinstance(grounded.get("answer"), str):
+        grounded["answer"] = checker.filter_text(grounded["answer"], "answer", report)
+    for list_field in ("contraindications_risks", "next_steps"):
+        items = grounded.get(list_field)
+        if isinstance(items, str):
+            items = [items]
+        if not isinstance(items, list):
+            continue
+        kept_items = []
+        for item in items:
+            text = checker.filter_text(str(item or ""), list_field, report)
+            if text:
+                kept_items.append(text)
+        grounded[list_field] = kept_items
+    return grounded, report

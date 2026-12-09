@@ -18,7 +18,7 @@ from app.agents.emr import EMRAgent
 from app.agents.guideline import GuidelineAgent
 from app.agents.quality import QualityAgent
 from app.agents.safety import SafetyAgent
-from app.agents.synthesis import SynthesisAgent
+from app.agents.synthesis import UNGROUNDED_ANSWER, SynthesisAgent
 from app.agents.weights import ReliabilityWeights
 from app.core.config import settings
 from app.medswin.abstain import insufficient_answer
@@ -634,14 +634,21 @@ class MedSwinOrchestrator:
                 benchmark=bool(benchmark),
             )
             trace.timing_ms["synthesis"] = round((time.perf_counter() - synthesis_started) * 1000.0, 2)
+            if provenance.unsupported_claims:
+                degraded["grounding"] = True
             if answer_artifact.abstained and decision.passed:
                 degraded["synthesis"] = True
+                ungrounded = bool(provenance.unsupported_claims) and answer_artifact.content == UNGROUNDED_ANSWER
                 decision = PolicyDecision(
                     passed=False,
                     action=PolicyAction.INSUFFICIENT_EVIDENCE,
                     reason=(
                         "The evidence gate accepted the passages. "
-                        "The model did not return a structured clinical answer."
+                        + (
+                            "Every sentence of the model's answer named a dose or a drug that the evidence does not contain."
+                            if ungrounded
+                            else "The model did not return a structured clinical answer."
+                        )
                     ),
                     missing_facets=[],
                 )
