@@ -46,6 +46,7 @@ from app.scoring.utility import token_count
 from app.services.adapters.embedding import EmbeddingClient
 from app.services.adapters.llm import LLMClient
 from app.services.medswin.governance import build_citation
+from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
 
 logger = logging.getLogger(__name__)
@@ -529,7 +530,7 @@ class NaiveRAGOrchestrator:
             return answer, AnswerArtifact(
                 content=answer,
                 rendered_text=answer,
-                exact_answer=data.get("exact_answer"),
+                exact_answer=normalise_exact_answer(data.get("exact_answer"), query),
                 ideal_answer=" ".join(str(data.get("ideal_answer") or answer).split()[:200]),
                 cited_chunk_ids=[passage.chunk_id for passage in passages],
             )

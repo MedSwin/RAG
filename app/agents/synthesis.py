@@ -19,6 +19,7 @@ from app.schemas.facets import FacetCoverage
 from app.services.adapters.llm import LLMClient
 from app.services.medswin.governance import ensure_cds_language, lead_with_caution, redact_phi_text
 from app.services.prompts import answer as answer_prompt
+from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
 from app.safety.grounding import ground_answer, verify_answer
 from app.safety.verifier import get_verifier
@@ -320,7 +321,7 @@ class SynthesisAgent:
         artifact = AnswerArtifact(
             content=str(answer_data.get("answer") or ""),
             rendered_text=rendered,
-            exact_answer=answer_data.get("exact_answer") if benchmark else None,
+            exact_answer=normalise_exact_answer(answer_data.get("exact_answer"), query) if benchmark else None,
             ideal_answer=ideal,
             cited_chunk_ids=provenance.cited_chunk_ids,
             abstained=bool(answer_data.get("insufficient_evidence", False)),
