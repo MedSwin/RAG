@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.tenant import bind_org, bind_tenant, fhir_id
 from app.core import telemetry
 from app.core.config import settings
+from app.medswin.basis import build_basis
 from app.medswin.naive import NaiveRAGOrchestrator
 from app.medswin.orchestrator import MedSwinOrchestrator
 from app.repositories.sessions import SessionRepository
@@ -157,6 +158,7 @@ async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatRespo
         (time.perf_counter() - started) * 1000.0,
     )
     response.release = telemetry.release_stamp()
+    response.basis = build_basis(response, request.query, patient_used=bool(request.patient_id))
     return response
 
 

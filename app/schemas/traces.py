@@ -110,6 +110,7 @@ class ChatResponse(BaseModel):
     timing_ms: Dict[str, float] = Field(default_factory=dict)
     medication_safety: Optional[Dict[str, Any]] = None
     release: Optional[Dict[str, str]] = None
+    basis: Optional[Dict[str, Any]] = None
 
 
 class AuditTrace(BaseModel):
