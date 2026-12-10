@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.tenant import bind_org, bind_tenant, fhir_id
+from app.core import telemetry
 from app.core.config import settings
 from app.medswin.naive import NaiveRAGOrchestrator
 from app.medswin.orchestrator import MedSwinOrchestrator
@@ -140,7 +141,22 @@ async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatRespo
     )
     if pipeline == PipelineId.NAIVE:
         kwargs["top_k"] = request.constraints.top_k if request.constraints else None
-    response = await instance.chat(**kwargs)
+    started = time.perf_counter()
+    try:
+        response = await instance.chat(**kwargs)
+    except Exception:
+        telemetry.record(pipeline.value, "error", "failed", (time.perf_counter() - started) * 1000.0)
+        raise
+    abstained = bool(response.answer_artifact and response.answer_artifact.abstained) or bool(
+        response.policy_decision and not response.policy_decision.passed
+    )
+    telemetry.record(
+        pipeline.value,
+        "abstained" if abstained else "answered",
+        (response.policy_decision.reason if response.policy_decision else None) or response.answer,
+        (time.perf_counter() - started) * 1000.0,
+    )
+    response.release = telemetry.release_stamp()
     return response
 
 

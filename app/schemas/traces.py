@@ -109,6 +109,7 @@ class ChatResponse(BaseModel):
     retrieval_backend: Optional[str] = None
     timing_ms: Dict[str, float] = Field(default_factory=dict)
     medication_safety: Optional[Dict[str, Any]] = None
+    release: Optional[Dict[str, str]] = None
 
 
 class AuditTrace(BaseModel):

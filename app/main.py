@@ -256,6 +256,16 @@ async def root():
     return RedirectResponse(url="/api/v1/dashboard/")
 
 
+@app.get("/metrics", include_in_schema=False)
+async def metrics():
+    """Prometheus text metrics: requests by outcome and abstention reason, and latency."""
+    from fastapi.responses import PlainTextResponse
+
+    from app.core import telemetry
+
+    return PlainTextResponse(telemetry.render(), media_type="text/plain; version=0.0.4")
+
+
 @app.get("/health")
 async def health_check():
     """Health check including real database and generation identities."""

@@ -1,0 +1,137 @@
+"""In-process request metrics in Prometheus text format, and a release stamp.
+
+Counters live in the process. Behind several workers each exposes its own /metrics and the
+scraper sums them, which is how Prometheus counters are meant to work. No new dependency.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import threading
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict, Tuple
+
+from app.core.config import settings
+
+_LOCK = threading.Lock()
+_REQUESTS: Dict[Tuple[str, str, str], int] = {}
+_LATENCY_SUM: Dict[str, float] = {}
+_LATENCY_COUNT: Dict[str, int] = {}
+_BUCKETS = (1000.0, 5000.0, 15000.0, 30000.0, 60000.0, 120000.0)
+_LATENCY_BUCKETS: Dict[Tuple[str, float], int] = {}
+
+_REASON_CLASSES = (
+    ("conflict", "contradiction"),
+    ("not sufficient", "insufficient_evidence"),
+    ("remains insufficient", "insufficient_evidence"),
+    ("judged the retrieved evidence insufficient", "model_insufficient"),
+    ("every sentence", "ungrounded"),
+    ("structured clinical answer", "no_structured_answer"),
+    ("failed", "error"),
+)
+
+
+def reason_class(reason: str | None) -> str:
+    """Collapse a free-text abstention reason into a small, stable label set."""
+    text = (reason or "").lower()
+    for needle, label in _REASON_CLASSES:
+        if needle in text:
+            return label
+    return "other" if text else "none"
+
+
+def record(pipeline: str, outcome: str, reason: str | None, latency_ms: float) -> None:
+    """Count one request. outcome is answered, abstained or error."""
+    label = reason_class(reason) if outcome != "answered" else "none"
+    with _LOCK:
+        key = (pipeline, outcome, label)
+        _REQUESTS[key] = _REQUESTS.get(key, 0) + 1
+        _LATENCY_SUM[pipeline] = _LATENCY_SUM.get(pipeline, 0.0) + latency_ms
+        _LATENCY_COUNT[pipeline] = _LATENCY_COUNT.get(pipeline, 0) + 1
+        for bound in _BUCKETS:
+            if latency_ms <= bound:
+                _LATENCY_BUCKETS[(pipeline, bound)] = _LATENCY_BUCKETS.get((pipeline, bound), 0) + 1
+
+
+def reset() -> None:
+    with _LOCK:
+        _REQUESTS.clear()
+        _LATENCY_SUM.clear()
+        _LATENCY_COUNT.clear()
+        _LATENCY_BUCKETS.clear()
+
+
+def render() -> str:
+    """Prometheus exposition text."""
+    lines = [
+        "# HELP medswin_requests_total Pipeline requests by outcome and abstention reason.",
+        "# TYPE medswin_requests_total counter",
+    ]
+    with _LOCK:
+        for (pipeline, outcome, label), count in sorted(_REQUESTS.items()):
+            lines.append(f'medswin_requests_total{{pipeline="{pipeline}",outcome="{outcome}",reason="{label}"}} {count}')
+        lines += [
+            "# HELP medswin_request_latency_ms Request latency in milliseconds.",
+            "# TYPE medswin_request_latency_ms histogram",
+        ]
+        for pipeline in sorted(_LATENCY_COUNT):
+            for bound in _BUCKETS:
+                lines.append(
+                    f'medswin_request_latency_ms_bucket{{pipeline="{pipeline}",le="{bound:g}"}} '
+                    f"{_LATENCY_BUCKETS.get((pipeline, bound), 0)}"
+                )
+            lines.append(f'medswin_request_latency_ms_bucket{{pipeline="{pipeline}",le="+Inf"}} {_LATENCY_COUNT[pipeline]}')
+            lines.append(f'medswin_request_latency_ms_sum{{pipeline="{pipeline}"}} {_LATENCY_SUM[pipeline]:.1f}')
+            lines.append(f'medswin_request_latency_ms_count{{pipeline="{pipeline}"}} {_LATENCY_COUNT[pipeline]}')
+    return "\n".join(lines) + "\n"
+
+
+def _git_sha() -> str:
+    explicit = os.getenv("GIT_SHA", "").strip()
+    if explicit:
+        return explicit[:12]
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            cwd=Path(__file__).resolve().parents[2],
+        )
+        return out.stdout.strip() or "unknown"
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+@lru_cache(maxsize=1)
+def release_stamp() -> Dict[str, str]:
+    """Identify what produced a response: code revision, prompt text and gate thresholds.
+
+    Two responses with the same stamp came from the same logic, so a change in behaviour can be
+    traced to a change in one of these three fields.
+    """
+    prompts = sorted((Path(__file__).resolve().parents[1] / "services" / "prompts").glob("*.py"))
+    digest = hashlib.sha256()
+    for path in prompts:
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    gate = "|".join(
+        f"{name}={getattr(settings, name, None)}"
+        for name in (
+            "SUFF_TOPICAL_THRESHOLD",
+            "SUFF_CRITICAL_FACET_THRESHOLD",
+            "SUFF_T_INCLUSION",
+            "SUFF_MAX_CONTRADICTIONS",
+            "TOPICAL_GATE_ENABLED",
+            "CLAIM_VERIFIER_ENABLED",
+            "CLAIM_VERIFIER_MIN_SUPPORT",
+        )
+    )
+    return {
+        "git_sha": _git_sha(),
+        "prompt_hash": digest.hexdigest()[:12],
+        "gate_hash": hashlib.sha256(gate.encode()).hexdigest()[:12],
+    }

@@ -1,0 +1,27 @@
+from app.core import telemetry
+
+
+def test_reasons_collapse_into_a_small_label_set():
+    assert telemetry.reason_class("An unresolved caution conflicts with this recommendation.") == "contradiction"
+    assert telemetry.reason_class("Evidence remains insufficient for clinician CDS after policy-bounded retrieval.") == "insufficient_evidence"
+    assert telemetry.reason_class("The model judged the retrieved evidence insufficient to answer fully.") == "model_insufficient"
+    assert telemetry.reason_class("") == "none"
+
+
+def test_metrics_text_counts_requests_and_latency():
+    telemetry.reset()
+    telemetry.record("two-stage", "answered", None, 800.0)
+    telemetry.record("two-stage", "abstained", "Evidence remains insufficient", 40000.0)
+    text = telemetry.render()
+    assert 'medswin_requests_total{pipeline="two-stage",outcome="answered",reason="none"} 1' in text
+    assert 'outcome="abstained",reason="insufficient_evidence"} 1' in text
+    assert 'medswin_request_latency_ms_bucket{pipeline="two-stage",le="1000"} 1' in text
+    assert 'le="+Inf"} 2' in text
+    assert 'medswin_request_latency_ms_count{pipeline="two-stage"} 2' in text
+    telemetry.reset()
+
+
+def test_release_stamp_names_code_prompts_and_gate():
+    stamp = telemetry.release_stamp()
+    assert set(stamp) == {"git_sha", "prompt_hash", "gate_hash"}
+    assert len(stamp["prompt_hash"]) == 12 and len(stamp["gate_hash"]) == 12
