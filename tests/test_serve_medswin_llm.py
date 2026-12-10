@@ -593,3 +593,16 @@ def test_a_port_in_use_is_detected_before_the_model_loads(serve):
         port = held.getsockname()[1]
         assert serve._port_is_free("127.0.0.1", port) is False
     assert serve._port_is_free("127.0.0.1", port) is True
+
+
+def test_the_retry_may_not_open_with_a_template_marker(serve):
+    class Tok:
+        unk_token_id = 0
+        vocab = {"<0x0A>": 13, "#": 29937, "##": 2277, "▁#": 396}
+
+        def convert_tokens_to_ids(self, piece):
+            return self.vocab.get(piece, 0)
+
+    assert serve._template_start_token_ids(Tok()) == [13, 29937, 2277, 396]
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert 'generation_kwargs["begin_suppress_tokens"] = _template_start_token_ids(tokenizer)' in text

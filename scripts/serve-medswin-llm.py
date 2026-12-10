@@ -368,6 +368,20 @@ def _cut_template_echo(text: str) -> str:
     return text.strip()
 
 
+def _template_start_token_ids(tokenizer: Any) -> list[int]:
+    """Token ids for a newline and for "#" pieces, which open a new template section."""
+    unknown = getattr(tokenizer, "unk_token_id", None)
+    ids: list[int] = []
+    for piece in ("<0x0A>", "#", "##", "###", "\u2581#", "\u2581##", "\u2581###"):
+        try:
+            token_id = tokenizer.convert_tokens_to_ids(piece)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(token_id, int) and token_id >= 0 and token_id != unknown and token_id not in ids:
+            ids.append(token_id)
+    return ids
+
+
 def _resolve_token_ids(model: Any, tokenizer: Any) -> tuple[int | None, int | None]:
     eos_token_id = getattr(getattr(model, "config", None), "eos_token_id", None)
     if eos_token_id is None:
@@ -714,6 +728,9 @@ async def chat(request: ChatRequest) -> ChatResponse:
         raw = tokenizer.decode(generated_ids, skip_special_tokens=True)[:80] if dump_dir else f"<{completion_tokens} tokens>"
         print(f"MedSwin empty completion on attempt {attempt + 1}; raw={raw!r}; retrying with min_new_tokens", flush=True)
         generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)
+        # Seen live: the empty reply is the model re-opening the template ("\n### Instruction: ...").
+        # On the retry it may not start with a newline or a "#" token, so it has to begin the answer.
+        generation_kwargs["begin_suppress_tokens"] = _template_start_token_ids(tokenizer)
     if not content:
         raise HTTPException(status_code=500, detail="MedSwin generated an empty completion")
     return ChatResponse(

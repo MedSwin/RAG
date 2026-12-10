@@ -165,7 +165,7 @@ def main() -> int:
     cited = sum(r["cited_docs"] for r in ans)
     summary = {
         "backend": args.backend,
-        "generator": args.model,
+        "generator": args.model if args.backend == "openai_compat" else "medswin-7b-local",
         "judge": args.judge,
         "cases": len(rows),
         "errors": len(rows) - len(good),
