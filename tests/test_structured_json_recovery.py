@@ -120,14 +120,12 @@ def test_a_local_synthesis_failure_does_not_become_the_answer():
     assert kept_artifact.abstained is False
     assert "See the guideline." in kept
 
-    raised = False
-    try:
-        asyncio.run(
-            SynthesisAgent(_Client("not json", backend="bedrock")).synthesize_with_artifact("dose?", bundle)
-        )
-    except Exception:
-        raised = True
-    assert raised is True
+    # A hosted model's unreadable reply is retried once, then ends in an abstention, not an error.
+    hosted, _hosted_provenance, hosted_artifact = asyncio.run(
+        SynthesisAgent(_Client("not json", backend="bedrock")).synthesize_with_artifact("dose?", bundle)
+    )
+    assert hosted_artifact.abstained is True
+    assert "structured clinical answer" in hosted
 
 
 def test_a_local_specialist_asks_for_more_than_96_tokens():

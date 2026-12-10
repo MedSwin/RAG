@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -21,6 +22,8 @@ from app.services.prompts import answer as answer_prompt
 from app.services.prompts.structured import extract_json_object
 from app.safety.grounding import ground_answer, verify_answer
 from app.safety.verifier import get_verifier
+
+logger = logging.getLogger(__name__)
 
 UNGROUNDED_ANSWER = (
     "The model's answer named doses or drugs that the accepted evidence does not contain, "
@@ -271,9 +274,21 @@ class SynthesisAgent:
         try:
             answer_data = extract_json_object(raw_content)
         except Exception:
-            if backend not in _LOCAL_BACKENDS:
-                raise
-            answer_data = {}
+            answer_data = None
+        if answer_data is None and backend not in _LOCAL_BACKENDS:
+            # A cut-off or malformed reply from a hosted model is retried once before it counts.
+            logger.warning("Synthesis reply was not valid JSON (%d chars); retrying once", len(raw_content))
+            response = await self.client.call_llm(messages, json_schema=schema)
+            raw_content = str(response.get("content") or "").strip()
+            try:
+                answer_data = extract_json_object(raw_content)
+            except Exception:
+                answer_data = None
+        if answer_data is None:
+            answer_data = {
+                "answer": "The model did not return a structured clinical answer.",
+                "insufficient_evidence": True,
+            }
         if backend in _LOCAL_BACKENDS and (
             not isinstance(answer_data, dict) or not str(answer_data.get("answer") or "").strip()
         ):
