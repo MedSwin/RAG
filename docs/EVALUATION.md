@@ -66,3 +66,20 @@ The sample is small: one question moves the verdict figure by about six points, 
 ## Decision: no cloud fallback for the local model
 
 When the local 7B fails, MedSwin degrades to an abstention or a typed degraded state. It does not call a cloud model, including an Australian-region one, because that would send patient data off the machine. FreeRouter remains an evaluation and opt-in backend selected by configuration. Decided 10 December 2026.
+
+## 7B after the server and harness fixes (11 December 2026)
+
+Two-stage pipeline, 25 BioASQ yes/no questions, 2 passes, 24 unanswerable probes, local MedSwin 7B on MPS.
+
+| | Before (10 Dec, temperature-0 run) | After |
+|---|---|---|
+| Yes/no accuracy when answered | 60% | 78.6% (14 answered) |
+| Abstention on answerable questions | 60% | 44% |
+| Same decision in both passes | 92% | 100% |
+| Same verdict in both passes | 100% (7 questions) | 100% (14 questions) |
+| Unanswerable probes withheld | 24/24 | 24/24 |
+| Orchestration errors | 2 | 0 |
+
+What changed: the server no longer empties replies that prefix lines with `###`; it keeps an answer that follows an `Output:` header; a yes/no `exact_answer` such as "Effective" is read as yes; the local model has a 180 s timeout; and the harness no longer reuses a stale API from a killed run. On release gates every rate is still inconclusive at this sample size except citation precision (pass).
+
+Three of about 290 generations still came back empty after the retry, all 48-token query-normalisation calls, which degrade to the unnormalised query rather than fail the request.
