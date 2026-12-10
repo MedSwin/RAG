@@ -152,6 +152,26 @@ def _with_named_drugs(kept: str, body: str, room: int) -> str:
     return best
 
 
+def _head_words(text: str, room: int) -> str:
+    """The first room characters of text, cut back to a whole word."""
+    text = " ".join((text or "").split())
+    if len(text) <= room:
+        return text
+    cut = text[:room]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > room // 2 else cut).rstrip(" ,;:")
+
+
+def _tail_words(text: str, room: int) -> str:
+    """The last room characters of text, cut forward to a whole word."""
+    text = " ".join((text or "").split())
+    if len(text) <= room:
+        return text
+    cut = text[-room:]
+    space = cut.find(" ")
+    return cut[space + 1:] if 0 <= space < room // 2 else cut
+
+
 def _fit_block(text: str, width: int) -> str:
     """Keep a caution span when a prefix cut would drop its drug."""
     if width <= 0 or not text:
@@ -171,9 +191,24 @@ def _fit_block(text: str, width: int) -> str:
     from app.retrieval.lexical import LexicalRetriever
 
     spans = [span.strip() for span in LexicalRetriever._caution_sentences(body) if span.strip()]
-    kept = " ".join(spans) if spans else (_drug_bearing(body) or body)
     prefix = f"{header}{gap}" if header else ""
     room = width - len(prefix)
+    if not spans:
+        # Ordinary evidence: keep its opening words, plus the words leading up to any named drug
+        # the cut would drop (a recommendation can sit after a long history). Keeping only the
+        # drug names left bare word lists: any "-statin" word counts as a drug, so "angiostatin
+        # endostatin" was all the 7B saw of an abstract that answered the question.
+        from app.medswin.ledger import intervention_tokens
+
+        room = max(room, 8)
+        head = _head_words(body, room)
+        missing = [drug for drug in intervention_tokens(body) if drug not in head.lower()]
+        tail = _tail_words(_drug_bearing(body), max(8, room - 24)) if missing else ""
+        if tail:
+            head = _head_words(body, room - len(tail) - 3)
+            return f"{prefix}{head} … {tail}".strip() if head else f"{prefix}{tail}".strip()
+        return f"{prefix}{head}".strip()
+    kept = " ".join(spans)
     if room < 8:
         extra = _with_named_drugs(kept, body, 80)
         if extra:
@@ -388,7 +423,9 @@ def _shrink_user_message(messages: List[Dict[str, Any]], prompt_budget: int) -> 
             or "Evidence:\n" in content
             or "Shared Evidence Passages:\n" in content
         ):
-            width = max(80, width // 2)
+            # Shrink gently: halving overshot, leaving about half the room unused and the evidence cut
+            # to a few words.
+            width = max(80, (width * 3) // 4)
             messages[index]["content"] = _compact_user_message(content, width)
             continue
         messages[index]["content"] = content[: max(80, len(content) // 2)]

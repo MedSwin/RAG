@@ -13,8 +13,14 @@ from app.services.adapters.limiter import rate_limit_snapshot
 
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _PHONE_RE = re.compile(r"\b(?:\+?\d[\d .()-]{7,}\d)\b")
+# A labelled value ("MRN: 1234", "patient: AB-12") is redacted. Without ":" or "#" the value must
+# hold a digit and follow an ID label, so ordinary words such as "patient-specific" or
+# "patient-applicability" are left alone. URN, UR and IHI are Australian hospital and national IDs.
 _MRN_RE = re.compile(
-    r"\b(?:MRN|medicare|patient(?:\s+id)?)\s*[:#-]\s*[A-Z0-9-]{4,}\b",
+    r"\b(?:"
+    r"(?:MRN|URN|UR|IHI|medicare|patient(?:\s+id)?)\s*[:#]\s*[A-Z0-9-]{4,}"
+    r"|(?:MRN|URN|UR|IHI|patient\s+id|medicare(?:\s+(?:no|number))?)[\s-]*(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,}"
+    r")\b",
     re.IGNORECASE,
 )
 _DOB_RE = re.compile(r"\b(?:DOB|date of birth)\s*[:#-]?\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b", re.IGNORECASE)
@@ -30,8 +36,9 @@ def redact_phi_text(text: str) -> str:
     if not text:
         return text
     redacted = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
-    redacted = _PHONE_RE.sub("[REDACTED_PHONE]", redacted)
+    # Labelled IDs first: a long Medicare or IHI number also looks like a phone number.
     redacted = _MRN_RE.sub("[REDACTED_PATIENT_ID]", redacted)
+    redacted = _PHONE_RE.sub("[REDACTED_PHONE]", redacted)
     redacted = _DOB_RE.sub("[REDACTED_DOB]", redacted)
     return redacted
 

@@ -1191,3 +1191,23 @@ def test_generator_contract_resolves_bedrock_and_full_local_stack(monkeypatch):
     assert foundry_env["FOUNDRY_MODEL"] == "gpt-5.4"
     assert foundry_env["CLOUD_EMBEDDING"] == "embed-v-4-0"
     assert foundry_env["CLOUD_RERANKER"] == "Cohere-rerank-v4.0-fast"
+
+
+def test_the_local_window_keeps_ordinary_evidence_as_sentences_not_word_lists():
+    # "-statin" words read as drug names; the fitter once kept only those names.
+    passage = (
+        "Angiogenesis is regulated by pro- and antiangiogenic proteins. We show that the endogenous "
+        "angiogenesis inhibitor endostatin, like angiostatin, suppresses endothelial growth. " * 6
+    )
+    evidence = "\n\n".join(f"[c{i}] {passage}" for i in range(6))
+    fitted = fit_local_messages(
+        [
+            {"role": "system", "content": "Return one JSON object. " * 120},
+            {"role": "user", "content": f"Query: Is endostatin proangiogenic?\n\nEvidence:\n{evidence}\n\nValid chunk_ids: c0, c1\n"},
+        ],
+        384,
+    )
+    text = fitted[-1]["content"]
+    assert "angiogenesis inhibitor endostatin" in text or "Angiogenesis is regulated by" in text
+    blocks = [b for b in text.split("Evidence:\n", 1)[1].split("\n\n") if b.startswith("[c")]
+    assert blocks and all(len(b.split()) >= 8 for b in blocks)
