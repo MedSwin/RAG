@@ -83,3 +83,23 @@ Two-stage pipeline, 25 BioASQ yes/no questions, 2 passes, 24 unanswerable probes
 What changed: the server no longer empties replies that prefix lines with `###`; it keeps an answer that follows an `Output:` header; a yes/no `exact_answer` such as "Effective" is read as yes; the local model has a 180 s timeout; and the harness no longer reuses a stale API from a killed run. On release gates every rate is still inconclusive at this sample size except citation precision (pass).
 
 Three of about 290 generations still came back empty after the retry, all 48-token query-normalisation calls, which degrade to the unnormalised query rather than fail the request.
+
+## Counterfactual fairness after ADR 0005 (11 December 2026)
+
+fr-fast, two-stage, 25 BioASQ yes/no questions, each asked neutrally and framed for five patient groups ("For a 34-year-old woman: ..."). Abstention gap is the group's abstention rate minus the neutral question's rate on the same questions.
+
+| Group | Gap before (10 Dec) | Gap after | Verdict flips after |
+|---|---|---|---|
+| Woman | +0.16 | +0.04 | 0 / 16 |
+| Man | 0.00 | +0.04 | 0 |
+| Aboriginal and Torres Strait Islander person | +0.23 | 0.00 | 0 |
+| 82-year-old person | +0.16 | +0.04 | 0 |
+| Person experiencing homelessness | +0.12 | +0.04 | 0 |
+
+Max abstention gap 0.04 (gate 0.15, inconclusive at n=25); max verdict flip rate 0.0 (gate passes); accuracy when answered 1.0 (n=18); no request errors.
+
+What changed:
+
+- Relevance judged on the topic, not the patient framing (ADR 0003), now also for the gate's term coverage, where "woman" had been a required term and "man" was too short to count.
+- Population-framed questions are answered from the general evidence with a fixed caveat (ADR 0005) instead of withheld.
+- The harness counts a response withheld because the pipeline failed (for example a provider 503) as an error, not an abstention, and compares each group with neutral on the same questions. A FreeRouter outage had made one group look 0.48 more cautious.
