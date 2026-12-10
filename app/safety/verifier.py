@@ -8,8 +8,8 @@ does not carry.
 
 Input format, from the model's own inference code: ``"predict: " + document + </s> + claim``;
 the decoder is started with token 0 and the logits at ids 3 and 209 are softmaxed, id 209
-being "supported". Long evidence is split into chunks of about 400 words and a claim is scored
-against each chunk; the best chunk wins.
+being "supported". Long evidence is split into chunks of about 400 words; a claim is scored against each chunk and
+against each passage on its own, and the best score wins.
 
 The model is loaded lazily and only when ``CLAIM_VERIFIER_ENABLED`` is true and the weights
 exist. If loading fails the verifier reports itself unavailable and the caller keeps the
@@ -101,12 +101,18 @@ class ClaimVerifier:
         """Best-chunk support probability for each claim, or None when the model is unavailable."""
         if not claims:
             return []
+        # Each passage on its own as well as the packed chunks; the best wins. MiniCheck under-scores
+        # a claim when its passage is packed with unrelated ones ("OCA is autosomal recessive":
+        # 0.23 packed, 0.61 alone), which removed correct answers. Packed chunks still cover a claim
+        # that needs two passages together.
         chunks = chunk_passages(evidence_texts)
+        singles = [" ".join(t.split()) for t in evidence_texts if t and t.strip()]
+        chunks += [t for t in singles if t not in chunks]
         if not chunks or not self._load():
             return None
         import torch
 
-        pairs = [(chunk, claim) for claim in claims for chunk in chunks]
+        pairs = [(chunk, claim_for_check(claim)) for claim in claims for chunk in chunks]
         eos = self._tokenizer.eos_token
         scores: List[float] = []
         batch = 8
@@ -139,6 +145,22 @@ def get_verifier() -> ClaimVerifier:
 
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\[])")
+
+
+_VERDICT_LEAD = re.compile(r"^\s*(?:yes|no)\b[\s,.:;\u2014\u2013-]*", re.IGNORECASE)
+
+
+def claim_for_check(claim: str) -> str:
+    """The claim without a leading "Yes," or "No,".
+
+    The verdict word answers the question; it is not a fact the evidence can state, and MiniCheck
+    scores "Yes, OCA is autosomal recessive" at 0.16 where "OCA is autosomal recessive" scores 0.98.
+    That removed correct answers. "No, X is not Y" keeps its own negation, so nothing is flipped.
+    """
+    rest = _VERDICT_LEAD.sub("", claim or "", count=1).strip()
+    if rest == (claim or "").strip() or len(rest.split()) < 3:
+        return claim
+    return rest[0].upper() + rest[1:]
 
 
 def verifiable_sentences(text: str) -> List[str]:
