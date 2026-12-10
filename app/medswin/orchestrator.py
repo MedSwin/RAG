@@ -34,6 +34,7 @@ from app.medswin.ledger import (
     filter_ledger,
     merge_agent_claims,
 )
+from app.medswin.topical import INTENT_EFFICACY, LITERATURE_CAVEAT, query_intent
 from app.retrieval.hints import expand_query
 from app.retrieval.lexical import LexicalRetriever
 from app.scoring.coverage import _QUALIFY, _ungoverned_caution
@@ -665,6 +666,17 @@ class MedSwinOrchestrator:
                 )
                 if medication_check.alerts:
                     answer_artifact.rendered_text = answer
+            if (
+                not answer_artifact.abstained
+                and settings.TOPICAL_GATE_ENABLED
+                and query_intent(query, patient_id, constraints) == INTENT_EFFICACY
+                and not any(p.source_type in (SourceType.CPG, SourceType.SAFETY) for p in evidence_bundle.passages)
+            ):
+                answer = f"{LITERATURE_CAVEAT}\n\n{answer}"
+                answer_artifact.rendered_text = answer
+                trace.tool_calls.append(
+                    ToolCall(tool_name="policy.literature_caveat", parameters={}, result={"applied": True})
+                )
             citations = self._citations(evidence_bundle)
             trace.answer_provenance = provenance
             trace.completed_at = datetime.utcnow()

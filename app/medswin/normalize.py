@@ -7,7 +7,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
-from app.medswin.topical import INTENT_FACTUAL, query_intent, topical_facet
+from app.medswin.topical import INTENT_CLINICAL, query_intent, topical_facet
 from app.schemas.enums import ClinicalScope
 from app.schemas.evidence import QuerySpec
 from app.schemas.facets import ClinicalFacet
@@ -115,7 +115,7 @@ class QueryNormalizer:
                 ClinicalFacet(**item) if isinstance(item, dict) else ClinicalFacet(name=str(item))
                 for item in benchmark_required_facets(None, explicit)
             ]
-        if settings.TOPICAL_GATE_ENABLED and query_intent(query, patient_id, constraints) == INTENT_FACTUAL:
+        if settings.TOPICAL_GATE_ENABLED and query_intent(query, patient_id, constraints) != INTENT_CLINICAL:
             # A factual question has no guideline or safety dimension to cover. Dose, drug,
             # treatment, patient and management questions fall through to the strict facets.
             return [topical_facet(query, settings.SUFF_TOPICAL_THRESHOLD)]

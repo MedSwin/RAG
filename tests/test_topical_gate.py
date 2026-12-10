@@ -2,6 +2,7 @@ from app.medswin.gate import EvidenceGate
 from app.medswin.normalize import QueryNormalizer
 from app.medswin.topical import (
     INTENT_CLINICAL,
+    INTENT_EFFICACY,
     INTENT_FACTUAL,
     TOPICAL_FACET,
     key_terms,
@@ -85,3 +86,17 @@ def test_gate_accepts_on_topic_evidence_and_withholds_off_topic():
     no = gate.decide([], fake, off, 0, ClinicalScope.CLINICIAN_CDS, stop_retrieval=True)
     assert not no.passed
     assert TOPICAL_FACET in no.missing_facets
+
+
+def test_treatment_and_patient_literature_questions_get_the_caveat_tier():
+    for q in (
+        "What disease is treated with Laparoscopic Heller Myotomy?",
+        "Has ORMD-0801 been tested in patients?",
+        "Which protein interacts with the Ragulator complex?",
+    ):
+        expected = INTENT_FACTUAL if "interacts" in q else INTENT_EFFICACY
+        assert query_intent(q) == expected, q
+
+
+def test_a_drug_interaction_question_stays_strict():
+    assert query_intent("Does warfarin interact with amiodarone?") == INTENT_CLINICAL

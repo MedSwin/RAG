@@ -29,16 +29,23 @@ TOPICAL_FACET = "topical_evidence"
 
 INTENT_CLINICAL = "clinical_decision"
 INTENT_FACTUAL = "factual"
+INTENT_EFFICACY = "literature_efficacy"
 
+# Wording that asks for a decision, a dose or a safety judgement. Always the strict gate.
 _CLINICAL = re.compile(
     r"\b(?:dos(?:e|es|ing|age|ages)|mg|mcg|units?|regimens?|titrat\w*|prescrib\w*|"
     r"initiat\w*|start(?:ing)?|stop(?:ping)?|discontinu\w*|switch(?:ing)?|"
-    r"treat\w*|therap(?:y|ies|eutic)\w*|manag(?:e|ing|ement)|should\s+(?:i|we|she|he|they)|"
-    r"recommend\w*|contraindicat\w*|interact\w*|safe\s+to|can\s+(?:i|we)|first[- ]line|"
-    r"drug\s+of\s+choice|adverse|side[- ]effects?|guidelines?|patients?|prophylaxis|"
+    r"patient|elderly|manag(?:e|ing|ement)|should\s+(?:i|we|she|he|they)|"
+    r"recommend\w*|contraindicat\w*|safe\s+to|can\s+(?:i|we)|first[- ]line|"
+    r"drug\s+of\s+choice|adverse|side[- ]effects?|guidelines?|prophylaxis|"
     r"prescription|overdose|toxicity|allerg\w*|pregnan\w*|breastfeed\w*|renal\s+dos\w*)\b",
     re.I,
 )
+# "interact" asks a safety question only when a drug is named; "which protein interacts with X" does not.
+_INTERACT = re.compile(r"\binteract\w*", re.I)
+# Wording about treatment or patients that a literature answer can address with a caveat.
+_EFFICACY = re.compile(r"\b(?:treat\w*|therap(?:y|ies|eutic)\w*|patients?)\b", re.I)
+
 
 _STOP = frozenset(
     """a about after all also an and any are as at be been being between both but by can could did do does
@@ -57,11 +64,30 @@ _PASSAGE_WORD = re.compile(r"[a-z0-9]+")
 
 
 def query_intent(query: str, patient_id: Optional[str] = None, constraints: Optional[Dict[str, Any]] = None) -> str:
-    """Return clinical_decision when the question asks for a decision, else factual."""
+    """Classify a question as clinical_decision, literature_efficacy or factual.
+
+    literature_efficacy is a question about treatment or patients with no dose, prescribing or
+    safety wording. It is judged on topical evidence and answered with a "literature only" caveat
+    when no guideline or safety source was retrieved.
+    """
     constraints = constraints or {}
     if patient_id or constraints.get("clinical_scope") or constraints.get("guideline_only"):
         return INTENT_CLINICAL
-    return INTENT_CLINICAL if _CLINICAL.search(query or "") else INTENT_FACTUAL
+    text = query or ""
+    if _CLINICAL.search(text):
+        return INTENT_CLINICAL
+    if _INTERACT.search(text):
+        from app.safety.drug_rules import find_drugs
+
+        if find_drugs(text):
+            return INTENT_CLINICAL
+    return INTENT_EFFICACY if _EFFICACY.search(text) else INTENT_FACTUAL
+
+
+LITERATURE_CAVEAT = (
+    "Literature evidence only: no guideline or drug-safety source was retrieved for this question, "
+    "so this is not a treatment recommendation."
+)
 
 
 def key_terms(query: str) -> List[str]:

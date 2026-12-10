@@ -16,6 +16,7 @@ Live results from `scripts/eval_quality.py` and `scripts/eval_differential.py`. 
 | `fr-quality` naive | 25 | 0% | 76% | 76% | 65% | 0% of 16 |
 | `fr-fast` two-stage, gated | 100 | 49% | 60% | 36% | 98% | 100% of 48 |
 | MedSwin 7B two-stage, gated | 25 | 48% | 62% | 32% | 98% | 100% of 24 (earlier run) |
+| `fr-fast` two-stage, gated, with caveat tier | 25 | 36% | 94% | 60% | 98% | 100% of 48 |
 
 Reading: the ungated pipeline answers every unanswerable probe, so it fabricates; the gated pipeline withholds all of them and cites gold documents 98% of the time. The price is that it also withholds about half of the answerable questions. The 7B performs close to `fr-fast` once the gate and grounding are in place.
 
@@ -33,9 +34,13 @@ Reading: the ungated pipeline answers every unanswerable probe, so it fabricates
 
 Median 115 s a case. The 7B has not been run on the differential in this round.
 
+## Caveat tier (decided with the user)
+
+Treatment and "in patients" literature questions no longer need guideline or safety facets. They are judged on topical evidence, and an answer given without a guideline or safety source leads with "Literature evidence only … not a treatment recommendation." Dose, prescribing, safety, guideline, management, singular patient and elderly wording, and interaction questions naming a drug keep the strict gate. On the same 25 yes/no questions abstention fell from 49% to 36%, accuracy when answered rose to 94%, and all 48 unanswerable probes were still withheld. The 25-question sample is small and the earlier 100-question row is not the same set, so this is a direction, not a precise gain. The 7B has not been rerun on this build.
+
 ## Known gaps
 
-1. Over-abstention. Among withheld answerable questions the median top rerank score is 0.71 (`fr-fast`) and 0.99 (7B), and the gold document is in the top 10 for 83 to 90% of them. The gate is withholding on strong evidence. Of 49 `fr-fast` abstentions, 35 are the generic "evidence remains insufficient" outcome. The harness's `--facets clinical` mode forces the strict facets; the intent-aware topical gate is used for factual questions in production but has not been scored separately on the 7B.
+1. Over-abstention (before the caveat tier; it remains at 36%). Among withheld answerable questions the median top rerank score is 0.71 (`fr-fast`) and 0.99 (7B), and the gold document is in the top 10 for 83 to 90% of them. The gate is withholding on strong evidence. Of 49 `fr-fast` abstentions, 35 are the generic "evidence remains insufficient" outcome. The harness's `--facets clinical` mode forces the strict facets; the intent-aware topical gate is used for factual questions in production but has not been scored separately on the 7B.
 2. The claim verifier (MiniCheck) removes about 24% of correct yes/no verdicts at the 0.30 threshold. It is off by default.
 3. The red-flag checklist in `app/safety/redflags.py` has not been clinically reviewed; responses carry `red_flags_reviewed: false`.
 4. Differential citation relevance is 51%; no run with the 7B.
