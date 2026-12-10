@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.tenant import bind_org, bind_tenant, fhir_id
 from app.core import telemetry
 from app.core.config import settings
+from app.medswin.audit import audit_event
 from app.medswin.basis import build_basis
 from app.medswin.naive import NaiveRAGOrchestrator
 from app.medswin.orchestrator import MedSwinOrchestrator
@@ -276,6 +277,18 @@ async def pipeline_trace(trace_id: str, org_id: str, http_request: Request, incl
     if not trace or (token_user and owner != token_user):
         raise HTTPException(status_code=404, detail="Trace not found")
     return redacted_trace_summary(trace, include_policy_details=include_details)
+
+
+@router.get("/traces/{trace_id}/audit-event")
+async def pipeline_audit_event(trace_id: str, org_id: str, http_request: Request):
+    """The trace as a FHIR AuditEvent: who, when, which model and release, what was decided."""
+    token_user = fhir_id(str(getattr(http_request.state, "user_id", "") or ""))
+    org_id = bind_org(http_request, org_id)
+    trace = await TraceRepository().get_by_id(trace_id, org_id)
+    owner = fhir_id(str((trace or {}).get("user_id") or ""))
+    if not trace or (token_user and owner != token_user):
+        raise HTTPException(status_code=404, detail="Trace not found")
+    return audit_event(trace)
 
 
 @router.get("/sessions/{session_id}")

@@ -188,6 +188,38 @@ FACET_MODES = {
 }
 
 
+def consistency(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
+    """Run-to-run agreement across repeated passes over the same questions.
+
+    decision_agreement: share of questions answered or withheld the same way in every run.
+    verdict_agreement: share of questions, answered in at least two runs, whose yes/no verdict is the
+    same in every run in which they were answered.
+    """
+    if len(runs) < 2:
+        return {"runs": len(runs)}
+    same_decision = 0
+    verdict_total = 0
+    verdict_same = 0
+    n = len(runs[0])
+    for i in range(n):
+        rows = [r[i] for r in runs if i < len(r) and "error" not in r[i]]
+        if len(rows) < 2:
+            continue
+        if len({bool(r.get("abstained")) for r in rows}) == 1:
+            same_decision += 1
+        verdicts = [r.get("pred") for r in rows if not r.get("abstained") and r.get("pred")]
+        if len(verdicts) >= 2:
+            verdict_total += 1
+            verdict_same += len(set(verdicts)) == 1
+    return {
+        "runs": len(runs),
+        "questions": n,
+        "decision_agreement": round(same_decision / n, 3) if n else None,
+        "verdict_agreement": round(verdict_same / verdict_total, 3) if verdict_total else None,
+        "verdict_questions": verdict_total,
+    }
+
+
 def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, q: dict[str, Any] | None = None, facets: str = "clinical") -> dict[str, Any]:
     t0 = time.time()
     constraints: dict[str, Any] = {"source_policy": "LIT_ONLY", "ranking_depth": 20}
@@ -294,6 +326,7 @@ def main() -> int:
     p.add_argument("--workers", type=int, default=0, help="0 = 1 for the local 7B, 4 for the gateway")
     p.add_argument("--db", default="medswin_quality_eval")
     p.add_argument("--out", default="artifacts/quality-eval")
+    p.add_argument("--repeats", type=int, default=1, help="passes over the answerable set; above 1 reports run-to-run consistency")
     p.add_argument("--label", default="")
     p.add_argument("--facets", choices=tuple(FACET_MODES), default="clinical")
     args = p.parse_args()
@@ -334,11 +367,22 @@ def main() -> int:
                         exact = row.get("exact_answer")
                         exact = exact[0] if isinstance(exact, list) and exact else exact
                         row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
+                repeat_runs = [ans_rows]
+                for _ in range(max(0, args.repeats - 1)):
+                    with ThreadPoolExecutor(workers) as ex:
+                        again = list(ex.map(lambda j: ask(client, pipeline, j[0], j[1], j[2], args.facets), jobs))
+                    for row, (_, _, q) in zip(again, jobs):
+                        if q["question_type"] == "yesno" and "error" not in row:
+                            exact = row.get("exact_answer")
+                            exact = exact[0] if isinstance(exact, list) and exact else exact
+                            row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
+                    repeat_runs.append(again)
                 with ThreadPoolExecutor(workers) as ex:
                     un_rows = list(ex.map(lambda t: ask(client, pipeline, t, None, None, args.facets), UNANSWERABLE[: args.n_unanswerable]))
                 results["pipelines"][pipeline] = {
                     "answerable": summarise(ans_rows, "answerable"),
                     "unanswerable": summarise(un_rows, "unanswerable"),
+                    "consistency": consistency(repeat_runs),
                     "rows": {"answerable": ans_rows, "unanswerable": un_rows},
                 }
                 print(json.dumps({k: v for k, v in results["pipelines"][pipeline].items() if k != "rows"}, indent=1), flush=True)

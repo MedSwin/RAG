@@ -153,3 +153,4 @@ class AuditTrace(BaseModel):
     guideline_summary: Optional[GuidelineSummary] = None
     safety_report: Optional[SafetyReport] = None
     degraded_mode: Dict[str, bool] = Field(default_factory=dict)
+    release: Optional[Dict[str, str]] = None

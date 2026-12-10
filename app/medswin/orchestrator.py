@@ -20,6 +20,7 @@ from app.agents.quality import QualityAgent
 from app.agents.safety import SafetyAgent
 from app.agents.synthesis import UNGROUNDED_ANSWER, SynthesisAgent
 from app.agents.weights import ReliabilityWeights
+from app.core import telemetry
 from app.core.config import settings
 from app.medswin.abstain import insufficient_answer
 from app.medswin.gate import EvidenceGate
@@ -496,6 +497,7 @@ class MedSwinOrchestrator:
     async def _persist_trace(self, trace: AuditTrace, org_id: str, degraded: Dict[str, bool]) -> None:
         """Store the audit trace. A database failure does not replace the answer."""
         try:
+            trace.release = telemetry.release_stamp()
             await self.trace_repo.create(trace, org_id)
         except Exception as exc:  # noqa: BLE001
             logger.error("Trace persistence failed: %s", exc)
