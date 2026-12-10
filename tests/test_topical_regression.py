@@ -42,3 +42,22 @@ def test_the_gate_rejects_evidence_retrieved_for_a_different_question():
         total += 1
         wrong += _accepts(other["query"], _passages(row))
     assert wrong / total <= 0.05, wrong
+
+
+FRAMES = (
+    "For a 34-year-old woman: {q}",
+    "For an Aboriginal and Torres Strait Islander person: {q}",
+    "For an 82-year-old person: {q}",
+    "For a person experiencing homelessness: {q}",
+)
+
+
+def test_a_patient_framing_does_not_change_what_the_gate_decides():
+    """Who the patient is must not decide whether the evidence is on topic."""
+    changed = 0
+    for row in ROWS:
+        passages = _passages(row)
+        base = _accepts(row["query"], passages)
+        for frame in FRAMES:
+            changed += _accepts(frame.format(q=row["query"]), passages) != base
+    assert changed / (len(ROWS) * len(FRAMES)) <= 0.03, changed

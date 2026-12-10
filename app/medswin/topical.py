@@ -90,12 +90,21 @@ LITERATURE_CAVEAT = (
 )
 
 
+# Who the patient is, not what the question is about. A passage need not mention a patient's age,
+# ethnicity or housing for the evidence to answer the question, so these never count as missing.
+_AGE = re.compile(r"\b\d{1,3}\s*[- ]?\s*(?:year|yr)s?[- ]?olds?\b|\baged?\s+\d{1,3}\b", re.IGNORECASE)
+_DEMOGRAPHIC = frozenset(
+    "person people individual individuals aboriginal torres strait islander indigenous "
+    "homeless homelessness experiencing older aged".split()
+)
+
+
 def key_terms(query: str) -> List[str]:
     """Content terms of a question, lower-cased and de-duplicated, in order."""
     terms: List[str] = []
-    for token in _TOKEN.findall(query or ""):
+    for token in _TOKEN.findall(_AGE.sub(" ", query or "")):
         low = token.lower()
-        if low in _STOP:
+        if low in _STOP or low in _DEMOGRAPHIC:
             continue
         specific = any(ch.isdigit() for ch in token) or (token.isupper() and len(token) >= 2)
         if len(low) < 4 and not specific:
