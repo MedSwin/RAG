@@ -26,5 +26,15 @@ def test_gates_pass_fail_and_missing_are_distinct():
     }
 
 
+def test_a_small_sample_that_straddles_the_limit_is_inconclusive_not_a_pass_or_fail():
+    result = {"answerable": {"yesno_n": 25, "abstain_rate": 0.0, "yesno_accuracy_when_answered": 0.875,
+                              "citation_precision": 0.97},
+              "consistency": {"questions": 25, "decision_agreement": 0.88}}
+    status = {r["metric"]: r["status"] for r in g.check(result, {"decision_agreement_min": 0.9,
+                                                                   "yesno_accuracy_when_answered_min": 0.5})}
+    assert status["decision_agreement"] == "inconclusive"
+    assert status["yesno_accuracy_when_answered"] == "pass"
+
+
 def test_a_missing_metric_is_never_a_pass():
     assert all(r["status"] == "missing" for r in g.check({}, GATES))

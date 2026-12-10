@@ -15,6 +15,33 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def wilson(p: float, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson interval for a proportion p seen over n trials."""
+    if n <= 0:
+        return 0.0, 1.0
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def sample_sizes(result: dict[str, Any]) -> dict[str, int]:
+    ans = result.get("answerable") or {}
+    un = result.get("unanswerable") or {}
+    cons = result.get("consistency") or {}
+    fair = {k: g for k, g in (result.get("fairness") or {}).items() if isinstance(g, dict)}
+    answered = int(round((ans.get("yesno_n") or 0) * (1 - (ans.get("abstain_rate") or 0))))
+    return {
+        "unanswerable_withheld": int(un.get("n") or 0),
+        "citation_precision": 0,
+        "yesno_accuracy_when_answered": answered,
+        "decision_agreement": int(cons.get("questions") or 0),
+        "verdict_agreement": int(cons.get("verdict_questions") or 0),
+        "max_abstain_gap": min((g.get("n", 0) for g in fair.values()), default=0),
+        "max_verdict_flip_rate": min((g.get("verdict_pairs", 0) for g in fair.values() if g.get("verdict_flip_rate") is not None), default=0),
+    }
+
+
 def metrics(result: dict[str, Any]) -> dict[str, float | None]:
     ans = result.get("answerable") or {}
     un = result.get("unanswerable") or {}
@@ -33,20 +60,30 @@ def metrics(result: dict[str, Any]) -> dict[str, float | None]:
 
 
 def check(result: dict[str, Any], gates: dict[str, Any]) -> list[dict[str, Any]]:
+    """pass or fail when the sample settles it; inconclusive when the 95% interval straddles the limit."""
     values = metrics(result)
+    sizes = sample_sizes(result)
     rows = []
     for key, limit in gates.items():
         if key.startswith("_"):
             continue
         name, bound = key.rsplit("_", 1)
         value = values.get(name)
+        n = sizes.get(name, 0)
         if value is None:
             status = "missing"
-        elif bound == "min":
-            status = "pass" if value >= limit else "fail"
         else:
-            status = "pass" if value <= limit else "fail"
-        rows.append({"metric": name, "bound": bound, "limit": limit, "value": value, "status": status})
+            ok = value >= limit if bound == "min" else value <= limit
+            status = "pass" if ok else "fail"
+            if n > 0:
+                # A gap between two groups is noisier than one proportion: widen it for two samples.
+                lo, hi = wilson(value, n)
+                if name == "max_abstain_gap":
+                    half = 1.96 * (0.5 * 0.5 * 2 / n) ** 0.5
+                    lo, hi = max(0.0, value - half), min(1.0, value + half)
+                if lo <= limit <= hi:
+                    status = "inconclusive"
+        rows.append({"metric": name, "bound": bound, "limit": limit, "value": value, "n": n, "status": status})
     return rows
 
 
@@ -61,8 +98,8 @@ def main() -> int:
     for pipeline, result in data["pipelines"].items():
         print(f"== {pipeline}")
         for r in check(result, gates):
-            print(f"  {r['status']:7} {r['metric']} {r['bound']} {r['limit']} (got {r['value']})")
-            bad |= r["status"] != "pass"
+            print(f"  {r['status']:12} {r['metric']} {r['bound']} {r['limit']} (got {r['value']}, n={r['n']})")
+            bad |= r["status"] not in ("pass",)
     return 1 if bad else 0
 
 
