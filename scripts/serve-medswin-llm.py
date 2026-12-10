@@ -345,6 +345,7 @@ def _render_alpaca(messages: list[dict[str, str]]) -> str:
 
 
 _TEMPLATE_HEADER = re.compile(r"^#{2,}\s*(?:Instruction|Input|Output|Response|System|User|Assistant)\s*:", re.IGNORECASE | re.MULTILINE)
+_ANSWER_HEADER = re.compile(r"^#{2,}\s*(?:Output|Response|Assistant)\s*:", re.IGNORECASE)
 _LINE_MARKER = re.compile(r"^#{2,}[ \t]?", re.MULTILINE)
 
 
@@ -356,6 +357,10 @@ def _cut_template_echo(text: str) -> str:
     markers are stripped instead of being read as a new section, which used to empty the reply.
     """
     match = _TEMPLATE_HEADER.search(text)
+    # A reply that opens with a header ("### Output:") has its answer after it: skip leading headers.
+    while match and not text[: match.start()].strip() and _ANSWER_HEADER.match(match.group(0)):
+        text = text[match.end():]
+        match = _TEMPLATE_HEADER.search(text)
     if match:
         text = text[: match.start()]
     if text.lstrip().startswith("##"):

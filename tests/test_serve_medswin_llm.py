@@ -97,7 +97,10 @@ def test_a_new_template_section_ends_the_completion():
     serve = _import_serve_module()
     assert serve._cut_template_echo('{"a": 1}\n### Instruction:\nmore') == '{"a": 1}'
     assert serve._cut_template_echo("plain answer") == "plain answer"
-    assert serve._cut_template_echo("### Input:\nx") == ""
+    assert serve._cut_template_echo("### Input:\nx") == ""  # an echoed prompt section is not an answer
+    # A reply that opens with a header keeps the answer that follows it.
+    assert serve._cut_template_echo('### Output:\n{"a": 1}\n### Instruction:\nmore') == '{"a": 1}'
+    assert serve._cut_template_echo("\n### Response:\nYes, it does.") == "Yes, it does."
     # Seen live: valid JSON with every line prefixed by a marker. It must survive, not become empty.
     marked = '\n### {\n###   "canonical_terms": ["endostatin"],\n##   "abbreviations": {}\n### }'
     assert serve._cut_template_echo(marked) == '{\n  "canonical_terms": ["endostatin"],\n  "abbreviations": {}\n}'
