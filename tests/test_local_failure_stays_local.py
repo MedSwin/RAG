@@ -1,0 +1,21 @@
+import asyncio
+
+import pytest
+
+from app.core.config import settings
+from app.services.adapters import llm as llm_mod
+
+
+def test_a_dead_local_server_raises_and_never_reaches_another_backend(monkeypatch):
+    """Decision of 10 December 2026: no cloud fallback when the local model is down."""
+    monkeypatch.setenv("GENERATION_BACKEND", "medswin_local")
+    monkeypatch.setenv("MEDSWIN_LLM_URL", "http://127.0.0.1:9/v1/chat/completions")
+    monkeypatch.setattr(settings, "GENERATION_BACKEND", "medswin_local", raising=False)
+    touched = []
+    monkeypatch.setattr(llm_mod.LLMClient, "_call_bedrock", lambda *a, **k: touched.append("bedrock"), raising=False)
+    client = llm_mod.LLMClient(base_url="http://unused")
+    assert client.backend == "medswin_local"
+    with pytest.raises(Exception):
+        asyncio.run(client.call_llm([{"role": "user", "content": "hello"}], max_tokens=8))
+    assert touched == []
+    assert "127.0.0.1" in client.base_url
