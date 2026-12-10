@@ -579,3 +579,14 @@ def test_an_empty_greedy_completion_is_retried_once_with_a_minimum_length():
 def test_a_second_empty_completion_forbids_the_template_marker():
     text = SCRIPT_PATH.read_text(encoding="utf-8")
     assert "raw={raw!r}" in text
+
+
+def test_a_port_in_use_is_detected_before_the_model_loads(serve):
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        port = held.getsockname()[1]
+        assert serve._port_is_free("127.0.0.1", port) is False
+    assert serve._port_is_free("127.0.0.1", port) is True

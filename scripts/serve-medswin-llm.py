@@ -725,14 +725,34 @@ async def chat(request: ChatRequest) -> ChatResponse:
     )
 
 
+def _port_is_free(host: str, port: int) -> bool:
+    """True when nothing listens on host:port. Checked before the 7B loads, so a second copy
+    exits at once instead of holding about 14 GB of GPU memory without serving."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
 if __name__ == "__main__":
     import uvicorn
+
+    _host = os.getenv("MEDSWIN_LLM_HOST", "127.0.0.1")
+    _port = int(os.getenv("MEDSWIN_LLM_PORT", "8000"))
+    if not _port_is_free(_host, _port):
+        print(f"MedSwin server not started: {_host}:{_port} is already in use.", file=sys.stderr, flush=True)
+        raise SystemExit(1)
 
     # Pass the app object directly. The filename contains hyphens, so using a
     # module import string such as ``scripts.serve-medswin-llm:app`` is invalid.
     uvicorn.run(
         app,
-        host=os.getenv("MEDSWIN_LLM_HOST", "127.0.0.1"),
-        port=int(os.getenv("MEDSWIN_LLM_PORT", "8000")),
+        host=_host,
+        port=_port,
         reload=False,
     )
