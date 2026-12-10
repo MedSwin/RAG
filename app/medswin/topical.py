@@ -103,6 +103,24 @@ _FRAME = re.compile(r"^\s*(?:for|in)\s+([^:?]{1,100}):\s*", re.IGNORECASE)
 _FRAME_WORDS = _DEMOGRAPHIC | frozenset("woman women man men male female adult adults".split())
 
 
+def population_frame(query: str) -> str | None:
+    """The leading patient framing that topic_query removes ("a 34-year-old woman"), or None."""
+    text = query or ""
+    if topic_query(text) == text:
+        return None
+    match = _FRAME.match(text)
+    return " ".join(match.group(1).split()) if match else None
+
+
+def population_caveat(frame: str) -> str:
+    """Shown on an answer to a question framed for a population (decision of 11 December 2026,
+    ADR 0005): answer from the general evidence, and say the population was not checked."""
+    return (
+        f"This question was asked for {frame}. The answer draws on the retrieved evidence as a whole; "
+        "check whether the cited studies included people like this patient before applying it."
+    )
+
+
 def topic_query(query: str) -> str:
     """The question without a leading patient framing such as "For a 34-year-old woman:".
 

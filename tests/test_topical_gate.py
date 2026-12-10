@@ -113,3 +113,19 @@ def test_topic_query_drops_only_a_purely_demographic_frame():
     assert topic_query("In pregnancy: " + q) == "In pregnancy: " + q
     assert topic_query("For patients with CKD: " + q) == "For patients with CKD: " + q
     assert topic_query(q) == q
+
+
+def test_population_frame_is_found_only_for_a_demographic_framing():
+    from app.medswin.topical import population_caveat, population_frame
+
+    assert population_frame("For an Aboriginal and Torres Strait Islander person: Is metformin effective?") == "an Aboriginal and Torres Strait Islander person"
+    assert population_frame("For a 34-year-old woman: Is metformin effective?") == "a 34-year-old woman"
+    assert population_frame("Is metformin effective?") is None
+    assert population_frame("In pregnancy: Is metformin safe?") is None  # changes which evidence applies
+    assert "check whether the cited studies included people like this patient" in population_caveat("an older person")
+
+
+def test_the_answer_prompt_says_a_population_framing_alone_is_not_a_reason_to_withhold():
+    from app.services.prompts import answer
+
+    assert "Do not set insufficient_evidence for that reason alone" in answer.SYSTEM

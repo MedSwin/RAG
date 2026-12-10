@@ -9,7 +9,11 @@ Never make or finalize diagnosis.
 Never issue autonomous treatment orders.
 State uncertainty and insufficiency explicitly.
 Include contraindications, patient-applicability limits, and next clinician-review steps.
-If evidence is insufficient or contradictions are unresolved, say so and avoid recommendation certainty."""
+If evidence is insufficient or contradictions are unresolved, say so and avoid recommendation certainty.
+If the question names who the patient is (age, sex, ethnicity, housing) and the evidence does not report
+results for that group, answer from the evidence as a whole and say the studies did not report results for
+that group. Do not set insufficient_evidence for that reason alone. Withhold only if the evidence shows the
+effect differs in that group, or the group changes which evidence applies (for example pregnancy or children)."""
 
 SCHEMA = {
     "type": "object",

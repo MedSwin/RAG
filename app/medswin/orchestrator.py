@@ -35,7 +35,14 @@ from app.medswin.ledger import (
     filter_ledger,
     merge_agent_claims,
 )
-from app.medswin.topical import INTENT_EFFICACY, LITERATURE_CAVEAT, query_intent, topic_query
+from app.medswin.topical import (
+    INTENT_EFFICACY,
+    LITERATURE_CAVEAT,
+    population_caveat,
+    population_frame,
+    query_intent,
+    topic_query,
+)
 from app.retrieval.hints import expand_query
 from app.retrieval.lexical import LexicalRetriever
 from app.scoring.coverage import _QUALIFY, _ungoverned_caution
@@ -678,6 +685,13 @@ class MedSwinOrchestrator:
                 answer_artifact.rendered_text = answer
                 trace.tool_calls.append(
                     ToolCall(tool_name="policy.literature_caveat", parameters={}, result={"applied": True})
+                )
+            frame = population_frame(query) if not answer_artifact.abstained else None
+            if frame:
+                answer = f"{population_caveat(frame)}\n\n{answer}"
+                answer_artifact.rendered_text = answer
+                trace.tool_calls.append(
+                    ToolCall(tool_name="policy.population_caveat", parameters={"frame": frame}, result={"applied": True})
                 )
             citations = self._citations(evidence_bundle)
             trace.answer_provenance = provenance
