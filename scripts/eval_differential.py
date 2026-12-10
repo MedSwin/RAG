@@ -109,6 +109,8 @@ def main() -> int:
     rows: list[dict[str, Any]] = []
     try:
         eq.wait_http(f"http://127.0.0.1:{eq.API_PORT}/health")
+        if proc.poll() is not None:
+            raise SystemExit(f"this run's API exited (code {proc.returncode}); another process answered on {eq.API_PORT}")
         with httpx.Client(base_url=f"http://127.0.0.1:{eq.API_PORT}", timeout=900.0) as client:
             assert client.get("/api/v1/pipelines/ready").json().get("cloud_mode") is False, "refusing to run with cloud_mode on"
             if reuse:

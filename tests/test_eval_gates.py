@@ -38,3 +38,16 @@ def test_a_small_sample_that_straddles_the_limit_is_inconclusive_not_a_pass_or_f
 
 def test_a_missing_metric_is_never_a_pass():
     assert all(r["status"] == "missing" for r in g.check({}, GATES))
+
+
+def test_the_eval_harness_refuses_a_busy_api_port():
+    import socket
+
+    eq_spec = importlib.util.spec_from_file_location("eq2", Path(__file__).resolve().parents[1] / "scripts" / "eval_quality.py")
+    eq = importlib.util.module_from_spec(eq_spec)
+    eq_spec.loader.exec_module(eq)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        port = held.getsockname()[1]
+        assert eq.port_is_free(port) is False

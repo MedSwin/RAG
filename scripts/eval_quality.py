@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -115,7 +116,25 @@ def yes_no(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def port_is_free(port: int) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
 def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
+    """Start this run's own API. Refuse a busy port: a stale API left by a killed run would
+    otherwise answer with old code and old settings, and the results would be silently wrong."""
+    if not port_is_free(API_PORT):
+        raise SystemExit(f"API port {API_PORT} is in use (a stale eval API?). Stop it or set EVAL_API_PORT.")
+    # A terminated run must take its API down with it.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     env = os.environ.copy()
     env.update(
         {
@@ -383,6 +402,8 @@ def main() -> int:
     }
     try:
         health = wait_http(f"http://127.0.0.1:{API_PORT}/health")
+        if proc.poll() is not None:
+            raise SystemExit(f"this run's API exited (code {proc.returncode}); another process answered on {API_PORT}")
         print(f"API up: embed={health.get('embedding_model')} rerank={health.get('reranker_model')}", flush=True)
         with httpx.Client(base_url=f"http://127.0.0.1:{API_PORT}", timeout=900.0) as client:
             ready = client.get("/api/v1/pipelines/ready").json()
