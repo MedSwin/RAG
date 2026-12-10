@@ -70,3 +70,38 @@ PROBLEM_SCHEMA = {
     },
     "required": ["representation", "key_findings", "candidate_diagnoses"],
 }
+
+
+# The 7B has a 2,048-token context. The full schema needs about 1,000 new tokens, which does not
+# fit beside the case and the evidence, so the local model gets a short form: diagnoses and cited
+# chunk ids only, with a one-sentence rationale.
+SYSTEM_COMPACT = """You help a clinician think through a differential diagnosis. Return JSON only, and keep it short.
+Use ONLY the case text and the numbered evidence passages.
+most_likely: at most 2 diagnoses. expanded: at most 3 more. cant_miss: at most 3 dangerous diagnoses to exclude.
+Each item has diagnosis, rationale (one short sentence using only facts in the case) and evidence_ids
+(chunk_ids from the Valid chunk_ids line that support it, or []).
+Never state a final diagnosis. Never recommend treatment. Never invent numbers or citations.
+Use only the chunk_ids given. Reply in exactly this shape, with no other keys:
+{"most_likely": [{"diagnosis": "name", "rationale": "one sentence", "evidence_ids": ["id"]}],
+ "expanded": [{"diagnosis": "name", "rationale": "one sentence", "evidence_ids": []}],
+ "cant_miss": [{"diagnosis": "name", "rationale": "one sentence", "evidence_ids": []}]}"""
+
+_ITEM_COMPACT = {
+    "type": "object",
+    "properties": {
+        "diagnosis": {"type": "string"},
+        "rationale": {"type": "string"},
+        "evidence_ids": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["diagnosis", "evidence_ids"],
+}
+
+SCHEMA_COMPACT = {
+    "type": "object",
+    "properties": {
+        "most_likely": {"type": "array", "items": _ITEM_COMPACT},
+        "expanded": {"type": "array", "items": _ITEM_COMPACT},
+        "cant_miss": {"type": "array", "items": _ITEM_COMPACT},
+    },
+    "required": ["most_likely", "expanded", "cant_miss"],
+}

@@ -159,3 +159,13 @@ def test_differential_endpoint_answers_429_when_all_slots_are_busy():
             ep._slots = None
 
     assert asyncio.run(go()) == 429
+
+
+def test_items_nested_inside_a_copy_of_the_schema_are_unwrapped():
+    raw = {
+        "most_likely": [{"type": "array", "items": [{"diagnosis": "Pulmonary embolism", "rationale": "Fits.", "evidence_ids": ["c1"]}]}],
+        "expanded": [],
+        "cant_miss": [],
+    }
+    item = build_items(raw, PASSAGES, [])["most_likely"][0]
+    assert item.diagnosis == "Pulmonary embolism" and item.evidence_ids == ["c1"]

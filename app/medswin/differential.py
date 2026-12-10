@@ -128,6 +128,17 @@ def _about(diagnosis: str, passage_text: str) -> bool:
     return bool(terms) and term_coverage(terms, [passage_text]) >= _MIN_CITATION_RELEVANCE
 
 
+def _flatten(entries: Any) -> List[Any]:
+    """Unwrap items a small model nests inside a copy of the schema ({"type": "array", "items": [...]})."""
+    out: List[Any] = []
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and "diagnosis" not in entry and isinstance(entry.get("items"), list):
+            out.extend(_flatten(entry["items"]))
+        else:
+            out.append(entry)
+    return out
+
+
 def build_items(
     raw: Dict[str, Any],
     passages_by_id: Dict[str, str],
@@ -146,9 +157,7 @@ def build_items(
     case_text = " ".join(context_texts)
     tiers: Dict[str, List[DifferentialItem]] = {"most_likely": [], "expanded": [], "cant_miss": []}
     for tier in tiers:
-        entries = raw.get(tier) or []
-        if not isinstance(entries, list):
-            continue
+        entries = _flatten(raw.get(tier) or [])
         for entry in entries:
             if not isinstance(entry, dict) or not str(entry.get("diagnosis") or "").strip():
                 continue
@@ -396,18 +405,25 @@ class DifferentialService:
         local = getattr(self.o.supervisor, "backend", "") in _LOCAL_BACKENDS
         limit, chars = (_LOCAL_PASSAGES, _LOCAL_PASSAGE_CHARS) if local else (_MAX_PASSAGES, _PASSAGE_CHARS)
         shown = list(passages)[:limit]
+        if local:
+            # Measured on TREC-CDS: the 7B's compact differential has weak citations and findings.
+            degraded["local_model_low_reliability"] = True
         by_id = {p.chunk_id: (p.text or "")[:chars] for p in shown}
         evidence = "\n\n".join(f"[{cid}] {text}" for cid, text in by_id.items())
         user = (
             f"Case:\n{presentation}\n\nEvidence:\n{evidence}\n\n"
             f"Valid chunk_ids: {', '.join(by_id)}\n\n"
-            "Return the differential as JSON with most_likely, expanded, cant_miss, next_best_tests, missing_information."
+            + (
+                "Return the differential as JSON with most_likely, expanded, cant_miss."
+                if local
+                else "Return the differential as JSON with most_likely, expanded, cant_miss, next_best_tests, missing_information."
+            )
         )
         reply = await self._call(
-            [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": user}],
-            prompt.SCHEMA,
+            [{"role": "system", "content": prompt.SYSTEM_COMPACT if local else prompt.SYSTEM}, {"role": "user", "content": user}],
+            None if local else prompt.SCHEMA,
             0.2,
-            6000,
+            600 if local else 6000,
         )
         try:
             raw = extract_json_object(str(reply.get("content") or ""))
@@ -416,6 +432,8 @@ class DifferentialService:
         if not isinstance(raw, dict):
             raw = {}
         tiers = build_items(raw, by_id, [presentation])
+        if not any(tiers.values()):
+            logger.warning("Differential reply held no usable items: %r", str(reply.get("content") or "")[:600])
         used = {i for t in tiers.values() for it in t for i in it.evidence_ids}
         response.citations = [
             {"chunk_id": p.chunk_id, "doc_id": p.doc_id, "source_type": getattr(p.source_type, "value", str(p.source_type)), "snippet": (p.text or "")[:240]}
