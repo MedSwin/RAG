@@ -149,6 +149,8 @@ class Settings(BaseSettings):
     # Factual literature questions are judged on topical evidence, not CPG/SAFETY facets.
     TOPICAL_GATE_ENABLED: bool = True
     DIFFERENTIAL_MAX_CONCURRENCY: int = 4
+    # Sampling temperature for clinical generation. 0 makes answers repeatable run to run.
+    GENERATION_TEMPERATURE: float = 0.0
     # MiniCheck-Flan-T5-Large checks each answer sentence against the evidence (about 3 GB).
     CLAIM_VERIFIER_ENABLED: bool = False
     CLAIM_VERIFIER_PATH: str = "./models/MiniCheck-Flan-T5-Large"

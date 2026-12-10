@@ -523,7 +523,7 @@ class NaiveRAGOrchestrator:
         if benchmark:
             from app.services.prompts import benchmark as benchmark_prompt
             messages[0]["content"] += benchmark_prompt.SYSTEM_SUFFIX
-            response = await self.llm.call_llm(messages, temperature=0.2, json_schema=benchmark_prompt.SCHEMA)
+            response = await self.llm.call_llm(messages, json_schema=benchmark_prompt.SCHEMA)
             data = extract_json_object(str(response.get("content") or ""))
             answer = str(data.get("answer") or "").strip() or "No answer was generated."
             return answer, AnswerArtifact(
@@ -533,7 +533,7 @@ class NaiveRAGOrchestrator:
                 ideal_answer=" ".join(str(data.get("ideal_answer") or answer).split()[:200]),
                 cited_chunk_ids=[passage.chunk_id for passage in passages],
             )
-        response = await self.llm.call_llm(messages, temperature=0.2)
+        response = await self.llm.call_llm(messages)
         return str(response.get("content") or "").strip() or "No answer was generated.", None
 
     async def _diagnose_corpus(

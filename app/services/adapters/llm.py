@@ -458,10 +458,12 @@ class LLMClient:
         self,
         messages: List[Dict[str, str]],
         json_schema: Optional[Dict[str, Any]] = None,
-        temperature: float = 0.7,
+        temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         request_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if temperature is None:
+            temperature = settings.GENERATION_TEMPERATURE
         local_budget = self.backend in {"medswin_local", "local_http"} and (
             not settings.CLOUD_MODE or self.backend == "medswin_local"
         )

@@ -49,3 +49,16 @@ Treatment and "in patients" literature questions no longer need guideline or saf
 4. Differential citation relevance is 51% on `fr-fast`; the 7B's differential is flagged low reliability (see above).
 5. Not run: a contract test of the API against a live schema, and any run against a physician-written gold set. BioASQ yes/no is a literature proxy, not a clinical outcome.
 6. The AXION SharePoint lookup returned nothing, so no result here is checked against internal knowledge.
+
+## Run-to-run consistency (fr-fast, two-stage, 25 yes/no questions, 3 passes)
+
+Clinical generation used to sample at temperature 0.7 because synthesis, query normalisation and the claim checks passed no temperature. It is now `GENERATION_TEMPERATURE`, default 0.
+
+| | Temperature 0.7 | Temperature 0 |
+|---|---|---|
+| Same answered-or-withheld decision in every run | 92% | 96% |
+| Same yes/no verdict in every run (16 questions answered at least twice) | 87.5% | 93.8% |
+| Yes/no accuracy when answered | 94.1% | 88.9% |
+| Yes/no accuracy overall | 64% | 64% |
+
+The sample is small: one question moves the verdict figure by about six points, and the accuracy change is within that noise. Provider-side variation remains at temperature 0, so agreement is not 100%. Measure it with `--repeats 3`.
