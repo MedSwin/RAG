@@ -570,3 +570,9 @@ def test_an_empty_greedy_completion_is_retried_once_with_a_minimum_length():
     assert "for attempt in range(2)" in text
     assert 'generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)' in text
     assert text.index('generation_kwargs["min_new_tokens"]') < text.index("generated an empty completion")
+
+
+def test_a_second_empty_completion_forbids_the_template_marker():
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert 'generation_kwargs["bad_words_ids"] = marker_ids' in text
+    assert "raw={raw!r}" in text

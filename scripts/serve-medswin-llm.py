@@ -692,9 +692,18 @@ async def chat(request: ChatRequest) -> ChatResponse:
         content = _cut_template_echo(tokenizer.decode(generated_ids, skip_special_tokens=True).strip())
         if content:
             break
-        # Greedy decoding can end on the first token. Forbid an immediate stop once and try again.
-        print(f"MedSwin empty completion on attempt {attempt + 1}; retrying with min_new_tokens", flush=True)
+        # Greedy decoding can end on the first token, or open a new "### " template section, which
+        # trimming turns into nothing. Forbid an immediate stop, then forbid the marker, and retry.
+        raw = tokenizer.decode(generated_ids, skip_special_tokens=True)[:80]
+        print(f"MedSwin empty completion on attempt {attempt + 1}; raw={raw!r}; retrying with min_new_tokens", flush=True)
         generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)
+        marker_ids = [
+            ids
+            for text in ("###", " ###")
+            if (ids := tokenizer(text, add_special_tokens=False)["input_ids"])
+        ]
+        if marker_ids:
+            generation_kwargs["bad_words_ids"] = marker_ids
     if not content:
         raise HTTPException(status_code=500, detail="MedSwin generated an empty completion")
     return ChatResponse(
