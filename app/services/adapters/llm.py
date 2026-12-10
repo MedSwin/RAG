@@ -448,7 +448,8 @@ class LLMClient:
                 base_url = settings.cloud_chat_url()
 
         self.base_url = base_url
-        self.timeout = timeout or settings.LLM_TIMEOUT_S
+        default_timeout = settings.MEDSWIN_LLM_TIMEOUT_S if self.backend == "medswin_local" else settings.LLM_TIMEOUT_S
+        self.timeout = timeout or max(default_timeout, settings.LLM_TIMEOUT_S)
         self.model = model or (settings.active_generation_model() if settings.CLOUD_MODE else "default")
         self.api_key = api_key
         self.client = httpx.AsyncClient(timeout=self.timeout)

@@ -91,6 +91,9 @@ class Settings(BaseSettings):
 
     # Service timeouts
     LLM_TIMEOUT_S: int = 60
+    # The local 7B decodes about 11 tokens a second on MPS and serves one request at a time, so a
+    # 384-token answer queued behind another takes about 70 s. Hosted models keep LLM_TIMEOUT_S.
+    MEDSWIN_LLM_TIMEOUT_S: int = 180
     RERANK_TIMEOUT_S: int = 30
     EMBED_TIMEOUT_S: int = 30
     MODEL_RATE_LIMIT_MAX_ATTEMPTS: int = 6

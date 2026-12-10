@@ -19,3 +19,10 @@ def test_a_dead_local_server_raises_and_never_reaches_another_backend(monkeypatc
         asyncio.run(client.call_llm([{"role": "user", "content": "hello"}], max_tokens=8))
     assert touched == []
     assert "127.0.0.1" in client.base_url
+
+
+def test_the_local_model_gets_a_timeout_that_covers_a_queued_answer(monkeypatch):
+    monkeypatch.setenv("GENERATION_BACKEND", "medswin_local")
+    monkeypatch.setattr(settings, "GENERATION_BACKEND", "medswin_local", raising=False)
+    client = llm_mod.LLMClient(base_url="http://unused")
+    assert client.timeout >= 180 > settings.LLM_TIMEOUT_S
