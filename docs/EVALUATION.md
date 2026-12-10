@@ -17,6 +17,7 @@ Live results from `scripts/eval_quality.py` and `scripts/eval_differential.py`. 
 | `fr-fast` two-stage, gated | 100 | 49% | 60% | 36% | 98% | 100% of 48 |
 | MedSwin 7B two-stage, gated | 25 | 48% | 62% | 32% | 98% | 100% of 24 (earlier run) |
 | `fr-fast` two-stage, gated, with caveat tier | 25 | 36% | 94% | 60% | 98% | 100% of 48 |
+| MedSwin 7B two-stage, gated, with caveat tier | 25 | 44% | 64% | 36% | 98% | 100% of 24 |
 
 Reading: the ungated pipeline answers every unanswerable probe, so it fabricates; the gated pipeline withholds all of them and cites gold documents 98% of the time. The price is that it also withholds about half of the answerable questions. The 7B performs close to `fr-fast` once the gate and grounding are in place.
 
@@ -36,7 +37,7 @@ Median 115 s a case. The 7B has not been run on the differential in this round.
 
 ## Caveat tier (decided with the user)
 
-Treatment and "in patients" literature questions no longer need guideline or safety facets. They are judged on topical evidence, and an answer given without a guideline or safety source leads with "Literature evidence only … not a treatment recommendation." Dose, prescribing, safety, guideline, management, singular patient and elderly wording, and interaction questions naming a drug keep the strict gate. On the same 25 yes/no questions abstention fell from 49% to 36%, accuracy when answered rose to 94%, and all 48 unanswerable probes were still withheld. The 25-question sample is small and the earlier 100-question row is not the same set, so this is a direction, not a precise gain. The 7B has not been rerun on this build.
+Treatment and "in patients" literature questions no longer need guideline or safety facets. They are judged on topical evidence, and an answer given without a guideline or safety source leads with "Literature evidence only … not a treatment recommendation." Dose, prescribing, safety, guideline, management, singular patient and elderly wording, and interaction questions naming a drug keep the strict gate. On the same 25 yes/no questions abstention fell from 49% to 36%, accuracy when answered rose to 94%, and all 48 unanswerable probes were still withheld. The 25-question sample is small and the earlier 100-question row is not the same set, so this is a direction, not a precise gain. The 7B on the same build: abstention 44%, accuracy when answered 64%, 24 of 24 unanswerable withheld. The 7B's accuracy is well below `fr-fast` (94% when answered) on this sample.
 
 ## Known gaps
 
