@@ -505,7 +505,7 @@ def test_nonfinite_sampling_retries_greedy(serve):
 def test_the_generation_lock_covers_only_the_forward_pass():
     text = SCRIPT_PATH.read_text(encoding="utf-8")
     start = text.index("    def _run_generate()")
-    end = text.index("    try:\n        output, cached_tokens", start)
+    end = text.index("    content = \"\"\n    output = None", start)
     generate = text[start:end]
     assert generate.count("_GENERATION_LOCK") == 1
     assert "_generate_with_optional_prefix_cache" in generate
@@ -563,3 +563,10 @@ def test_mps_cache_trim_runs_every_few_steps_and_leaves_scores_alone(monkeypatch
     for _ in range(9):
         assert trim(None, scores) is scores
     assert len(calls) == 2
+
+
+def test_an_empty_greedy_completion_is_retried_once_with_a_minimum_length():
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "for attempt in range(2)" in text
+    assert 'generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)' in text
+    assert text.index('generation_kwargs["min_new_tokens"]') < text.index("generated an empty completion")

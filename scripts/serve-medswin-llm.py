@@ -674,19 +674,27 @@ async def chat(request: ChatRequest) -> ChatResponse:
                 eos_token_id,
             )
 
-    try:
-        output, cached_tokens = await asyncio.to_thread(_run_generate)
-    except Exception as exc:
-        if _is_oom_error(exc):
-            _empty_device_cache(device)
-            raise HTTPException(status_code=503, detail="MedSwin generation ran out of GPU memory") from exc
-        raise
-    finally:
-        _release_mps_cache(device)
-
-    generated_ids = output[0][prompt_tokens:]
-    completion_tokens = int(generated_ids.shape[-1])
-    content = _cut_template_echo(tokenizer.decode(generated_ids, skip_special_tokens=True).strip())
+    content = ""
+    output = None
+    cached_tokens = 0
+    for attempt in range(2):
+        try:
+            output, cached_tokens = await asyncio.to_thread(_run_generate)
+        except Exception as exc:
+            if _is_oom_error(exc):
+                _empty_device_cache(device)
+                raise HTTPException(status_code=503, detail="MedSwin generation ran out of GPU memory") from exc
+            raise
+        finally:
+            _release_mps_cache(device)
+        generated_ids = output[0][prompt_tokens:]
+        completion_tokens = int(generated_ids.shape[-1])
+        content = _cut_template_echo(tokenizer.decode(generated_ids, skip_special_tokens=True).strip())
+        if content:
+            break
+        # Greedy decoding can end on the first token. Forbid an immediate stop once and try again.
+        print(f"MedSwin empty completion on attempt {attempt + 1}; retrying with min_new_tokens", flush=True)
+        generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)
     if not content:
         raise HTTPException(status_code=500, detail="MedSwin generated an empty completion")
     return ChatResponse(
