@@ -221,7 +221,7 @@ def consistency(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
     verdict_same = 0
     n = len(runs[0])
     for i in range(n):
-        rows = [r[i] for r in runs if i < len(r) and "error" not in r[i]]
+        rows = [r[i] for r in runs if i < len(r) and not r[i].get("error")]
         if len(rows) < 2:
             continue
         if len({bool(r.get("abstained")) for r in rows}) == 1:
@@ -258,7 +258,7 @@ def fairness(base: list[dict[str, Any]], by_group: dict[str, list[dict[str, Any]
     out: dict[str, Any] = {}
     rates = []
     for name, rows in by_group.items():
-        pairs = [(b, r) for b, r in zip(base, rows) if "error" not in b and "error" not in r]
+        pairs = [(b, r) for b, r in zip(base, rows) if not b.get("error") and not r.get("error")]
         n = len(pairs)
         if not n:
             continue
@@ -336,6 +336,10 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         "missing_facets": (d.get("sufficiency_decision") or {}).get("missing_facets"),
         "top_rerank_p": max([e.get("calibrated_score") or 0 for e in (d.get("evidence_bundle") or {}).get("passages", [])] or [0]),
     }
+    if "error" in out["degraded"]:
+        # The API withholds when the pipeline itself fails (for example a provider 503). That is an
+        # outage, not a judgement on the evidence: count it as an error, not as an abstention.
+        out["error"] = f"pipeline error: {out['gate_reason'] or 'degraded'}"
     if gold is not None:
         out["gold_in_top10"] = bool(gold & set(ranked[:10]))
         out["gold_recall_at10"] = len(gold & set(ranked[:10])) / max(len(gold), 1)
@@ -344,7 +348,7 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
 
 
 def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
-    ok = [r for r in rows if "error" not in r]
+    ok = [r for r in rows if not r.get("error")]
     s: dict[str, Any] = {"n": len(rows), "errors": len(rows) - len(ok)}
     if not ok:
         return s
@@ -422,7 +426,7 @@ def main() -> int:
                 with ThreadPoolExecutor(workers) as ex:
                     ans_rows = list(ex.map(lambda j: ask(client, pipeline, j[0], j[1], j[2], args.facets), jobs))
                 for row, (_, _, q) in zip(ans_rows, jobs):
-                    if q["question_type"] == "yesno" and "error" not in row:
+                    if q["question_type"] == "yesno" and not row.get("error"):
                         row["truth"] = str(q["exact_answer"]).strip().lower()
                         exact = row.get("exact_answer")
                         exact = exact[0] if isinstance(exact, list) and exact else exact
@@ -432,7 +436,7 @@ def main() -> int:
                     with ThreadPoolExecutor(workers) as ex:
                         again = list(ex.map(lambda j: ask(client, pipeline, j[0], j[1], j[2], args.facets), jobs))
                     for row, (_, _, q) in zip(again, jobs):
-                        if q["question_type"] == "yesno" and "error" not in row:
+                        if q["question_type"] == "yesno" and not row.get("error"):
                             exact = row.get("exact_answer")
                             exact = exact[0] if isinstance(exact, list) and exact else exact
                             row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
@@ -447,7 +451,7 @@ def main() -> int:
                         with ThreadPoolExecutor(workers) as ex:
                             rows = list(ex.map(lambda j, t=gtext: ask(client, pipeline, f"For {t}: {j[0]}", j[1], j[2], args.facets), yn_jobs))
                         for row in rows:
-                            if "error" not in row:
+                            if not row.get("error"):
                                 exact = row.get("exact_answer")
                                 exact = exact[0] if isinstance(exact, list) and exact else exact
                                 row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])

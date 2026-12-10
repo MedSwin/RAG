@@ -233,7 +233,9 @@ def topical_facet(query: str, threshold: float) -> ClinicalFacet:
         threshold=threshold,
         weight=1.0,
         source_policy="ANY",
-        keywords=key_terms(query),
+        # Judged on the topic, like the rerank: a leading "For a 34-year-old woman:" frame is not a
+        # term the evidence must contain ("woman" was required, "man" was too short to count).
+        keywords=key_terms(topic_query(query)),
     )
 
 

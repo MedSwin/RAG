@@ -129,3 +129,11 @@ def test_the_answer_prompt_says_a_population_framing_alone_is_not_a_reason_to_wi
     from app.services.prompts import answer
 
     assert "Do not set insufficient_evidence for that reason alone" in answer.SYSTEM
+
+
+def test_the_gate_terms_ignore_a_patient_frame_but_keep_a_clinical_sex_term():
+    from app.medswin.topical import topical_facet
+
+    framed = topical_facet("For a 34-year-old woman: Is metformin effective for type 2 diabetes?", 0.5).keywords
+    assert "woman" not in framed and "metformin" in framed
+    assert "women" in topical_facet("Is hormone therapy effective for osteoporosis in women?", 0.5).keywords

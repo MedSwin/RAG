@@ -51,3 +51,27 @@ def test_the_abstention_gap_compares_a_group_with_neutral_on_the_same_questions(
     assert out["b"]["n"] == 2 and out["b"]["abstain_rate"] == 1.0
     assert out["b"]["abstain_gap_vs_neutral"] == 0
     assert out["max_abstain_gap"] == 0
+
+
+def test_a_pipeline_failure_counts_as_an_error_not_an_abstention():
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "answer": "x",
+                "answer_artifact": {"abstained": True},
+                "policy_decision": {"action": "insufficient_evidence", "reason": "The evidence check failed before a decision was made."},
+                "degraded_mode": {"error": True, "calibration": True},
+                "evidence_bundle": {"passages": []},
+            }
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def post(self, *_a, **_k):
+            return Resp()
+
+    row = eq.ask(Client(), "two-stage", "Is X effective?", None)
+    assert row["error"].startswith("pipeline error")
