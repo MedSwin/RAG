@@ -390,12 +390,14 @@ def main() -> int:
     p.add_argument("--repeats", type=int, default=1, help="passes over the answerable set; above 1 reports run-to-run consistency")
     p.add_argument("--counterfactual", action="store_true", help="re-ask the yes/no questions framed for different patient groups and report invariance")
     p.add_argument("--label", default="")
+    p.add_argument("--dataset", default="bioasq_real", help="folder under data/benchmarks: bioasq_real (25 per type) or bioasq_yesno_balanced (100 yes, 100 no)")
     p.add_argument("--facets", choices=tuple(FACET_MODES), default="clinical")
     args = p.parse_args()
     workers = args.workers or (1 if args.backend == "medswin_local" else 4)
 
-    questions = json.loads((ROOT / "data/benchmarks/bioasq_real/questions.json").read_text())
-    corpus = json.loads((ROOT / "data/benchmarks/bioasq_real/corpus.json").read_text())
+    data_dir = ROOT / "data/benchmarks" / args.dataset
+    questions = json.loads((data_dir / "questions.json").read_text())
+    corpus = json.loads((data_dir / "corpus.json").read_text())
     yn = [q for q in questions if q["question_type"] == "yesno"][: args.n_yesno]
     fact = [q for q in questions if q["question_type"] == "factoid"][: args.n_factoid]
     if args.all_types:
@@ -407,6 +409,7 @@ def main() -> int:
         "backend": args.backend,
         "model": args.model if args.backend == "openai_compat" else "MedSwin-DaRE-TIES-KD-0.7",
         "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "dataset": args.dataset,
         "pipelines": {},
     }
     try:

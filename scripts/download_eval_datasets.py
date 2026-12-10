@@ -384,11 +384,118 @@ def materialize_bioasq(
     return manifest
 
 
+def materialize_bioasq_yesno_balanced(
+    out_dir: Path,
+    *,
+    per_answer: int = 100,
+    distractor_passages: int = 500,
+) -> dict[str, Any]:
+    """A larger yes/no set with as many "no" as "yes" answers.
+
+    The 25-question set is 19 yes and 6 no, so a model that always says yes scores 76% and no gate
+    can be decided at n=25. Here an always-yes model scores 50%. Same source, format and
+    deterministic hash-ordered sampling as materialize_bioasq; the 25 questions of bioasq_real
+    are left out so the two sets do not overlap.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = out_dir / "manifest.json"
+    if manifest_path.exists() and (out_dir / "corpus.json").exists() and (out_dir / "questions.json").exists():
+        cached = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if cached.get("question_count", 0) > 0:
+            return cached
+    token = os.getenv("HF_TOKEN") or None
+    repo_id = "rag-datasets/rag-mini-bioasq"
+    train_json_path = hf_hub_download(repo_id=repo_id, filename="raw_data/training11b.json", repo_type="dataset", token=token)
+    passages_parquet_path = hf_hub_download(
+        repo_id=repo_id, filename="data/passages.parquet/part.0.parquet", repo_type="dataset", token=token
+    )
+    passage_by_id = {
+        str(pid).strip(): str(row.get("passage", "")).strip()
+        for pid, row in pd.read_parquet(passages_parquet_path).iterrows()
+        if str(row.get("passage", "")).strip() and str(row.get("passage", "")).strip().lower() != "nan"
+    }
+    existing = REPO_ROOT / "data" / "benchmarks" / "bioasq_real" / "questions.json"
+    skip = {q["case_id"] for q in json.loads(existing.read_text(encoding="utf-8"))} if existing.exists() else set()
+    raw = json.loads(Path(train_json_path).read_text(encoding="utf-8"))
+    by_answer: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in raw.get("questions") if isinstance(raw, dict) else raw:
+        qid = str(row.get("id") or "").strip()
+        body = " ".join(str(row.get("body") or "").split())
+        answer = str(row.get("exact_answer") or "").strip().lower()
+        if str(row.get("type") or "").lower() != "yesno" or answer not in {"yes", "no"} or not qid or qid in skip:
+            continue
+        pmids = sorted(
+            {
+                str(doc).rsplit("/", 1)[-1].removeprefix("PMID-")
+                for doc in (row.get("documents") or [])
+                if str(doc).rsplit("/", 1)[-1].removeprefix("PMID-") in passage_by_id
+            }
+        )
+        ideal = row.get("ideal_answer")
+        ideal = " ".join(str(x) for x in ideal if x) if isinstance(ideal, list) else str(ideal or "")
+        if not pmids or not body or not ideal.strip():
+            continue
+        by_answer[answer].append(
+            {
+                "dataset": "bioasq-11b-rag",
+                "case_id": qid,
+                "query": body,
+                "question_type": "yesno",
+                "pmids": pmids,
+                "gains": {pmid: 1 for pmid in pmids},
+                "exact_answer": answer,
+                "ideal_answer": ideal.strip(),
+                "gold_snippets": [
+                    " ".join(str(s.get("text") or "").split())
+                    for s in (row.get("snippets") or [])
+                    if isinstance(s, dict) and s.get("text")
+                ],
+            }
+        )
+    sampled: list[dict[str, Any]] = []
+    for answer in ("yes", "no"):
+        sampled += sorted(by_answer[answer], key=lambda q: hashlib.sha256(q["case_id"].encode("utf-8")).hexdigest())[:per_answer]
+    # Interleave so a run cut short still has both answers.
+    sampled = sorted(sampled, key=lambda q: hashlib.sha256(f"order:{q['case_id']}".encode("utf-8")).hexdigest())
+    gold = {pmid for q in sampled for pmid in q["pmids"]}
+    distractors = sorted(
+        (pid for pid in passage_by_id if pid not in gold),
+        key=lambda pid: hashlib.sha256(f"bioasq-distractor:{pid}".encode("utf-8")).hexdigest(),
+    )[:distractor_passages]
+    corpus = [
+        {
+            "doc_id": pmid,
+            "pmid": pmid,
+            "title": f"PubMed Passage PMID:{pmid}",
+            "source_type": "LIT",
+            "text": passage_by_id[pmid],
+            "metadata": {"dataset": "bioasq-11b-rag", "pmid": pmid, "is_gold_for_sample": pmid in gold},
+        }
+        for pmid in sorted(gold | set(distractors))
+    ]
+    _atomic_json(out_dir / "questions.json", sampled)
+    _atomic_json(out_dir / "corpus.json", corpus)
+    manifest = {
+        "dataset": "bioasq-11b-rag-yesno-balanced",
+        "hf_source_repo": repo_id,
+        "question_count": len(sampled),
+        "answer_counts": {a: sum(q["exact_answer"] == a for q in sampled) for a in ("yes", "no")},
+        "gold_pmid_count": len(gold),
+        "distractor_pmid_count": len(distractors),
+        "corpus_doc_count": len(corpus),
+        "questions_sha256": _sha256_obj(sampled),
+        "corpus_sha256": _sha256_obj(corpus),
+    }
+    _atomic_json(manifest_path, manifest)
+    return manifest
+
+
 def main() -> None:
     load_dotenv(REPO_ROOT / ".env")
     base = REPO_ROOT / "data" / "benchmarks"
     trec_manifest = materialize_trec_cds2016(base / "trec_cds2016_judged")
     bioasq_manifest = materialize_bioasq(base / "bioasq_real")
+    materialize_bioasq_yesno_balanced(base / "bioasq_yesno_balanced")
     print(
         json.dumps(
             {
