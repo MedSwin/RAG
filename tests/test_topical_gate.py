@@ -100,3 +100,16 @@ def test_treatment_and_patient_literature_questions_get_the_caveat_tier():
 
 def test_a_drug_interaction_question_stays_strict():
     assert query_intent("Does warfarin interact with amiodarone?") == INTENT_CLINICAL
+
+
+def test_topic_query_drops_only_a_purely_demographic_frame():
+    from app.medswin.topical import topic_query
+
+    q = "Is endostatin a proangiogenic factor?"
+    for frame in ("For a 34-year-old woman: ", "For an Aboriginal and Torres Strait Islander person: ",
+                  "For an 82-year-old person: ", "For a person experiencing homelessness: ", "In a 70 year old man: "):
+        assert topic_query(frame + q) == q
+    assert topic_query("For a child: " + q) == "For a child: " + q
+    assert topic_query("In pregnancy: " + q) == "In pregnancy: " + q
+    assert topic_query("For patients with CKD: " + q) == "For patients with CKD: " + q
+    assert topic_query(q) == q

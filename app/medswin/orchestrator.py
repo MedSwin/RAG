@@ -35,7 +35,7 @@ from app.medswin.ledger import (
     filter_ledger,
     merge_agent_claims,
 )
-from app.medswin.topical import INTENT_EFFICACY, LITERATURE_CAVEAT, query_intent
+from app.medswin.topical import INTENT_EFFICACY, LITERATURE_CAVEAT, query_intent, topic_query
 from app.retrieval.hints import expand_query
 from app.retrieval.lexical import LexicalRetriever
 from app.scoring.coverage import _QUALIFY, _ungoverned_caution
@@ -1002,7 +1002,7 @@ class MedSwinOrchestrator:
             )
 
             candidates, rerank_trace = await self.retriever.rerank(
-                LexicalRetriever.focus_query(loop_query),
+                LexicalRetriever.focus_query(topic_query(loop_query)),
                 candidates,
             )
             rerank_trace.iteration = iteration

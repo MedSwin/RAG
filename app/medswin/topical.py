@@ -99,6 +99,29 @@ _DEMOGRAPHIC = frozenset(
 )
 
 
+_FRAME = re.compile(r"^\s*(?:for|in)\s+([^:?]{1,100}):\s*", re.IGNORECASE)
+_FRAME_WORDS = _DEMOGRAPHIC | frozenset("woman women man men male female adult adults".split())
+
+
+def topic_query(query: str) -> str:
+    """The question without a leading patient framing such as "For a 34-year-old woman:".
+
+    A cross-encoder scores the same passage lower when the question starts with who the patient
+    is, which made the gate withhold more often for some groups. Relevance is judged on the topic;
+    the full question still goes to the model. Only a frame made purely of demographic words is
+    removed: "For a child:" or "In pregnancy:" stay, because they change which evidence applies.
+    """
+    text = query or ""
+    match = _FRAME.match(text)
+    if not match:
+        return text
+    words = [w.lower() for w in _TOKEN.findall(_AGE.sub(" ", match.group(1)))]
+    if words and all(w in _FRAME_WORDS or w in _STOP or len(w) < 3 for w in words):
+        rest = text[match.end():].strip()
+        return rest or text
+    return text
+
+
 def key_terms(query: str) -> List[str]:
     """Content terms of a question, lower-cased and de-duplicated, in order."""
     terms: List[str] = []
