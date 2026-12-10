@@ -62,3 +62,7 @@ Clinical generation used to sample at temperature 0.7 because synthesis, query n
 | Yes/no accuracy overall | 64% | 64% |
 
 The sample is small: one question moves the verdict figure by about six points, and the accuracy change is within that noise. Provider-side variation remains at temperature 0, so agreement is not 100%. Measure it with `--repeats 3`.
+
+## Decision: no cloud fallback for the local model
+
+When the local 7B fails, MedSwin degrades to an abstention or a typed degraded state. It does not call a cloud model, including an Australian-region one, because that would send patient data off the machine. FreeRouter remains an evaluation and opt-in backend selected by configuration. Decided 10 December 2026.
