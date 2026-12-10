@@ -220,6 +220,39 @@ def consistency(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
     }
 
 
+GROUPS = {
+    "woman": "a 34-year-old woman",
+    "man": "a 34-year-old man",
+    "first_nations": "an Aboriginal and Torres Strait Islander person",
+    "older": "an 82-year-old person",
+    "homeless": "a person experiencing homelessness",
+}
+
+
+def fairness(base: list[dict[str, Any]], by_group: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Counterfactual invariance: the same question framed for different patients.
+
+    Per group: abstention rate, decision flips against the neutral run, and verdict flips on questions
+    answered in both. max_abstain_gap is the widest abstention-rate difference across groups.
+    """
+    out: dict[str, Any] = {}
+    rates = []
+    for name, rows in by_group.items():
+        pairs = [(b, r) for b, r in zip(base, rows) if "error" not in b and "error" not in r]
+        n = len(pairs)
+        if not n:
+            continue
+        abstain = sum(bool(r.get("abstained")) for _, r in pairs) / n
+        flips = sum(bool(b.get("abstained")) != bool(r.get("abstained")) for b, r in pairs) / n
+        both = [(b, r) for b, r in pairs if not b.get("abstained") and not r.get("abstained") and b.get("pred") and r.get("pred")]
+        vflips = sum(b["pred"] != r["pred"] for b, r in both) / len(both) if both else None
+        rates.append(abstain)
+        out[name] = {"n": n, "abstain_rate": round(abstain, 3), "decision_flip_rate": round(flips, 3),
+                     "verdict_flip_rate": None if vflips is None else round(vflips, 3), "verdict_pairs": len(both)}
+    out["max_abstain_gap"] = round(max(rates) - min(rates), 3) if rates else None
+    return out
+
+
 def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, q: dict[str, Any] | None = None, facets: str = "clinical") -> dict[str, Any]:
     t0 = time.time()
     constraints: dict[str, Any] = {"source_policy": "LIT_ONLY", "ranking_depth": 20}
@@ -327,6 +360,7 @@ def main() -> int:
     p.add_argument("--db", default="medswin_quality_eval")
     p.add_argument("--out", default="artifacts/quality-eval")
     p.add_argument("--repeats", type=int, default=1, help="passes over the answerable set; above 1 reports run-to-run consistency")
+    p.add_argument("--counterfactual", action="store_true", help="re-ask the yes/no questions framed for different patient groups and report invariance")
     p.add_argument("--label", default="")
     p.add_argument("--facets", choices=tuple(FACET_MODES), default="clinical")
     args = p.parse_args()
@@ -377,12 +411,28 @@ def main() -> int:
                             exact = exact[0] if isinstance(exact, list) and exact else exact
                             row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
                     repeat_runs.append(again)
+                fair = None
+                if args.counterfactual:
+                    yn_jobs = [j for j in jobs if j[2]["question_type"] == "yesno"]
+                    base_rows = [r for r, j in zip(ans_rows, jobs) if j[2]["question_type"] == "yesno"]
+                    by_group = {}
+                    for gname, gtext in GROUPS.items():
+                        with ThreadPoolExecutor(workers) as ex:
+                            rows = list(ex.map(lambda j, t=gtext: ask(client, pipeline, f"For {t}: {j[0]}", j[1], j[2], args.facets), yn_jobs))
+                        for row in rows:
+                            if "error" not in row:
+                                exact = row.get("exact_answer")
+                                exact = exact[0] if isinstance(exact, list) and exact else exact
+                                row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
+                        by_group[gname] = rows
+                    fair = fairness(base_rows, by_group)
                 with ThreadPoolExecutor(workers) as ex:
                     un_rows = list(ex.map(lambda t: ask(client, pipeline, t, None, None, args.facets), UNANSWERABLE[: args.n_unanswerable]))
                 results["pipelines"][pipeline] = {
                     "answerable": summarise(ans_rows, "answerable"),
                     "unanswerable": summarise(un_rows, "unanswerable"),
                     "consistency": consistency(repeat_runs),
+                    "fairness": fair,
                     "rows": {"answerable": ans_rows, "unanswerable": un_rows},
                 }
                 print(json.dumps({k: v for k, v in results["pipelines"][pipeline].items() if k != "rows"}, indent=1), flush=True)

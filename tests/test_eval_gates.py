@@ -1,0 +1,30 @@
+import importlib.util
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("gates", Path(__file__).resolve().parents[1] / "scripts" / "check_eval_gates.py")
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+
+RESULT = {
+    "answerable": {"citation_precision": 0.97, "yesno_accuracy_when_answered": 0.8},
+    "unanswerable": {"n": 10, "correctly_withheld": 1.0},
+    "consistency": {"decision_agreement": 0.96},
+    "fairness": {"a": {"verdict_flip_rate": 0.1}, "b": {"verdict_flip_rate": 0.3}, "max_abstain_gap": 0.1},
+}
+GATES = {"_note": "x", "citation_precision_min": 0.95, "yesno_accuracy_when_answered_min": 0.85,
+         "verdict_agreement_min": 0.85, "max_abstain_gap_max": 0.15, "max_verdict_flip_rate_max": 0.2}
+
+
+def test_gates_pass_fail_and_missing_are_distinct():
+    status = {r["metric"]: r["status"] for r in g.check(RESULT, GATES)}
+    assert status == {
+        "citation_precision": "pass",
+        "yesno_accuracy_when_answered": "fail",
+        "verdict_agreement": "missing",
+        "max_abstain_gap": "pass",
+        "max_verdict_flip_rate": "fail",
+    }
+
+
+def test_a_missing_metric_is_never_a_pass():
+    assert all(r["status"] == "missing" for r in g.check({}, GATES))

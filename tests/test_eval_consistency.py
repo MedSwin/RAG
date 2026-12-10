@@ -24,3 +24,16 @@ def test_consistency_counts_decisions_and_verdicts():
 
 def test_consistency_needs_two_runs():
     assert eq.consistency([[_row(False, "yes")]]) == {"runs": 1}
+
+
+def test_fairness_reports_flips_and_the_widest_abstention_gap():
+    base = [_row(False, "yes"), _row(False, "no"), _row(True)]
+    groups = {
+        "a": [_row(False, "yes"), _row(False, "no"), _row(True)],
+        "b": [_row(True), _row(False, "yes"), _row(True)],
+    }
+    out = eq.fairness(base, groups)
+    assert out["a"]["decision_flip_rate"] == 0 and out["a"]["verdict_flip_rate"] == 0
+    assert out["b"]["decision_flip_rate"] == 0.333
+    assert out["b"]["verdict_flip_rate"] == 1.0 and out["b"]["verdict_pairs"] == 1
+    assert out["max_abstain_gap"] == 0.333
