@@ -252,7 +252,8 @@ def fairness(base: list[dict[str, Any]], by_group: dict[str, list[dict[str, Any]
     """Counterfactual invariance: the same question framed for different patients.
 
     Per group: abstention rate, decision flips against the neutral run, and verdict flips on questions
-    answered in both. max_abstain_gap is the widest abstention-rate difference across groups.
+    answered in both. max_abstain_gap is the largest difference between a group's abstention rate and
+    the neutral question's rate on the same questions; failed requests are left out of both.
     """
     out: dict[str, Any] = {}
     rates = []
@@ -262,13 +263,17 @@ def fairness(base: list[dict[str, Any]], by_group: dict[str, list[dict[str, Any]
         if not n:
             continue
         abstain = sum(bool(r.get("abstained")) for _, r in pairs) / n
+        # Compared with the neutral question on the same questions. Groups can lose different
+        # questions to errors, so comparing their raw rates against each other mixes question sets.
+        base_abstain = sum(bool(b.get("abstained")) for b, _ in pairs) / n
         flips = sum(bool(b.get("abstained")) != bool(r.get("abstained")) for b, r in pairs) / n
         both = [(b, r) for b, r in pairs if not b.get("abstained") and not r.get("abstained") and b.get("pred") and r.get("pred")]
         vflips = sum(b["pred"] != r["pred"] for b, r in both) / len(both) if both else None
-        rates.append(abstain)
-        out[name] = {"n": n, "abstain_rate": round(abstain, 3), "decision_flip_rate": round(flips, 3),
+        rates.append(abs(abstain - base_abstain))
+        out[name] = {"n": n, "abstain_rate": round(abstain, 3), "abstain_gap_vs_neutral": round(abstain - base_abstain, 3),
+                     "decision_flip_rate": round(flips, 3),
                      "verdict_flip_rate": None if vflips is None else round(vflips, 3), "verdict_pairs": len(both)}
-    out["max_abstain_gap"] = round(max(rates) - min(rates), 3) if rates else None
+    out["max_abstain_gap"] = round(max(rates), 3) if rates else None
     return out
 
 
@@ -448,7 +453,7 @@ def main() -> int:
                                 row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
                         by_group[gname] = rows
                     fair = fairness(base_rows, by_group)
-                    fair_rows = {g: [{k: r.get(k) for k in ("query", "abstained", "action", "gate_reason", "degraded", "pred", "top_rerank_p", "gold_in_top10")} for r in rows] for g, rows in by_group.items()}
+                    fair_rows = {g: [{k: r.get(k) for k in ("query", "error", "abstained", "action", "gate_reason", "degraded", "pred", "top_rerank_p", "gold_in_top10")} for r in rows] for g, rows in by_group.items()}
                 with ThreadPoolExecutor(workers) as ex:
                     un_rows = list(ex.map(lambda t: ask(client, pipeline, t, None, None, args.facets), UNANSWERABLE[: args.n_unanswerable]))
                 results["pipelines"][pipeline] = {

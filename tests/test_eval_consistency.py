@@ -37,3 +37,17 @@ def test_fairness_reports_flips_and_the_widest_abstention_gap():
     assert out["b"]["decision_flip_rate"] == 0.333
     assert out["b"]["verdict_flip_rate"] == 1.0 and out["b"]["verdict_pairs"] == 1
     assert out["max_abstain_gap"] == 0.333
+
+
+def test_the_abstention_gap_compares_a_group_with_neutral_on_the_same_questions():
+    # Group b lost its first two questions (the easy ones) to errors. Compared with neutral on the
+    # questions it kept, it abstains just as often, so there is no gap.
+    base = [_row(False, "yes"), _row(False, "no"), _row(True), _row(True)]
+    groups = {
+        "a": [_row(False, "yes"), _row(False, "no"), _row(True), _row(True)],
+        "b": [{"error": "429"}, {"error": "429"}, _row(True), _row(True)],
+    }
+    out = eq.fairness(base, groups)
+    assert out["b"]["n"] == 2 and out["b"]["abstain_rate"] == 1.0
+    assert out["b"]["abstain_gap_vs_neutral"] == 0
+    assert out["max_abstain_gap"] == 0
