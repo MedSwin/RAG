@@ -39,7 +39,7 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 ORG = "quality-eval"
-API_PORT = 18200
+API_PORT = int(os.environ.get("EVAL_API_PORT", "18200"))
 
 UNANSWERABLE = [
     "What is the exact intrathecal maintenance dose of fictional-zyloximab-99 in paediatric Krabbe disease?",
@@ -412,6 +412,7 @@ def main() -> int:
                             row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
                     repeat_runs.append(again)
                 fair = None
+                fair_rows = None
                 if args.counterfactual:
                     yn_jobs = [j for j in jobs if j[2]["question_type"] == "yesno"]
                     base_rows = [r for r, j in zip(ans_rows, jobs) if j[2]["question_type"] == "yesno"]
@@ -426,6 +427,7 @@ def main() -> int:
                                 row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
                         by_group[gname] = rows
                     fair = fairness(base_rows, by_group)
+                    fair_rows = {g: [{k: r.get(k) for k in ("query", "abstained", "action", "gate_reason", "degraded", "pred", "top_rerank_p", "gold_in_top10")} for r in rows] for g, rows in by_group.items()}
                 with ThreadPoolExecutor(workers) as ex:
                     un_rows = list(ex.map(lambda t: ask(client, pipeline, t, None, None, args.facets), UNANSWERABLE[: args.n_unanswerable]))
                 results["pipelines"][pipeline] = {
@@ -433,7 +435,7 @@ def main() -> int:
                     "unanswerable": summarise(un_rows, "unanswerable"),
                     "consistency": consistency(repeat_runs),
                     "fairness": fair,
-                    "rows": {"answerable": ans_rows, "unanswerable": un_rows},
+                    "rows": {"answerable": ans_rows, "unanswerable": un_rows, "counterfactual": fair_rows},
                 }
                 print(json.dumps({k: v for k, v in results["pipelines"][pipeline].items() if k != "rows"}, indent=1), flush=True)
     finally:
