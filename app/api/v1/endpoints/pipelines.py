@@ -157,6 +157,7 @@ async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatRespo
         "abstained" if abstained else "answered",
         (response.policy_decision.reason if response.policy_decision else None) or response.answer,
         (time.perf_counter() - started) * 1000.0,
+        degraded=getattr(response, "degraded_mode", None),
     )
     response.release = telemetry.release_stamp()
     response.basis = build_basis(response, request.query, patient_used=bool(request.patient_id))

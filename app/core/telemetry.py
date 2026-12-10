@@ -22,6 +22,7 @@ _LATENCY_SUM: Dict[str, float] = {}
 _LATENCY_COUNT: Dict[str, int] = {}
 _BUCKETS = (1000.0, 5000.0, 15000.0, 30000.0, 60000.0, 120000.0)
 _LATENCY_BUCKETS: Dict[Tuple[str, float], int] = {}
+_DEGRADED: Dict[Tuple[str, str], int] = {}
 
 _REASON_CLASSES = (
     ("conflict", "contradiction"),
@@ -43,10 +44,17 @@ def reason_class(reason: str | None) -> str:
     return "other" if text else "none"
 
 
-def record(pipeline: str, outcome: str, reason: str | None, latency_ms: float) -> None:
-    """Count one request. outcome is answered, abstained or error."""
+def record(pipeline: str, outcome: str, reason: str | None, latency_ms: float, degraded: Dict[str, bool] | None = None) -> None:
+    """Count one request. outcome is answered, abstained or error.
+
+    degraded counts each degraded-mode flag that was on (retrieval, synthesis, grounding, error and
+    so on). The flag names are fixed in code, so the label set stays small.
+    """
     label = reason_class(reason) if outcome != "answered" else "none"
     with _LOCK:
+        for flag, on in (degraded or {}).items():
+            if on:
+                _DEGRADED[(pipeline, str(flag))] = _DEGRADED.get((pipeline, str(flag)), 0) + 1
         key = (pipeline, outcome, label)
         _REQUESTS[key] = _REQUESTS.get(key, 0) + 1
         _LATENCY_SUM[pipeline] = _LATENCY_SUM.get(pipeline, 0.0) + latency_ms
@@ -62,6 +70,7 @@ def reset() -> None:
         _LATENCY_SUM.clear()
         _LATENCY_COUNT.clear()
         _LATENCY_BUCKETS.clear()
+        _DEGRADED.clear()
 
 
 def render() -> str:
@@ -86,6 +95,12 @@ def render() -> str:
             lines.append(f'medswin_request_latency_ms_bucket{{pipeline="{pipeline}",le="+Inf"}} {_LATENCY_COUNT[pipeline]}')
             lines.append(f'medswin_request_latency_ms_sum{{pipeline="{pipeline}"}} {_LATENCY_SUM[pipeline]:.1f}')
             lines.append(f'medswin_request_latency_ms_count{{pipeline="{pipeline}"}} {_LATENCY_COUNT[pipeline]}')
+        lines += [
+            "# HELP medswin_degraded_total Requests that ran with a degraded-mode flag on, by flag.",
+            "# TYPE medswin_degraded_total counter",
+        ]
+        for (pipeline, flag), count in sorted(_DEGRADED.items()):
+            lines.append(f'medswin_degraded_total{{pipeline="{pipeline}",flag="{flag}"}} {count}')
     return "\n".join(lines) + "\n"
 
 

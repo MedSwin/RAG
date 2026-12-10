@@ -433,7 +433,8 @@ class DifferentialService:
             raw = {}
         tiers = build_items(raw, by_id, [presentation])
         if not any(tiers.values()):
-            logger.warning("Differential reply held no usable items: %r", str(reply.get("content") or "")[:600])
+            # The reply can restate the case, so only its length is logged by default.
+            logger.warning("Differential reply held no usable items (%d chars)", len(str(reply.get("content") or "")))
         used = {i for t in tiers.values() for it in t for i in it.evidence_ids}
         response.citations = [
             {"chunk_id": p.chunk_id, "doc_id": p.doc_id, "source_type": getattr(p.source_type, "value", str(p.source_type)), "snippet": (p.text or "")[:240]}

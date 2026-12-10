@@ -1,0 +1,26 @@
+# Service indicators and runbook (draft)
+
+Targets are not set. AXION must choose them; the values below are the indicators to measure, from `/metrics`.
+
+## Journeys and indicators
+
+| Journey | Good event | Valid event | Indicator from /metrics |
+|---|---|---|---|
+| Clinician question (two-stage, full) | answered or abstained with a reason other than `error` | every request | `medswin_requests_total` by `outcome` and `reason`; `error` share is the failure rate |
+| Clinician question latency | finished under the chosen target | every request | `medswin_request_latency_ms` histogram (buckets 1 to 120 s) |
+| Differential | 200 response | every request that was not refused with 429 | not yet instrumented in `/metrics` |
+| CDS Hooks card | card returned | every hook call | not yet instrumented in `/metrics` |
+| Degraded answers | no degraded flag | every request | `medswin_degraded_total` by `flag` (synthesis, grounding, retrieval, error and so on) |
+
+A rise in `reason="error"` or `flag="error"` means requests are failing inside the pipeline and being withheld. A rise in `flag="synthesis"` with the local 7B means the model is not returning a usable structured answer.
+
+## Runbook: local 7B not answering
+
+1. `curl -s http://127.0.0.1:8765/health`. No reply means the server is down. Start it with `MEDSWIN_LLM_PORT=8765 .venv/bin/python scripts/serve-medswin-llm.py` (the `--port` flag is ignored).
+2. HTTP 500 "empty completion" in its log: the model produced nothing usable twice. Set `MEDSWIN_DEBUG_PROMPT_DIR` to capture prompts and the raw text, reproduce, then unset it (captures can hold patient details).
+3. HTTP 503 "out of GPU memory": restart the server. A long decode can exhaust MPS memory.
+4. While the 7B is down, requests are withheld. There is no cloud fallback (ADR 0001).
+
+## Not covered
+
+No alert rules exist; this is a single-machine deployment with no alert manager. Differential and CDS Hooks have no request counters. Log retention is whatever the process supervisor keeps.

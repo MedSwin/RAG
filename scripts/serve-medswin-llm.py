@@ -705,7 +705,8 @@ async def chat(request: ChatRequest) -> ChatResponse:
         if content:
             break
         # Greedy decoding can end on the first token. Forbid an immediate stop and retry once.
-        raw = tokenizer.decode(generated_ids, skip_special_tokens=True)[:80]
+        # Model text can carry patient details: print it only when prompt capture is switched on.
+        raw = tokenizer.decode(generated_ids, skip_special_tokens=True)[:80] if dump_dir else f"<{completion_tokens} tokens>"
         print(f"MedSwin empty completion on attempt {attempt + 1}; raw={raw!r}; retrying with min_new_tokens", flush=True)
         generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)
     if not content:

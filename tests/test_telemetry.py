@@ -25,3 +25,14 @@ def test_release_stamp_names_code_prompts_and_gate():
     stamp = telemetry.release_stamp()
     assert set(stamp) == {"git_sha", "prompt_hash", "gate_hash"}
     assert len(stamp["prompt_hash"]) == 12 and len(stamp["gate_hash"]) == 12
+
+
+def test_degraded_flags_are_counted_by_name():
+    from app.core import telemetry
+
+    telemetry.reset()
+    telemetry.record("two-stage", "abstained", "x", 10.0, degraded={"synthesis": True, "calibration": False})
+    telemetry.record("two-stage", "answered", None, 10.0, degraded={"synthesis": True})
+    text = telemetry.render()
+    assert 'medswin_degraded_total{pipeline="two-stage",flag="synthesis"} 2' in text
+    assert 'flag="calibration"' not in text
