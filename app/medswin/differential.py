@@ -366,15 +366,31 @@ class DifferentialService:
                 held = best_per_doc.get(passage.doc_id)
                 if held is None or (passage.calibrated_score or 0.0) > (held.calibrated_score or 0.0):
                     best_per_doc[passage.doc_id] = passage
-            per_query.append(sorted(best_per_doc.values(), key=lambda p: -(p.calibrated_score or 0.0))[:4])
-        # Round robin, so every query contributes before any one of them fills the prompt.
+            ranked = sorted(best_per_doc.values(), key=lambda p: -(p.calibrated_score or 0.0))
+            scored = any(p.calibrated_score is not None for p in ranked)
+            # No scores means the reranker failed open: keep the retrieval order rather than nothing.
+            kept = [p for p in ranked if not scored or (p.calibrated_score or 0.0) >= settings.DIFFERENTIAL_MIN_PASSAGE_SCORE][:4]
+            per_query.append(kept)
+            trace.tool_calls.append(
+                ToolCall(
+                    tool_name="differential.retrieve",
+                    parameters={"query": redact_phi_text(query)[:200]},
+                    result={
+                        "kept": [[p.chunk_id, round(p.calibrated_score or 0.0, 3)] for p in kept],
+                        "below_floor": sum(1 for p in ranked[:4] if p not in kept),
+                    },
+                )
+            )
+        # Round robin, so every query contributes before any one of them fills the prompt; within a
+        # round the stronger passage goes first, since the 7B leans on the first passage it reads.
         ordered: List[Any] = []
         seen: set = set()
         for rank in range(max((len(q) for q in per_query), default=0)):
-            for passages in per_query:
-                if rank < len(passages) and passages[rank].chunk_id not in seen:
-                    seen.add(passages[rank].chunk_id)
-                    ordered.append(passages[rank])
+            round_items = [passages[rank] for passages in per_query if rank < len(passages)]
+            for passage in sorted(round_items, key=lambda p: -(p.calibrated_score or 0.0)):
+                if passage.chunk_id not in seen:
+                    seen.add(passage.chunk_id)
+                    ordered.append(passage)
         return ordered
 
     async def _represent(self, presentation: str) -> tuple[str, List[str], List[str]]:

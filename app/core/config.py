@@ -152,6 +152,9 @@ class Settings(BaseSettings):
     # Factual literature questions are judged on topical evidence, not CPG/SAFETY facets.
     TOPICAL_GATE_ENABLED: bool = True
     DIFFERENTIAL_MAX_CONCURRENCY: int = 4
+    # A passage below this reranker probability is left out of a differential's evidence: one weak
+    # finding query (a history item) put an unrelated abstract first and the 7B led with it.
+    DIFFERENTIAL_MIN_PASSAGE_SCORE: float = 0.5
     # Sampling temperature for clinical generation. 0 makes answers repeatable run to run.
     GENERATION_TEMPERATURE: float = 0.0
     # MiniCheck-Flan-T5-Large checks each answer sentence against the evidence (about 3 GB).

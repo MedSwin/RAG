@@ -194,3 +194,42 @@ def test_a_differential_request_is_counted_in_metrics(monkeypatch):
     text = telemetry.render()
     assert 'medswin_requests_total{pipeline="differential",outcome="abstained",reason="insufficient_evidence"} 1' in text
     assert 'flag="local_model_low_reliability"' in text
+
+
+def test_gather_drops_weak_passages_orders_by_score_and_traces_queries():
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+
+    from app.medswin.differential import DifferentialService
+    from app.schemas.evidence import CandidatePassage, SourceType
+    from app.schemas.traces import AuditTrace
+
+    def passage(cid, score):
+        return CandidatePassage(chunk_id=cid, doc_id=cid, source_type=SourceType.LIT, text=cid, calibrated_score=score)
+
+    by_query = {
+        "melaena": [passage("gi-bleed", 0.97), passage("ulcer", 0.6)],
+        "rehab after surgery": [passage("hip-fracture", 0.12)],
+        "no reranker": [passage("unscored", None)],
+    }
+
+    class Retriever:
+        async def retrieve(self, query, **_k):
+            return by_query[query], None
+
+        async def rerank(self, _focus, candidates):
+            return candidates, None
+
+    class Embed:
+        async def embed(self, texts):
+            return [[0.0]]
+
+    svc = DifferentialService.__new__(DifferentialService)
+    svc.o = SimpleNamespace(retriever=Retriever(), embedding_client=Embed())
+    trace = AuditTrace(trace_id="t", session_id="s", user_id="u", org_id="o", query="q")
+    ordered = _asyncio.run(svc._gather(list(by_query), "case", "o", None, trace, []))
+    ids = [p.chunk_id for p in ordered]
+    assert "hip-fracture" not in ids  # below the floor
+    assert ids[0] == "gi-bleed"  # strongest first within the round
+    assert "unscored" in ids  # reranker failed open: kept
+    assert sum(tc.tool_name == "differential.retrieve" for tc in trace.tool_calls) == 3
