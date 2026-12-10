@@ -33,7 +33,9 @@ Reading: the ungated pipeline answers every unanswerable probe, so it fabricates
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `fr-fast`, judge `fr-quality` | 0% | 51% | 100% | 100% | 100% | 100% | 80% | 100% |
 
-Median 115 s a case. The 7B has not been run on the differential in this round.
+Median 115 s a case.
+
+MedSwin 7B on 5 cases (700-token budget, judge `fr-fast`): abstained on all 5 ("The model did not return a usable differential" on four, no on-topic evidence on one), median 90 s. The differential needs one structured JSON answer of roughly 1,000 tokens, which does not fit the 7B's 2,048-token context once the evidence is in the prompt. The service abstains rather than showing a broken list. A smaller schema for the local model (tiers only, no per-item rationale) is the likely fix and is not built.
 
 ## Caveat tier (decided with the user)
 
@@ -44,6 +46,6 @@ Treatment and "in patients" literature questions no longer need guideline or saf
 1. Over-abstention (before the caveat tier; it remains at 36%). Among withheld answerable questions the median top rerank score is 0.71 (`fr-fast`) and 0.99 (7B), and the gold document is in the top 10 for 83 to 90% of them. The gate is withholding on strong evidence. Of 49 `fr-fast` abstentions, 35 are the generic "evidence remains insufficient" outcome. The harness's `--facets clinical` mode forces the strict facets; the intent-aware topical gate is used for factual questions in production but has not been scored separately on the 7B.
 2. The claim verifier (MiniCheck) removes about 24% of correct yes/no verdicts at the 0.30 threshold. It is off by default.
 3. The red-flag checklist in `app/safety/redflags.py` has not been clinically reviewed; responses carry `red_flags_reviewed: false`.
-4. Differential citation relevance is 51%; no run with the 7B.
+4. Differential citation relevance is 51%, and the 7B cannot generate it (see above).
 5. Not run: a contract test of the API against a live schema, and any run against a physician-written gold set. BioASQ yes/no is a literature proxy, not a clinical outcome.
 6. The AXION SharePoint lookup returned nothing, so no result here is checked against internal knowledge.
