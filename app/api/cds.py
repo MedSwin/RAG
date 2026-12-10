@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
@@ -9,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.tenant import bind_tenant, fhir_id
+from app.core import telemetry
 from app.medswin.cds import SERVICE_ID, cards_from_chat, discovery, feedback_documents, missing_question_card
 from app.safety.cards import MEDICATION_SERVICES, cards_from_check, check_order_hook
 
@@ -148,14 +151,21 @@ async def cds_service(
     if not question:
         return {"cards": [missing_question_card(fhir_id(body.context.patientId or "") or None)]}
     patient_id = fhir_id(body.context.patientId or "") or None
-    response = await chat(
-        question=question,
-        user_id=user_id,
-        org_id=org_id,
-        patient_id=patient_id,
-        hook_instance=body.hookInstance,
-    )
-    return {"cards": cards_from_chat(response, hook_instance=body.hookInstance, patient_id=patient_id)}
+    started = time.perf_counter()
+    try:
+        response = await chat(
+            question=question,
+            user_id=user_id,
+            org_id=org_id,
+            patient_id=patient_id,
+            hook_instance=body.hookInstance,
+        )
+    except Exception:
+        telemetry.record("cds-hooks", "error", "failed", (time.perf_counter() - started) * 1000.0)
+        raise
+    cards = cards_from_chat(response, hook_instance=body.hookInstance, patient_id=patient_id)
+    telemetry.record("cds-hooks", "answered" if cards else "abstained", None if cards else "no card", (time.perf_counter() - started) * 1000.0)
+    return {"cards": cards}
 
 
 @router.post("/cds-services/{service_id}/feedback")

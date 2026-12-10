@@ -8,8 +8,8 @@ Targets are not set. AXION must choose them; the values below are the indicators
 |---|---|---|---|
 | Clinician question (two-stage, full) | answered or abstained with a reason other than `error` | every request | `medswin_requests_total` by `outcome` and `reason`; `error` share is the failure rate |
 | Clinician question latency | finished under the chosen target | every request | `medswin_request_latency_ms` histogram (buckets 1 to 120 s) |
-| Differential | 200 response | every request that was not refused with 429 | not yet instrumented in `/metrics` |
-| CDS Hooks card | card returned | every hook call | not yet instrumented in `/metrics` |
+| Differential | answered or abstained | every request | `medswin_requests_total{pipeline="differential"}`; refusals under load show as `outcome="refused"` |
+| CDS Hooks card | card returned | every patient-view hook call | `medswin_requests_total{pipeline="cds-hooks"}` |
 | Degraded answers | no degraded flag | every request | `medswin_degraded_total` by `flag` (synthesis, grounding, retrieval, error and so on) |
 
 A rise in `reason="error"` or `flag="error"` means requests are failing inside the pipeline and being withheld. A rise in `flag="synthesis"` with the local 7B means the model is not returning a usable structured answer.
@@ -23,4 +23,4 @@ A rise in `reason="error"` or `flag="error"` means requests are failing inside t
 
 ## Not covered
 
-No alert rules exist; this is a single-machine deployment with no alert manager. Differential and CDS Hooks have no request counters. Log retention is whatever the process supervisor keeps.
+No alert rules exist; this is a single-machine deployment with no alert manager. Log retention is whatever the process supervisor keeps.

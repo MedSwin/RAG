@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.tenant import bind_tenant
+from app.core import telemetry
 from app.core.config import settings
 from app.api.v1.endpoints.pipelines import get_two_stage
 from app.medswin.differential import DifferentialResponse, DifferentialService
@@ -42,14 +44,26 @@ async def differential(request: DifferentialRequest, http_request: Request):
     user_id, org_id = bind_tenant(http_request, request.user_id, request.org_id)
     pool = _slot_pool()
     if pool.locked():
+        telemetry.record("differential", "refused", "busy", 0.0)
         raise HTTPException(status_code=429, detail="Too many differentials are running. Retry shortly.", headers={"Retry-After": "30"})
+    started = time.perf_counter()
     try:
         async with pool:
-            return await DifferentialService(get_two_stage()).run(
+            result = await DifferentialService(get_two_stage()).run(
                 request.presentation, user_id, org_id, patient_id=request.patient_id, session_id=request.session_id
             )
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.error("differential failed: %s", exc, exc_info=True)
+        telemetry.record("differential", "error", "failed", (time.perf_counter() - started) * 1000.0)
         raise HTTPException(status_code=500, detail=f"differential failed: {type(exc).__name__}") from exc
+    abstained = bool(getattr(result, "abstained", False))
+    telemetry.record(
+        "differential",
+        "abstained" if abstained else "answered",
+        result.reason or None,
+        (time.perf_counter() - started) * 1000.0,
+        degraded=result.degraded_mode,
+    )
+    return result

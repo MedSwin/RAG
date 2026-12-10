@@ -169,3 +169,28 @@ def test_items_nested_inside_a_copy_of_the_schema_are_unwrapped():
     }
     item = build_items(raw, PASSAGES, [])["most_likely"][0]
     assert item.diagnosis == "Pulmonary embolism" and item.evidence_ids == ["c1"]
+
+
+def test_a_differential_request_is_counted_in_metrics(monkeypatch):
+    import asyncio as _asyncio
+
+    from app.api.v1.endpoints import differential as ep
+    from app.core import telemetry
+    from app.medswin.differential import DifferentialResponse
+
+    class Service:
+        def __init__(self, *_a, **_k):
+            pass
+
+        async def run(self, *_a, **_k):
+            return DifferentialResponse(trace_id="t", abstained=True, reason="Evidence remains insufficient.", degraded_mode={"local_model_low_reliability": True})
+
+    monkeypatch.setattr(ep, "DifferentialService", Service)
+    monkeypatch.setattr(ep, "get_two_stage", lambda: None)
+    monkeypatch.setattr(ep, "bind_tenant", lambda _r, u, o: (u, o))
+    telemetry.reset()
+    req = ep.DifferentialRequest(presentation="Chest pain for two hours.", user_id="u", org_id="o")
+    _asyncio.run(ep.differential(req, None))
+    text = telemetry.render()
+    assert 'medswin_requests_total{pipeline="differential",outcome="abstained",reason="insufficient_evidence"} 1' in text
+    assert 'flag="local_model_low_reliability"' in text
