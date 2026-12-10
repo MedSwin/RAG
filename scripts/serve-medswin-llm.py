@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import threading
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -343,12 +344,23 @@ def _render_alpaca(messages: list[dict[str, str]]) -> str:
     return prompt + "### Output:\n"
 
 
+_TEMPLATE_HEADER = re.compile(r"^#{2,}\s*(?:Instruction|Input|Output|Response|System|User|Assistant)\s*:", re.IGNORECASE | re.MULTILINE)
+_LINE_MARKER = re.compile(r"^#{2,}[ \t]?", re.MULTILINE)
+
+
 def _cut_template_echo(text: str) -> str:
-    """Stop the completion where the model starts a new template section."""
-    index = text.find(_ALPACA_STOP)
-    if text.startswith("### "):
-        index = 0
-    return text[:index].rstrip() if index >= 0 else text
+    """Stop the completion where the model starts a new template section.
+
+    Only a real section header ("### Instruction:", "### Input:", "### Output:" and the like) ends
+    the answer. The 7B sometimes prefixes every line of a valid answer with "###" or "##"; those
+    markers are stripped instead of being read as a new section, which used to empty the reply.
+    """
+    match = _TEMPLATE_HEADER.search(text)
+    if match:
+        text = text[: match.start()]
+    if text.lstrip().startswith("##"):
+        text = _LINE_MARKER.sub("", text)
+    return text.strip()
 
 
 def _resolve_token_ids(model: Any, tokenizer: Any) -> tuple[int | None, int | None]:
@@ -692,18 +704,10 @@ async def chat(request: ChatRequest) -> ChatResponse:
         content = _cut_template_echo(tokenizer.decode(generated_ids, skip_special_tokens=True).strip())
         if content:
             break
-        # Greedy decoding can end on the first token, or open a new "### " template section, which
-        # trimming turns into nothing. Forbid an immediate stop, then forbid the marker, and retry.
+        # Greedy decoding can end on the first token. Forbid an immediate stop and retry once.
         raw = tokenizer.decode(generated_ids, skip_special_tokens=True)[:80]
         print(f"MedSwin empty completion on attempt {attempt + 1}; raw={raw!r}; retrying with min_new_tokens", flush=True)
         generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)
-        marker_ids = [
-            ids
-            for text in ("###", " ###")
-            if (ids := tokenizer(text, add_special_tokens=False)["input_ids"])
-        ]
-        if marker_ids:
-            generation_kwargs["bad_words_ids"] = marker_ids
     if not content:
         raise HTTPException(status_code=500, detail="MedSwin generated an empty completion")
     return ChatResponse(

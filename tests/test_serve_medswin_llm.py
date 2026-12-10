@@ -98,6 +98,10 @@ def test_a_new_template_section_ends_the_completion():
     assert serve._cut_template_echo('{"a": 1}\n### Instruction:\nmore') == '{"a": 1}'
     assert serve._cut_template_echo("plain answer") == "plain answer"
     assert serve._cut_template_echo("### Input:\nx") == ""
+    # Seen live: valid JSON with every line prefixed by a marker. It must survive, not become empty.
+    marked = '\n### {\n###   "canonical_terms": ["endostatin"],\n##   "abbreviations": {}\n### }'
+    assert serve._cut_template_echo(marked) == '{\n  "canonical_terms": ["endostatin"],\n  "abbreviations": {}\n}'
+    assert serve._cut_template_echo('{"a": 1}\n### Output:\n{"a": 2}') == '{"a": 1}' 
 
 
 @pytest.fixture
@@ -574,5 +578,4 @@ def test_an_empty_greedy_completion_is_retried_once_with_a_minimum_length():
 
 def test_a_second_empty_completion_forbids_the_template_marker():
     text = SCRIPT_PATH.read_text(encoding="utf-8")
-    assert 'generation_kwargs["bad_words_ids"] = marker_ids' in text
     assert "raw={raw!r}" in text
