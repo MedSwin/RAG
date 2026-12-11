@@ -199,4 +199,6 @@ async def cds_feedback(
         org_id=org_id,
     )
     await record(service_id, documents)
+    for document in documents:
+        telemetry.record_feedback(document.get("outcome"), document.get("override_code"))
     return {}

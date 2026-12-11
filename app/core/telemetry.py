@@ -23,6 +23,11 @@ _LATENCY_COUNT: Dict[str, int] = {}
 _BUCKETS = (1000.0, 5000.0, 15000.0, 30000.0, 60000.0, 120000.0)
 _LATENCY_BUCKETS: Dict[Tuple[str, float], int] = {}
 _DEGRADED: Dict[Tuple[str, str], int] = {}
+_FEEDBACK: Dict[Tuple[str, str], int] = {}
+# Label values come only from these sets. A client sends the outcome and override code, so any
+# other value is counted as "other" rather than becoming a new series.
+_FEEDBACK_OUTCOMES = ("accepted", "overridden")
+_OVERRIDE_CODES = ("benefit-outweighs-risk", "monitored")
 
 _REASON_CLASSES = (
     ("conflict", "contradiction"),
@@ -64,6 +69,17 @@ def record(pipeline: str, outcome: str, reason: str | None, latency_ms: float, d
                 _LATENCY_BUCKETS[(pipeline, bound)] = _LATENCY_BUCKETS.get((pipeline, bound), 0) + 1
 
 
+def record_feedback(outcome: str | None, override_code: str | None) -> None:
+    """Count one clinician response to a card: the override rate is the post-market signal."""
+    outcome_label = outcome if outcome in _FEEDBACK_OUTCOMES else "other"
+    if override_code is None:
+        reason = "none"
+    else:
+        reason = override_code if override_code in _OVERRIDE_CODES else "other"
+    with _LOCK:
+        _FEEDBACK[(outcome_label, reason)] = _FEEDBACK.get((outcome_label, reason), 0) + 1
+
+
 def reset() -> None:
     with _LOCK:
         _REQUESTS.clear()
@@ -71,6 +87,7 @@ def reset() -> None:
         _LATENCY_COUNT.clear()
         _LATENCY_BUCKETS.clear()
         _DEGRADED.clear()
+        _FEEDBACK.clear()
 
 
 def render() -> str:
@@ -101,6 +118,12 @@ def render() -> str:
         ]
         for (pipeline, flag), count in sorted(_DEGRADED.items()):
             lines.append(f'medswin_degraded_total{{pipeline="{pipeline}",flag="{flag}"}} {count}')
+        lines += [
+            "# HELP medswin_cds_feedback_total Clinician responses to CDS cards, by outcome and override reason.",
+            "# TYPE medswin_cds_feedback_total counter",
+        ]
+        for (outcome, reason), count in sorted(_FEEDBACK.items()):
+            lines.append(f'medswin_cds_feedback_total{{outcome="{outcome}",reason="{reason}"}} {count}')
     return "\n".join(lines) + "\n"
 
 

@@ -11,6 +11,7 @@ Targets are not set. AXION must choose them; the values below are the indicators
 | Differential | answered or abstained | every request | `medswin_requests_total{pipeline="differential"}`; refusals under load show as `outcome="refused"` |
 | CDS Hooks card | card returned | every patient-view hook call | `medswin_requests_total{pipeline="cds-hooks"}` |
 | Degraded answers | no degraded flag | every request | `medswin_degraded_total` by `flag` (synthesis, grounding, retrieval, error and so on) |
+| Card usefulness (post-market) | card accepted | every feedback item | `medswin_cds_feedback_total` by `outcome` and `reason`. Override rate = overridden / (accepted + overridden). A rising rate, or many `reason="other"`, is the signal to review cards. Stored feedback in `cds_feedback` holds the card id for case review. |
 
 A rise in `reason="error"` or `flag="error"` means requests are failing inside the pipeline and being withheld. A rise in `flag="synthesis"` with the local 7B means the model is not returning a usable structured answer.
 
@@ -19,7 +20,8 @@ A rise in `reason="error"` or `flag="error"` means requests are failing inside t
 1. `curl -s http://127.0.0.1:8765/health`. No reply means the server is down. Start it with `MEDSWIN_LLM_PORT=8765 .venv/bin/python scripts/serve-medswin-llm.py` (the `--port` flag is ignored).
 2. HTTP 500 "empty completion" in its log: the model produced nothing usable twice. Set `MEDSWIN_DEBUG_PROMPT_DIR` to capture prompts and the raw text, reproduce, then unset it (captures can hold patient details).
 3. HTTP 503 "out of GPU memory": restart the server. A long decode can exhaust MPS memory.
-4. While the 7B is down, requests are withheld. There is no cloud fallback (ADR 0001).
+4. HTTP 503 "deadline passed while queued": requests waited longer than `MEDSWIN_REQUEST_DEADLINE_S` (170 s) behind others. The 7B serves one request at a time, so this means more load than it can take; something else on the GPU (an eval's embedder, reranker and verifier) slows it about fourfold.
+5. While the 7B is down, requests are withheld. There is no cloud fallback (ADR 0001).
 
 ## Not covered
 

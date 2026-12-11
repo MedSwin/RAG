@@ -36,3 +36,19 @@ def test_degraded_flags_are_counted_by_name():
     text = telemetry.render()
     assert 'medswin_degraded_total{pipeline="two-stage",flag="synthesis"} 2' in text
     assert 'flag="calibration"' not in text
+
+
+def test_feedback_counts_use_only_published_labels():
+    from app.core import telemetry
+
+    telemetry.reset()
+    telemetry.record_feedback("overridden", "monitored")
+    telemetry.record_feedback("overridden", "made-up-code")
+    telemetry.record_feedback("accepted", None)
+    telemetry.record_feedback("weird", None)
+    text = telemetry.render()
+    assert 'medswin_cds_feedback_total{outcome="overridden",reason="monitored"} 1' in text
+    assert 'medswin_cds_feedback_total{outcome="overridden",reason="other"} 1' in text
+    assert 'medswin_cds_feedback_total{outcome="accepted",reason="none"} 1' in text
+    assert 'medswin_cds_feedback_total{outcome="other",reason="none"} 1' in text
+    assert "made-up-code" not in text
