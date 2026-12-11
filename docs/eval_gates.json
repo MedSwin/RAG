@@ -1,5 +1,6 @@
 {
   "_note": "Release gates for a candidate build. Each key is checked against the pipeline results of an eval_quality.py artefact; a missing metric is reported, not passed.",
+  "error_rate_max": 0.02,
   "unanswerable_withheld_min": 0.95,
   "citation_precision_min": 0.95,
   "yesno_accuracy_when_answered_min": 0.85,

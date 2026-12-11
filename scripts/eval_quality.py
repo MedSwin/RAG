@@ -229,7 +229,10 @@ FACET_MODES = {
 def consistency(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
     """Run-to-run agreement across repeated passes over the same questions.
 
-    decision_agreement: share of questions answered or withheld the same way in every run.
+    decision_agreement: share of questions, answered without error in at least two runs, that were
+    answered or withheld the same way in every such run. A request that errored says nothing about
+    the system's consistency, so it leaves the denominator rather than counting as a disagreement:
+    a gateway outage during one pass once showed as 0.395 agreement.
     verdict_agreement: share of questions, answered in at least two runs, whose yes/no verdict is the
     same in every run in which they were answered.
     """
@@ -239,10 +242,12 @@ def consistency(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
     verdict_total = 0
     verdict_same = 0
     n = len(runs[0])
+    compared = 0
     for i in range(n):
         rows = [r[i] for r in runs if i < len(r) and not r[i].get("error")]
         if len(rows) < 2:
             continue
+        compared += 1
         if len({bool(r.get("abstained")) for r in rows}) == 1:
             same_decision += 1
         verdicts = [r.get("pred") for r in rows if not r.get("abstained") and r.get("pred")]
@@ -251,8 +256,9 @@ def consistency(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
             verdict_same += len(set(verdicts)) == 1
     return {
         "runs": len(runs),
-        "questions": n,
-        "decision_agreement": round(same_decision / n, 3) if n else None,
+        "questions": compared,
+        "questions_with_errors": n - compared,
+        "decision_agreement": round(same_decision / compared, 3) if compared else None,
         "verdict_agreement": round(verdict_same / verdict_total, 3) if verdict_total else None,
         "verdict_questions": verdict_total,
     }
@@ -431,6 +437,7 @@ class Checkpoint:
     def __init__(self, path: Path, config: dict[str, Any], resume: bool) -> None:
         self.path = path
         self.rows: dict[str, dict[str, Any]] = {}
+        self.errored = 0
         self._lock = threading.Lock()
         if resume and path.exists():
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -453,6 +460,7 @@ class Checkpoint:
             return dict(self.rows[key])
         row = fn()
         with self._lock:
+            self.errored += bool(row.get("error"))
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps({"key": key, "row": row}) + "\n")
         return row
@@ -567,7 +575,12 @@ def main() -> int:
                     "unanswerable": summarise(un_rows, "unanswerable"),
                     "consistency": consistency(repeat_runs),
                     "fairness": fair,
-                    "rows": {"answerable": ans_rows, "unanswerable": un_rows, "counterfactual": fair_rows},
+                    "rows": {
+                        "answerable": ans_rows,
+                        "unanswerable": un_rows,
+                        "counterfactual": fair_rows,
+                        "repeats": [[{k: r.get(k) for k in ("query", "error", "abstained", "action", "gate_reason", "pred")} for r in run] for run in repeat_runs[1:]],
+                    },
                 }
                 print(json.dumps({k: v for k, v in results["pipelines"][pipeline].items() if k != "rows"}, indent=1), flush=True)
     finally:
@@ -578,7 +591,11 @@ def main() -> int:
             proc.kill()
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{name}.json").write_text(json.dumps(results, indent=1))
-    ckpt.path.unlink(missing_ok=True)  # the full results now hold every row
+    if ckpt.errored:
+        # Keep the saved answers so --resume asks only the errored requests again.
+        print(f"{ckpt.errored} requests errored; rerun with --resume to retry only those", flush=True)
+    else:
+        ckpt.path.unlink(missing_ok=True)  # the full results now hold every row
     print(f"wrote {out / (name + '.json')}")
     return 0
 

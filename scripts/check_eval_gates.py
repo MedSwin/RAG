@@ -32,6 +32,7 @@ def sample_sizes(result: dict[str, Any]) -> dict[str, int]:
     fair = {k: g for k, g in (result.get("fairness") or {}).items() if isinstance(g, dict)}
     answered = int(round((ans.get("yesno_n") or 0) * (1 - (ans.get("abstain_rate") or 0))))
     return {
+        "error_rate": 0,
         "unanswerable_withheld": int(un.get("n") or 0),
         "citation_precision": 0,
         "yesno_accuracy_when_answered": answered,
@@ -48,7 +49,12 @@ def metrics(result: dict[str, Any]) -> dict[str, float | None]:
     cons = result.get("consistency") or {}
     fair = result.get("fairness") or {}
     flips = [g.get("verdict_flip_rate") for k, g in fair.items() if isinstance(g, dict) and g.get("verdict_flip_rate") is not None]
+    asked = int(ans.get("n") or 0) + int(un.get("n") or 0)
+    errors = int(ans.get("errors") or 0) + int(un.get("errors") or 0)
     return {
+        # Errored requests are left out of every other metric, so a run with many of them
+        # measures a different, smaller sample. This gate makes such a run fail visibly.
+        "error_rate": round(errors / asked, 3) if asked else None,
         "unanswerable_withheld": un.get("correctly_withheld") if un.get("n") else None,
         "citation_precision": ans.get("citation_precision"),
         "yesno_accuracy_when_answered": ans.get("yesno_accuracy_when_answered"),

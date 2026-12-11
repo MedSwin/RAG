@@ -125,3 +125,27 @@ def test_other_eval_runs_ignores_own_ancestors_and_wrappers(monkeypatch):
 
     monkeypatch.setattr(eq.subprocess, "run", lambda *a, **k: Done())
     assert eq.other_eval_runs() == [700]
+
+
+def test_errored_requests_leave_the_consistency_denominator():
+    eq = _eval_module()
+    ok_yes = {"abstained": False, "pred": "yes"}
+    failed = {"error": "pipeline error: 503", "abstained": True}
+    runs = [[ok_yes, ok_yes, ok_yes], [ok_yes, failed, failed]]
+    cons = eq.consistency(runs)
+    assert cons["questions"] == 1 and cons["questions_with_errors"] == 2
+    assert cons["decision_agreement"] == 1.0
+
+
+def test_a_run_with_many_errored_requests_fails_the_error_gate():
+    result = {"answerable": {"n": 200, "errors": 47}, "unanswerable": {"n": 24, "errors": 1, "correctly_withheld": 1.0}}
+    status = {r["metric"]: r["status"] for r in g.check(result, {"error_rate_max": 0.02})}
+    assert status == {"error_rate": "fail"}
+
+
+def test_checkpoint_counts_errored_rows_so_the_partial_file_is_kept(tmp_path):
+    eq = _eval_module()
+    ckpt = eq.Checkpoint(tmp_path / "x.partial.jsonl", {"model": "m"}, resume=False)
+    ckpt.run("a", lambda: {"answer": "yes"})
+    ckpt.run("b", lambda: {"error": "503"})
+    assert ckpt.errored == 1
