@@ -6,3 +6,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_claim_verifier_by_default(monkeypatch):
+    """Unit tests must not load the 3 GB verifier. A test that needs it turns it on itself."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "CLAIM_VERIFIER_ENABLED", False)

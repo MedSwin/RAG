@@ -22,6 +22,7 @@ from app.agents.synthesis import UNGROUNDED_ANSWER, SynthesisAgent
 from app.agents.weights import ReliabilityWeights
 from app.core import telemetry
 from app.core.config import settings
+from app.safety.verifier import get_verifier
 from app.medswin.abstain import insufficient_answer
 from app.medswin.gate import EvidenceGate
 from app.medswin.ledger import (
@@ -646,6 +647,9 @@ class MedSwinOrchestrator:
             trace.timing_ms["synthesis"] = round((time.perf_counter() - synthesis_started) * 1000.0, 2)
             if provenance.unsupported_claims:
                 degraded["grounding"] = True
+            if settings.CLAIM_VERIFIER_ENABLED and not answer_artifact.abstained and not get_verifier().available:
+                # Switched on but missing or failed to load: the answer went out without claim checks.
+                degraded["unverified"] = True
             if answer_artifact.abstained and decision.passed:
                 degraded["synthesis"] = True
                 ungrounded = bool(provenance.unsupported_claims) and answer_artifact.content == UNGROUNDED_ANSWER

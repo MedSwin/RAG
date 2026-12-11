@@ -20,6 +20,7 @@ _DEGRADED_TEXT = {
     "calibration": "Retrieval scores are uncalibrated.",
     "synthesis": "The model's structured answer was unusable.",
     "grounding": "Sentences were removed because they were not supported by the shown evidence.",
+    "unverified": "The claim verifier could not run, so sentences were not checked against the evidence.",
     "error": "Part of the pipeline failed; the answer may be incomplete.",
     "local_model_low_reliability": "Produced by the local model, which is less reliable on this task.",
 }

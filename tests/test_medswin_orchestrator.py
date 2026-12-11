@@ -1470,3 +1470,53 @@ def test_a_chart_order_conflicts_with_a_warning_left_out_of_the_bundle():
     assert check.passed is False
     assert "warfarin" in check.policy_decision.reason
 
+
+
+def test_an_answer_the_verifier_could_not_check_is_flagged(monkeypatch):
+    import asyncio
+
+    from app.core.config import settings
+    from app.schemas.evidence import AnswerArtifact, AnswerProvenance, EvidenceBundle, PolicyDecision
+
+    class Traces:
+        async def create(self, trace, org_id):
+            return {}
+
+    class Sessions:
+        async def create(self, session, org_id):
+            return {}
+
+    class Normalizer:
+        async def normalize(self, query, trace):
+            return QuerySpec(canonical_terms=["treatment"])
+
+        def build_facets(self, query, query_spec, constraints, patient_id):
+            return [ClinicalFacet(name="treatment", required=True, threshold=0.7)]
+
+    passage = CandidatePassage(chunk_id="c1", doc_id="d1", source_type=SourceType.CPG, text="Guideline text.", calibrated_score=0.9)
+    accept = PolicyDecision(passed=True, action=PolicyAction.ACCEPT, reason="gate passed")
+    bundle = EvidenceBundle(passages=[passage], total_tokens=12, cpg_count=1, emr_count=0, lit_count=0, policy_decision=accept)
+
+    async def _retrieve(**kwargs):
+        kwargs["trace"].policy_decisions.append(accept)
+        return bundle, type("Check", (), {"iteration": 0, "policy_decision": accept})()
+
+    async def _answer(*args, **kwargs):
+        return "Use it.", AnswerProvenance(), AnswerArtifact(content="Use it.", rendered_text="Use it.", abstained=False)
+
+    def run(enabled: bool, weights: str):
+        monkeypatch.setattr(settings, "CLAIM_VERIFIER_ENABLED", enabled)
+        monkeypatch.setattr(settings, "CLAIM_VERIFIER_PATH", weights)
+        import app.safety.verifier as verifier_module
+
+        monkeypatch.setattr(verifier_module, "_VERIFIER", None)
+        orchestrator = MedSwinOrchestrator(embedding_client=FakeEmbeddingClient(), reranker_client=None, pipeline=PipelineId.TWO_STAGE)
+        orchestrator.session_repo = Sessions()
+        orchestrator.trace_repo = Traces()
+        orchestrator.normalizer = Normalizer()
+        orchestrator._retrieve_with_sufficiency = _retrieve
+        orchestrator.synthesis_agent.synthesize_with_artifact = _answer
+        return asyncio.run(orchestrator.chat(query="q", user_id="u1", org_id="org1"))
+
+    assert run(True, "/nonexistent/minicheck").degraded_mode.get("unverified") is True
+    assert not run(False, "/nonexistent/minicheck").degraded_mode.get("unverified")

@@ -158,7 +158,9 @@ class Settings(BaseSettings):
     # Sampling temperature for clinical generation. 0 makes answers repeatable run to run.
     GENERATION_TEMPERATURE: float = 0.0
     # MiniCheck-Flan-T5-Large checks each answer sentence against the evidence (about 3 GB).
-    CLAIM_VERIFIER_ENABLED: bool = False
+    # On by default so a deployment runs the configuration the evals measure (decided 2026-12-11).
+    # If the weights are missing or fail to load, answers go out unverified and a warning is logged.
+    CLAIM_VERIFIER_ENABLED: bool = True
     CLAIM_VERIFIER_PATH: str = "./models/MiniCheck-Flan-T5-Large"
     CLAIM_VERIFIER_MIN_SUPPORT: float = 0.3
     SUFF_TOPICAL_THRESHOLD: float = 0.40
