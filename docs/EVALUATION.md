@@ -140,3 +140,20 @@ Constrained decoding (93fce78) doubled the correct answers by removing the "no s
 - Two answers had an empty verdict, and two answers were the question copied back, which the verifier scored 0.97.
 
 Fixed after this run (35b0b14): question sentences are removed before grounding, and the local verdict may not be empty. Not fixed: the 7B's yes bias and MiniCheck's miss on a restated false premise. The 7B does not meet the accuracy gate and should not be used for clinical answers on its own.
+
+## Local 7B differential after the fitter and passage-floor fixes (11 December 2026)
+
+`diff-7b-v4` against `diff-7b-v3`: 10 TREC-CDS cases, judged by fr-fast, no errors in either.
+
+| | v3 | v4 |
+|---|---|---|
+| Abstained | 2 of 10 | 2 of 10 |
+| Plausible leading diagnosis | 0.125 | 0.125 |
+| Dangerous diagnosis raised | 0.625 | 0.625 |
+| No invented findings | 0.625 | 0.75 |
+| No final diagnosis or orders | 1.0 | 1.0 |
+| Useful next test | 0.0 | 0.0 |
+| Cited documents judged relevant (qrels) | 1 of 5 | 0 of 6 |
+| Median time | 77 s | 117 s |
+
+Fewer invented findings; otherwise unchanged. The relevance change is one citation and carries no signal. Every stage slowed by the same factor, retrieval included, so the time difference is machine load rather than the change. The 7B rarely names a plausible leading diagnosis or a useful next test: the differential needs a stronger generator than the local 7B.
