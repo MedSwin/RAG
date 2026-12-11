@@ -60,6 +60,9 @@ class ChatRequest(BaseModel):
     max_tokens: int | None = None
     max_completion_tokens: int | None = None
     top_p: float | None = 0.95
+    # OpenAI-style {"type": "json_schema", "json_schema": {"schema": {...}}}. When given, every
+    # generated token is restricted to ones that keep the output valid against the schema.
+    response_format: dict[str, Any] | None = None
 
 
 class ChoiceMessage(BaseModel):
@@ -688,6 +691,9 @@ async def chat(request: ChatRequest) -> ChatResponse:
     }
     if str(device).startswith("mps"):
         generation_kwargs["logits_processor"] = LogitsProcessorList([_MpsCacheTrim()])
+    constraint = _schema_constraint(tokenizer, request.response_format)
+    if constraint is not None:
+        generation_kwargs["prefix_allowed_tokens_fn"] = constraint
     if do_sample:
         generation_kwargs["temperature"] = max(temperature, 1e-5)
         generation_kwargs["top_p"] = float(request.top_p or 0.95)
@@ -745,6 +751,40 @@ async def chat(request: ChatRequest) -> ChatResponse:
         context_window=context_window,
         prompt_truncated=False,
     )
+
+
+_ENFORCER_TOKENIZER_DATA: Any = None
+
+
+def _schema_constraint(tokenizer: Any, response_format: Any) -> Any:
+    """A prefix_allowed_tokens_fn that keeps the reply valid JSON for the requested schema, or None.
+
+    Unconstrained, the 7B ran past its token budget or answered in prose on about half of the
+    clinical answers, which then became "no structured answer" abstentions. Any failure here
+    (library missing, schema it cannot parse) falls back to unconstrained generation.
+    """
+    if not isinstance(response_format, dict) or response_format.get("type") != "json_schema":
+        return None
+    schema = (response_format.get("json_schema") or {}).get("schema")
+    if not isinstance(schema, dict):
+        return None
+    try:
+        from lmformatenforcer import JsonSchemaParser
+        from lmformatenforcer.integrations.transformers import (
+            build_token_enforcer_tokenizer_data,
+            build_transformers_prefix_allowed_tokens_fn,
+        )
+    except ImportError:
+        print("MedSwin schema constraint unavailable: lm-format-enforcer is not installed", flush=True)
+        return None
+    global _ENFORCER_TOKENIZER_DATA
+    try:
+        if _ENFORCER_TOKENIZER_DATA is None:
+            _ENFORCER_TOKENIZER_DATA = build_token_enforcer_tokenizer_data(tokenizer)
+        return build_transformers_prefix_allowed_tokens_fn(_ENFORCER_TOKENIZER_DATA, JsonSchemaParser(schema))
+    except Exception as exc:  # noqa: BLE001 - never block generation on the constraint
+        print(f"MedSwin schema constraint not applied: {type(exc).__name__}", flush=True)
+        return None
 
 
 def _port_is_free(host: str, port: int) -> bool:

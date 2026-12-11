@@ -606,3 +606,9 @@ def test_the_retry_may_not_open_with_a_template_marker(serve):
     assert serve._template_start_token_ids(Tok()) == [13, 29937, 2277, 396]
     text = SCRIPT_PATH.read_text(encoding="utf-8")
     assert 'generation_kwargs["begin_suppress_tokens"] = _template_start_token_ids(tokenizer)' in text
+
+
+def test_schema_constraint_is_built_only_for_a_json_schema_request(serve):
+    assert serve._schema_constraint(object(), None) is None
+    assert serve._schema_constraint(object(), {"type": "text"}) is None
+    assert serve._schema_constraint(object(), {"type": "json_schema", "json_schema": {}}) is None

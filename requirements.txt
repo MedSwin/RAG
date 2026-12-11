@@ -65,3 +65,4 @@ accelerate==1.1.1
 datasets==3.1.0
 rank-bm25==0.2.2
 tiktoken==0.8.0
+lm-format-enforcer==0.11.3  # constrained JSON decoding on the local 7B server

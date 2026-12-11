@@ -1211,3 +1211,48 @@ def test_the_local_window_keeps_ordinary_evidence_as_sentences_not_word_lists():
     assert "angiogenesis inhibitor endostatin" in text or "Angiogenesis is regulated by" in text
     blocks = [b for b in text.split("Evidence:\n", 1)[1].split("\n\n") if b.startswith("[c")]
     assert blocks and all(len(b.split()) >= 8 for b in blocks)
+
+
+def test_the_local_answer_schema_is_bounded_and_closed():
+    from app.services.adapters.llm import local_answer_schema
+    from app.services.prompts import benchmark
+
+    schema = local_answer_schema(benchmark.SCHEMA)
+    props = schema["properties"]
+    assert schema["additionalProperties"] is False  # no schema echo or invented keys
+    assert props["answer"]["maxLength"] == 300 and props["evidence_used"]["maxItems"] == 3
+    assert "anyOf" in props["exact_answer"]
+    assert set(schema["required"]) == set(benchmark.SCHEMA["required"])
+
+
+def test_only_the_answer_schema_is_sent_to_the_local_server(monkeypatch):
+    import asyncio as _asyncio
+
+    from app.services.adapters import llm as mod
+    from app.services.prompts import benchmark
+
+    sent = {}
+
+    async def fake_request(_client, _url, **kwargs):
+        sent["payload"] = kwargs["json"]
+
+        class R:
+            status_code = 200
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"choices": [{"message": {"content": "{}"}}]}
+
+        return R()
+
+    monkeypatch.setattr(mod, "request_with_model_rate_limit", fake_request)
+    monkeypatch.setattr(settings, "CLOUD_MODE", False)
+    monkeypatch.setenv("GENERATION_BACKEND", "medswin_local")
+    client = mod.LLMClient("http://127.0.0.1:1/v1/chat/completions")
+    assert client.backend == "medswin_local"
+    _asyncio.run(client.call_llm([{"role": "user", "content": "q"}], json_schema=benchmark.SCHEMA, max_tokens=384))
+    assert sent["payload"]["response_format"]["json_schema"]["schema"]["additionalProperties"] is False
+    _asyncio.run(client.call_llm([{"role": "user", "content": "q"}], json_schema={"type": "object", "properties": {"canonical_terms": {"type": "array"}}}, max_tokens=48))
+    assert "response_format" not in sent["payload"]

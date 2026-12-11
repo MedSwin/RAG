@@ -82,6 +82,42 @@ def _redact_local_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any
     return redacted
 
 
+# Character caps for the local answer schema. With the keys they keep a reply near 360 tokens,
+# inside the 384-token completion budget, so a constrained reply always closes its JSON.
+_LOCAL_STRING_CAPS = {"answer": 300, "ideal_answer": 200, "uncertainty": 60}
+_LOCAL_ITEM_CAP = 100
+_LOCAL_MAX_ITEMS = 2
+
+
+def local_answer_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer schema with length limits and no extra keys, for constrained local decoding."""
+    props: Dict[str, Any] = {}
+    for name, spec in (schema.get("properties") or {}).items():
+        spec = dict(spec or {})
+        kind = spec.get("type")
+        if not spec:
+            # exact_answer is untyped: a short phrase, or a short list for list questions.
+            spec = {"anyOf": [
+                {"type": "string", "maxLength": 120},
+                {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 5},
+            ]}
+        elif kind == "string":
+            spec.setdefault("maxLength", _LOCAL_STRING_CAPS.get(name, _LOCAL_ITEM_CAP))
+        elif kind == "array":
+            spec["maxItems"] = 3 if name == "evidence_used" else _LOCAL_MAX_ITEMS
+            if name == "evidence_used":
+                spec["items"] = {
+                    "type": "object",
+                    "properties": {"chunk_id": {"type": "string", "maxLength": 48}, "use": {"type": "string", "maxLength": 24}},
+                    "required": ["chunk_id"],
+                    "additionalProperties": False,
+                }
+            elif (spec.get("items") or {}).get("type") == "string":
+                spec["items"] = {"type": "string", "maxLength": _LOCAL_ITEM_CAP}
+        props[name] = spec
+    return {"type": "object", "properties": props, "required": list(schema.get("required") or []), "additionalProperties": False}
+
+
 def fit_local_messages(messages: List[Dict[str, Any]], completion_tokens: int) -> List[Dict[str, Any]]:
     """Shrink the last user message until the prompt leaves room for the completion."""
     fitted = [dict(message) for message in messages]
@@ -536,6 +572,13 @@ class LLMClient:
             else:
                 payload["max_tokens"] = effective_max_tokens
 
+        if json_schema and local_budget and "answer" in (json_schema.get("properties") or {}):
+            # The local server restricts each token to ones that keep this schema valid, so the
+            # 7B cannot answer in prose, echo the schema, or run past its token budget mid-answer.
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "medswin_output", "schema": local_answer_schema(json_schema)},
+            }
         if json_schema and self.backend == "openai_compat":
             # Gateways that honour response_format keep every required key.
             # Strict mode would demand additionalProperties false everywhere.
