@@ -51,3 +51,25 @@ def test_the_eval_harness_refuses_a_busy_api_port():
         held.listen(1)
         port = held.getsockname()[1]
         assert eq.port_is_free(port) is False
+
+
+def test_sigterm_stops_the_eval_api_and_exits(monkeypatch):
+    eq_spec = importlib.util.spec_from_file_location("eq3", Path(__file__).resolve().parents[1] / "scripts" / "eval_quality.py")
+    eq = importlib.util.module_from_spec(eq_spec)
+    eq_spec.loader.exec_module(eq)
+    calls = []
+
+    class Proc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            calls.append("terminate")
+
+        def wait(self, timeout):
+            calls.append("wait")
+
+    monkeypatch.setattr(eq, "_API_PROC", Proc())
+    monkeypatch.setattr(eq.os, "_exit", lambda code: calls.append(code))
+    eq._stop_on_sigterm()
+    assert calls == ["terminate", "wait", 143]

@@ -128,13 +128,29 @@ def port_is_free(port: int) -> bool:
     return True
 
 
+_API_PROC: subprocess.Popen[str] | None = None
+
+
+def _stop_on_sigterm(*_: Any) -> None:
+    """Stop this run's API, then exit at once without waiting for in-flight requests."""
+    proc = _API_PROC
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    os._exit(143)
+
+
 def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
     """Start this run's own API. Refuse a busy port: a stale API left by a killed run would
     otherwise answer with old code and old settings, and the results would be silently wrong."""
     if not port_is_free(API_PORT):
         raise SystemExit(f"API port {API_PORT} is in use (a stale eval API?). Stop it or set EVAL_API_PORT.")
-    # A terminated run must take its API down with it.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    # A terminated run must take its API down with it. sys.exit here only raised in the main thread,
+    # which then waited on busy worker threads, so a kill -9 followed and orphaned the API.
+    signal.signal(signal.SIGTERM, _stop_on_sigterm)
     env = os.environ.copy()
     env.update(
         {
@@ -168,7 +184,8 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
     else:
         env["OPENAI_COMPAT_MODEL"] = args.model
     log = open(workdir / "api.log", "w", encoding="utf-8")
-    return subprocess.Popen(
+    global _API_PROC
+    _API_PROC = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(API_PORT)],
         cwd=str(ROOT),
         env=env,
@@ -176,6 +193,7 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
         stderr=subprocess.STDOUT,
         text=True,
     )
+    return _API_PROC
 
 
 def ingest(client: httpx.Client, corpus: list[dict[str, Any]]) -> None:
