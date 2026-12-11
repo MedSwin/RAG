@@ -1,3 +1,4 @@
+import pytest
 import importlib.util
 from pathlib import Path
 
@@ -73,3 +74,54 @@ def test_sigterm_stops_the_eval_api_and_exits(monkeypatch):
     monkeypatch.setattr(eq.os, "_exit", lambda code: calls.append(code))
     eq._stop_on_sigterm()
     assert calls == ["terminate", "wait", 143]
+
+
+def _eval_module():
+    spec = importlib.util.spec_from_file_location("eq_ckpt", Path(__file__).resolve().parents[1] / "scripts" / "eval_quality.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_checkpoint_resumes_saved_answers_and_retries_errors(tmp_path):
+    eq = _eval_module()
+    path = tmp_path / "run.partial.jsonl"
+    first = eq.Checkpoint(path, {"model": "m"}, resume=False)
+    first.run("a", lambda: {"answer": "yes"})
+    first.run("b", lambda: {"error": "timeout"})
+    with path.open("a") as handle:
+        handle.write('{"key": "c", "row": {"ans')  # a line cut off when the run was killed
+
+    resumed = eq.Checkpoint(path, {"model": "m"}, resume=True)
+    calls = []
+    assert resumed.run("a", lambda: calls.append("a") or {"answer": "no"}) == {"answer": "yes"}
+    assert resumed.run("b", lambda: calls.append("b") or {"answer": "ok"}) == {"answer": "ok"}
+    assert calls == ["b"]
+
+
+def test_checkpoint_refuses_to_mix_runs_with_different_settings(tmp_path):
+    eq = _eval_module()
+    path = tmp_path / "run.partial.jsonl"
+    eq.Checkpoint(path, {"model": "m"}, resume=False).run("a", lambda: {"answer": "yes"})
+    with pytest.raises(SystemExit):
+        eq.Checkpoint(path, {"model": "other"}, resume=True)
+    fresh = eq.Checkpoint(path, {"model": "other"}, resume=False)
+    assert fresh.rows == {}
+
+
+def test_other_eval_runs_ignores_own_ancestors_and_wrappers(monkeypatch):
+    eq = _eval_module()
+    me = eq.os.getpid()
+    listing = "\n".join([
+        f"500 1 /bin/zsh -c nohup .venv/bin/python scripts/eval_quality.py --label a",
+        f"600 500 /opt/Python.app/Contents/MacOS/Python scripts/eval_quality.py --label a",
+        f"{me} 600 /opt/Python.app/Contents/MacOS/Python scripts/eval_quality.py --label b",
+        "700 1 /opt/Python.app/Contents/MacOS/Python scripts/eval_quality.py --label other",
+        "800 1 grep eval_quality.py",
+    ])
+
+    class Done:
+        stdout = listing
+
+    monkeypatch.setattr(eq.subprocess, "run", lambda *a, **k: Done())
+    assert eq.other_eval_runs() == [700]

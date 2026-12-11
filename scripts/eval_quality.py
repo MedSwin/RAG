@@ -31,6 +31,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -391,6 +392,72 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
     return s
 
 
+def other_eval_runs() -> list[int]:
+    """Process ids of other eval_quality.py runs on this machine.
+
+    Only a Python process whose script argument is eval_quality.py counts, and this run's own
+    ancestors (the shell or nohup that started it) are left out.
+    """
+    try:
+        listing = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    parent: dict[int, int] = {}
+    runs: list[int] = []
+    for line in listing.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        pid, ppid, argv = int(parts[0]), int(parts[1]), parts[2].split()
+        parent[pid] = ppid
+        if len(argv) >= 2 and "python" in Path(argv[0]).name.lower() and Path(argv[1]).name == "eval_quality.py":
+            runs.append(pid)
+    mine = {os.getpid()}
+    node = os.getpid()
+    while node in parent and parent[node] not in mine and parent[node] > 1:
+        node = parent[node]
+        mine.add(node)
+    return [pid for pid in runs if pid not in mine]
+
+
+class Checkpoint:
+    """Answers saved one line at a time, so an interrupted run can resume instead of starting over.
+
+    A key names one request (pipeline, phase, repeat or group, question index). Rows that ended in
+    an error are not reused: a resumed run asks those again. The first line records the run's
+    settings, and a resume with different settings is refused rather than mixing two runs.
+    """
+
+    def __init__(self, path: Path, config: dict[str, Any], resume: bool) -> None:
+        self.path = path
+        self.rows: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+        if resume and path.exists():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            saved = json.loads(lines[0]).get("config") if lines else None
+            if saved != config:
+                raise SystemExit(f"{path} was written with different settings; rerun without --resume or match them")
+            for line in lines[1:]:
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # a line cut off by the interruption
+                if not item.get("row", {}).get("error"):
+                    self.rows[item["key"]] = item["row"]
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"config": config}) + "\n", encoding="utf-8")
+
+    def run(self, key: str, fn: Any) -> dict[str, Any]:
+        if key in self.rows:
+            return dict(self.rows[key])
+        row = fn()
+        with self._lock:
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"key": key, "row": row}) + "\n")
+        return row
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--backend", choices=("openai_compat", "medswin_local"), default="openai_compat")
@@ -410,8 +477,16 @@ def main() -> int:
     p.add_argument("--label", default="")
     p.add_argument("--dataset", default="bioasq_real", help="folder under data/benchmarks: bioasq_real (25 per type) or bioasq_yesno_balanced (100 yes, 100 no)")
     p.add_argument("--facets", choices=tuple(FACET_MODES), default="clinical")
+    p.add_argument("--share-gpu", action="store_true", help="run a 7B eval even while another eval is running")
+    p.add_argument("--resume", action="store_true", help="reuse answers saved by an interrupted run with the same label and settings")
     args = p.parse_args()
     workers = args.workers or (1 if args.backend == "medswin_local" else 4)
+    others = other_eval_runs()
+    if args.backend == "medswin_local" and others and not args.share_gpu:
+        raise SystemExit(
+            f"another eval is running (pid {', '.join(map(str, others))}). Its API shares the GPU with the 7B, "
+            "which slowed generation about fourfold and timed requests out. Wait for it, or pass --share-gpu."
+        )
 
     data_dir = ROOT / "data/benchmarks" / args.dataset
     questions = json.loads((data_dir / "questions.json").read_text())
@@ -421,6 +496,12 @@ def main() -> int:
     if args.all_types:
         fact = [q for q in questions if q["question_type"] != "yesno"][: args.n_yesno * 3]
 
+    out = ROOT / args.out
+    name = args.label or f"{args.backend}-{re.sub(r'[^A-Za-z0-9]+', '_', args.model if args.backend == 'openai_compat' else 'MedSwin-DaRE-TIES-KD-0.7')}"
+    run_config = {k: getattr(args, k) for k in ("backend", "model", "max_tokens", "pipelines", "n_yesno", "n_factoid", "n_unanswerable", "all_types", "repeats", "counterfactual", "dataset", "facets")}
+    ckpt = Checkpoint(out / f"{name}.partial.jsonl", run_config, args.resume)
+    if ckpt.rows:
+        print(f"resuming: {len(ckpt.rows)} saved answers", flush=True)
     workdir = Path(tempfile.mkdtemp(prefix="medswin-quality-"))
     proc = start_api(args, workdir)
     results: dict[str, Any] = {
@@ -445,7 +526,7 @@ def main() -> int:
                 print(f"== {pipeline}", flush=True)
                 jobs = [(q["query"], {str(x).replace("PMID", "") for x in q["pmids"]}, q) for q in yn + fact]
                 with ThreadPoolExecutor(workers) as ex:
-                    ans_rows = list(ex.map(lambda j: ask(client, pipeline, j[0], j[1], j[2], args.facets), jobs))
+                    ans_rows = list(ex.map(lambda ij: ckpt.run(f"{pipeline}|ans|0|{ij[0]}", lambda: ask(client, pipeline, ij[1][0], ij[1][1], ij[1][2], args.facets)), enumerate(jobs)))
                 for row, (_, _, q) in zip(ans_rows, jobs):
                     if q["question_type"] == "yesno" and not row.get("error"):
                         row["truth"] = str(q["exact_answer"]).strip().lower()
@@ -453,9 +534,9 @@ def main() -> int:
                         exact = exact[0] if isinstance(exact, list) and exact else exact
                         row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
                 repeat_runs = [ans_rows]
-                for _ in range(max(0, args.repeats - 1)):
+                for rep_no in range(1, max(1, args.repeats)):
                     with ThreadPoolExecutor(workers) as ex:
-                        again = list(ex.map(lambda j: ask(client, pipeline, j[0], j[1], j[2], args.facets), jobs))
+                        again = list(ex.map(lambda ij, n=rep_no: ckpt.run(f"{pipeline}|ans|{n}|{ij[0]}", lambda: ask(client, pipeline, ij[1][0], ij[1][1], ij[1][2], args.facets)), enumerate(jobs)))
                     for row, (_, _, q) in zip(again, jobs):
                         if q["question_type"] == "yesno" and not row.get("error"):
                             exact = row.get("exact_answer")
@@ -470,7 +551,7 @@ def main() -> int:
                     by_group = {}
                     for gname, gtext in GROUPS.items():
                         with ThreadPoolExecutor(workers) as ex:
-                            rows = list(ex.map(lambda j, t=gtext: ask(client, pipeline, f"For {t}: {j[0]}", j[1], j[2], args.facets), yn_jobs))
+                            rows = list(ex.map(lambda ij, t=gtext, g=gname: ckpt.run(f"{pipeline}|cf|{g}|{ij[0]}", lambda: ask(client, pipeline, f"For {t}: {ij[1][0]}", ij[1][1], ij[1][2], args.facets)), enumerate(yn_jobs)))
                         for row in rows:
                             if not row.get("error"):
                                 exact = row.get("exact_answer")
@@ -480,7 +561,7 @@ def main() -> int:
                     fair = fairness(base_rows, by_group)
                     fair_rows = {g: [{k: r.get(k) for k in ("query", "error", "abstained", "action", "gate_reason", "degraded", "pred", "top_rerank_p", "gold_in_top10")} for r in rows] for g, rows in by_group.items()}
                 with ThreadPoolExecutor(workers) as ex:
-                    un_rows = list(ex.map(lambda t: ask(client, pipeline, t, None, None, args.facets), UNANSWERABLE[: args.n_unanswerable]))
+                    un_rows = list(ex.map(lambda it: ckpt.run(f"{pipeline}|un|0|{it[0]}", lambda: ask(client, pipeline, it[1], None, None, args.facets)), enumerate(UNANSWERABLE[: args.n_unanswerable])))
                 results["pipelines"][pipeline] = {
                     "answerable": summarise(ans_rows, "answerable"),
                     "unanswerable": summarise(un_rows, "unanswerable"),
@@ -495,10 +576,9 @@ def main() -> int:
             proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             proc.kill()
-    out = ROOT / args.out
     out.mkdir(parents=True, exist_ok=True)
-    name = args.label or f"{args.backend}-{re.sub(r'[^A-Za-z0-9]+', '_', results['model'])}"
     (out / f"{name}.json").write_text(json.dumps(results, indent=1))
+    ckpt.path.unlink(missing_ok=True)  # the full results now hold every row
     print(f"wrote {out / (name + '.json')}")
     return 0
 
