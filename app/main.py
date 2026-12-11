@@ -239,6 +239,33 @@ app.add_middleware(
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(cds_router)
 
+
+def _openapi_with_bearer() -> dict:
+    """The generated spec, with the bearer token AuthMiddleware enforces declared on every
+    operation except the public ones, so generated clients know to send it."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+
+    from app.api.auth import _is_public_path
+
+    schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
+    schema.setdefault("components", {}).setdefault("securitySchemes", {})["bearerAuth"] = {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "HS256 token; required when ENABLE_AUTH is true.",
+    }
+    for path, operations in schema.get("paths", {}).items():
+        for method, operation in operations.items():
+            public = _is_public_path(path) or (method == "get" and path.rstrip("/") == "/cds-services")
+            operation["security"] = [] if public else [{"bearerAuth": []}]
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _openapi_with_bearer
+
 _WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 _WEB_PUBLIC = Path(__file__).resolve().parent.parent / "web" / "public"
 if _WEB_DIST.is_dir():

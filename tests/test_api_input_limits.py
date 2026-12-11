@@ -34,3 +34,14 @@ def test_cds_hooks_question_is_bounded():
     CdsContext(question="q" * 6000)
     with pytest.raises(ValidationError):
         CdsContext(question="q" * 6001)
+
+
+def test_openapi_declares_the_bearer_token_on_protected_routes():
+    from app.main import app
+
+    app.openapi_schema = None
+    spec = app.openapi()
+    assert spec["components"]["securitySchemes"]["bearerAuth"]["scheme"] == "bearer"
+    assert spec["paths"]["/api/v1/pipelines/{pipeline}/chat"]["post"]["security"] == [{"bearerAuth": []}]
+    assert spec["paths"]["/health"]["get"]["security"] == []
+    assert spec["paths"]["/cds-services"]["get"]["security"] == []
