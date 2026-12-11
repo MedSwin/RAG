@@ -98,8 +98,8 @@ def local_answer_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
         if not spec:
             # exact_answer is untyped: a short phrase, or a short list for list questions.
             spec = {"anyOf": [
-                {"type": "string", "maxLength": 120},
-                {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 5},
+                {"type": "string", "minLength": 1, "maxLength": 120},
+                {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 80}, "minItems": 1, "maxItems": 5},
             ]}
         elif kind == "string":
             spec.setdefault("maxLength", _LOCAL_STRING_CAPS.get(name, _LOCAL_ITEM_CAP))

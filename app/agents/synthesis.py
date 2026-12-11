@@ -21,7 +21,7 @@ from app.services.medswin.governance import ensure_cds_language, lead_with_cauti
 from app.services.prompts import answer as answer_prompt
 from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
-from app.safety.grounding import ground_answer, verify_answer
+from app.safety.grounding import drop_questions, ground_answer, verify_answer
 from app.safety.verifier import get_verifier
 
 logger = logging.getLogger(__name__)
@@ -305,8 +305,9 @@ class SynthesisAgent:
                 if shown_ids is None or passage.chunk_id in shown_ids
             ]
             original_answer = str(answer_data.get("answer") or "").strip()
+            answer_data, questions = drop_questions(answer_data)
             answer_data, report = ground_answer(answer_data, shown_texts, [query])
-            removed = report.removed
+            removed = questions + report.removed
             if settings.CLAIM_VERIFIER_ENABLED and str(answer_data.get("answer") or "").strip():
                 verifier = get_verifier()
                 answer_data, unsupported = await asyncio.to_thread(

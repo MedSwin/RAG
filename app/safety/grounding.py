@@ -54,6 +54,30 @@ def split_sentences(text: str) -> List[str]:
     return [part.strip() for part in _SENTENCE.split(text or "") if part and part.strip()]
 
 
+def drop_questions(answer_data: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Remove answer sentences that are questions.
+
+    The local 7B sometimes answers by repeating the question. A question asserts nothing, yet the
+    claim verifier scores a copied question as supported (0.97 against its own passages), so it
+    reached clinicians as if it were an answer. If only questions were written, the answer is empty
+    and the caller abstains.
+    """
+    removed: List[Dict[str, Any]] = []
+    if not isinstance(answer_data, dict) or not isinstance(answer_data.get("answer"), str):
+        return answer_data, removed
+    kept = []
+    for sentence in split_sentences(answer_data["answer"]):
+        if sentence.rstrip().endswith("?"):
+            removed.append({"field": "answer", "sentence": sentence, "reason": "question_not_claim"})
+        else:
+            kept.append(sentence)
+    if not removed:
+        return answer_data, removed
+    result = dict(answer_data)
+    result["answer"] = " ".join(kept)
+    return result, removed
+
+
 @dataclass
 class GroundingReport:
     removed: List[Dict[str, Any]] = field(default_factory=list)
