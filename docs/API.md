@@ -63,3 +63,26 @@ Every pipeline response carries two extra fields.
 ## Generation temperature
 
 `GENERATION_TEMPERATURE` (default `0`) sets the sampling temperature for clinical generation. A caller that passes its own temperature overrides it.
+
+## Input limits
+
+Requests over these limits are refused with 422 before any embedding, rerank or model work.
+
+| Field | Limit | Source of the value |
+|---|---|---|
+| Chat `query`, retrieval `query`, CDS Hooks `context.question`, differential `presentation` | 6,000 characters | The differential's existing limit |
+| Batch embed `texts` | 512 items, each up to 6,000 characters | The existing `batch_size` cap |
+| Upload file | `MAX_FILE_SIZE` (100 MB); 413 if larger | Existing setting |
+
+These are starting values, not clinical requirements. Change them in one place if a real workflow needs more.
+
+## Security review (2026-12-11)
+
+OWASP API Top 10 2023, read from the code and the generated OpenAPI spec. Nothing was tested against a running service with authentication on.
+
+- API1 object-level authorisation: traces, audit events and sessions are bound to the token's organisation and owner, and return 404 to anyone else.
+- API2 authentication: HS256 only, `alg: none` refused, expiry, not-before, audience and issuer checked; tokens valid for more than 7 days are refused. Authentication is off unless `ENABLE_AUTH=true`, which suits a single local machine only.
+- API4 resource consumption: input limits above; differentials are capped by `DIFFERENTIAL_MAX_CONCURRENCY` with a 429 and `Retry-After`. There is no per-user rate limit on chat.
+- API5 function-level authorisation: every route that writes, deletes, ingests, rebuilds or downloads requires the operator role. The routes without it (embed, chunk, validate, search) only compute.
+- API6 mass assignment: the chat request rejects unknown fields.
+- Open: no per-user rate limit on chat or retrieval; the OpenAPI spec does not declare the bearer scheme, so generated clients do not know a token is needed.
