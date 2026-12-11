@@ -634,6 +634,9 @@ _GENERATION_LOCK = threading.Lock()
 
 @app.post("/v1/chat/completions", response_model=ChatResponse)
 async def chat(request: ChatRequest) -> ChatResponse:
+    # The API stops waiting after MEDSWIN_LLM_TIMEOUT_S (180 s). Work past that point only delays
+    # the requests queued behind it, so each request gets a deadline from the moment it arrives.
+    deadline = time.monotonic() + float(os.getenv("MEDSWIN_REQUEST_DEADLINE_S", "170"))
     if request.model not in _ACCEPTED_MODEL_ALIASES:
         raise HTTPException(status_code=400, detail=f"Unsupported model: {request.model}")
     tokenizer, model, device = _load()
@@ -700,6 +703,10 @@ async def chat(request: ChatRequest) -> ChatResponse:
 
     def _run_generate() -> tuple[Any, int]:
         with _GENERATION_LOCK, torch.inference_mode():
+            remaining = _remaining_seconds(deadline)
+            if remaining is None:
+                raise _DeadlinePassed()
+            generation_kwargs["max_time"] = remaining
             return _generate_with_optional_prefix_cache(
                 model,
                 input_ids,
@@ -717,6 +724,9 @@ async def chat(request: ChatRequest) -> ChatResponse:
     for attempt in range(2):
         try:
             output, cached_tokens = await asyncio.to_thread(_run_generate)
+        except _DeadlinePassed as exc:
+            print("MedSwin request deadline passed while queued; not generating", flush=True)
+            raise HTTPException(status_code=503, detail="MedSwin request deadline passed while queued") from exc
         except Exception as exc:
             if _is_oom_error(exc):
                 _empty_device_cache(device)
@@ -751,6 +761,16 @@ async def chat(request: ChatRequest) -> ChatResponse:
         context_window=context_window,
         prompt_truncated=False,
     )
+
+
+class _DeadlinePassed(Exception):
+    """The request's deadline passed before the generation lock was free."""
+
+
+def _remaining_seconds(deadline: float, minimum: float = 5.0) -> float | None:
+    """Seconds left before the deadline, or None when too little is left to generate anything."""
+    remaining = deadline - time.monotonic()
+    return remaining if remaining >= minimum else None
 
 
 _ENFORCER_TOKENIZER_DATA: Any = None

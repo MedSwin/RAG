@@ -612,3 +612,12 @@ def test_schema_constraint_is_built_only_for_a_json_schema_request(serve):
     assert serve._schema_constraint(object(), None) is None
     assert serve._schema_constraint(object(), {"type": "text"}) is None
     assert serve._schema_constraint(object(), {"type": "json_schema", "json_schema": {}}) is None
+
+
+def test_a_request_past_its_deadline_is_not_generated(serve):
+    import time as _time
+
+    assert serve._remaining_seconds(_time.monotonic() - 1) is None
+    assert serve._remaining_seconds(_time.monotonic() + 2) is None  # too little left to answer
+    left = serve._remaining_seconds(_time.monotonic() + 60)
+    assert left is not None and 55 < left <= 60
