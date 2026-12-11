@@ -117,3 +117,26 @@ With real evidence the 7B does not do the task reliably (m7b-fix8 and replays of
 - asking for brevity and a yes/no `exact_answer` produced prose in 4 of 5 replays and was not adopted.
 
 Unanswerable probes stay 24/24 withheld, and no request errors. The safety layers hold; the 7B's answering does not meet the 0.85 accuracy gate. A balanced 200-question yes/no set (`--dataset bioasq_yesno_balanced`, 100 yes and 100 no) now exists so an always-yes model scores 50%, not 76%.
+
+## Local 7B with schema-constrained decoding (11 December 2026)
+
+Run `m7b-constrained4`: two-stage, 25 BioASQ yes/no questions (19 yes, 6 no) and 24 unanswerable, two passes, the 7B alone on the GPU, claim verifier on.
+
+| | m7b-fix8 (before) | m7b-constrained4 |
+|---|---|---|
+| Answered, of 25 | 7 | 15 |
+| Correct overall | 5 (20%) | 10 (40%) |
+| Accuracy when answered | 5 of 7 | 10 of 15 (gate 0.85: fail) |
+| Unanswerable withheld | 24 of 24 | 24 of 24 |
+| Errors | 0 | 0 |
+| Same decision and verdict on both passes | | 25 of 25, 13 of 13 |
+| Citation precision | | 0.978 |
+
+Constrained decoding (93fce78) doubled the correct answers by removing the "no structured answer" abstentions. It did not fix the verdict: the 7B said yes 12 times out of 13, and an always-yes answer scores 76% on this set. Wrong answers:
+
+- "Is endostatin a proangiogenic factor?" answered "endostatin is a proangiogenic factor". This is false, and it reached the answer: MiniCheck scored it 0.81 against a passage that names endostatin an endogenous angiogenesis inhibitor (the correct statement scores 0.99, and the false one 0.52 against the passage without the index's keyword prefix). Across the 7B and fr-fast runs, correct restatements of the question score 0.82 to 0.99, so no threshold removes this one without removing correct answers.
+- "Is the toxin produced by Clostridium botulinum always deadly?" answered with a true sentence (the toxins are deadly, 0.98) and the verdict "yes". The text is supported; the verdict is wrong.
+- "Has ORMD-0801 been tested in patients?" verdict "no", truth yes.
+- Two answers had an empty verdict, and two answers were the question copied back, which the verifier scored 0.97.
+
+Fixed after this run (35b0b14): question sentences are removed before grounding, and the local verdict may not be empty. Not fixed: the 7B's yes bias and MiniCheck's miss on a restated false premise. The 7B does not meet the accuracy gate and should not be used for clinical answers on its own.
