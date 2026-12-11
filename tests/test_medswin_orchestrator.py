@@ -1520,3 +1520,14 @@ def test_an_answer_the_verifier_could_not_check_is_flagged(monkeypatch):
 
     assert run(True, "/nonexistent/minicheck").degraded_mode.get("unverified") is True
     assert not run(False, "/nonexistent/minicheck").degraded_mode.get("unverified")
+
+
+def test_withheld_answer_names_the_check_that_removed_its_sentences():
+    from app.medswin.orchestrator import _ungrounded_reason
+
+    verifier = _ungrounded_reason([{"sentence": "x", "support": 0.1, "reason": "claim_verifier"}])
+    assert "claim verifier" in verifier and "dose" not in verifier
+    lexical = _ungrounded_reason([{"sentence": "x", "numbers": ["5 mg"], "drugs": []}])
+    assert "dose or a drug" in lexical
+    both = _ungrounded_reason([{"reason": "question_not_claim"}, {"reason": "claim_verifier"}])
+    assert "repeated a question" in both and "claim verifier" in both

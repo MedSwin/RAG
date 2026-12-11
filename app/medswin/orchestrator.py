@@ -80,6 +80,28 @@ def merge_candidate_scores(existing: CandidatePassage, incoming: CandidatePassag
         existing.calibrated_score = incoming.calibrated_score
 
 
+_REMOVAL_TEXT = {
+    "claim_verifier": "the claim verifier did not find it supported by the shown passages",
+    "question_not_claim": "it repeated a question instead of answering it",
+}
+
+
+def _ungrounded_reason(removed: list[dict] | None) -> str:
+    """Why every answer sentence was removed, named from the checks that removed them.
+
+    It once always said "named a dose or a drug", including when the claim verifier had removed the
+    sentences, which sent a reader looking for a drug that was never there.
+    """
+    reasons = []
+    for item in removed or []:
+        text = _REMOVAL_TEXT.get(str(item.get("reason") or ""), "it named a dose or a drug that the evidence does not contain")
+        if text not in reasons:
+            reasons.append(text)
+    if not reasons:
+        reasons.append("it named a dose or a drug that the evidence does not contain")
+    return "Every sentence of the model's answer was removed: " + "; ".join(reasons) + "."
+
+
 def _generator_profile(client: LLMClient) -> str:
     return "cloud" if client.backend == "foundry" else "medswin" if client.backend == "medswin_local" else client.backend
 
@@ -659,7 +681,7 @@ class MedSwinOrchestrator:
                     reason=(
                         "The evidence gate accepted the passages. "
                         + (
-                            "Every sentence of the model's answer named a dose or a drug that the evidence does not contain."
+                            _ungrounded_reason(provenance.unsupported_claims)
                             if ungrounded
                             else "The model judged the retrieved evidence insufficient to answer fully."
                             if answer_artifact.content.strip()

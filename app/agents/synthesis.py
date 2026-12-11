@@ -27,8 +27,7 @@ from app.safety.verifier import get_verifier
 logger = logging.getLogger(__name__)
 
 UNGROUNDED_ANSWER = (
-    "The model's answer named doses or drugs that the accepted evidence does not contain, "
-    "so it was withheld."
+    "No sentence of the model's answer was supported by the accepted evidence, so it was withheld."
 )
 
 

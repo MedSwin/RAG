@@ -157,3 +157,44 @@ Fixed after this run (35b0b14): question sentences are removed before grounding,
 | Median time | 77 s | 117 s |
 
 Fewer invented findings; otherwise unchanged. The relevance change is one citation and carries no signal. Every stage slowed by the same factor, retrieval included, so the time difference is machine load rather than the change. The 7B rarely names a plausible leading diagnosis or a useful next test: the differential needs a stronger generator than the local 7B.
+
+## fr-fast, 200 balanced yes/no questions: invalidated by a gateway outage (12 December 2026)
+
+Label `frfast-yn200`, two-stage pipeline, 100 yes and 100 no questions, 2 passes, 24 unanswerable.
+The run cannot decide the release gates:
+
+- 48 of 224 requests in the first pass errored (21%). The FreeRouter gateway returned
+  `503 Service Unavailable` 1,109 times during the run, and later timed out on a five-token
+  request. The local 7B and MongoDB were up throughout.
+- The second pass is not usable either. Its rows were not saved, and the reported decision
+  agreement of 0.395 counted every errored question as a disagreement.
+
+What the 153 clean first-pass questions show:
+
+| Metric | Value | Gate |
+|---|---|---|
+| Answered | 67 of 153 | |
+| Accuracy when answered | 0.881 (59 of 67) | 0.85, inconclusive at this n |
+| Unanswerable withheld | 24 of 24 | 0.95 |
+| Citation precision | 0.928 | 0.95, fail |
+
+Two defects explain most of the 86 abstentions:
+
+- **28 were blocked by spurious "conflicts".** Factual questions are judged on one topical facet.
+  The contradiction detector paired any caution-worded sentence ("However…", "to avoid urine
+  leakage") with any supportive one when neither named a drug. Nineteen of the 28 had the gold
+  answer yes, and their top reranker scores were 0.92 to 0.999. Topical-facet pairs now need a
+  shared named drug; clinical facets are unchanged.
+- **50 were judged off-topic** by the topical gate ("Evidence remains insufficient"). This is
+  not yet investigated.
+
+Harness fixes made as a result:
+
+- Decision agreement now counts only questions answered without error in at least two passes,
+  and reports `questions_with_errors`.
+- A new release gate, `error_rate_max` 0.02, fails any run whose errors shrink the sample.
+- The checkpoint file is kept when any request errored, so `--resume` retries only those.
+- Repeat-pass rows are saved in the result file.
+
+A withheld answer also gave the wrong reason: it said the model "named a dose or a drug" when the
+claim verifier had removed the sentences. The reason now names the check that removed them.

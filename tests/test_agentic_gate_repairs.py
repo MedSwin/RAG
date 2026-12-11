@@ -4832,3 +4832,16 @@ def test_drug_tokens_fold_plurals_and_ignore_april():
     assert "april" not in intervention_tokens("Avoid therapy in April")
     assert same_intervention("Recommend lisinopril in April", "Avoid therapy in April") is False
     assert intervention_tokens("low-molecular-weight-heparin") == {"heparin"}
+
+
+def test_topical_evidence_pairs_a_caution_only_when_both_name_the_same_drug():
+    from app.medswin.ledger import detect_contradictions
+
+    support = _entry("a#0", "topical_evidence", "Urinary incontinence is common in women who exercise.", EvidencePolarity.SUPPORTS)
+    caution = _entry("b#0", "topical_evidence", "Athletes described preventive urination to avoid urine leakage.", EvidencePolarity.CONTRADICTS)
+    assert detect_contradictions([support, caution]) == []
+
+    drug_support = _entry("c#0", "topical_evidence", "Metformin reduced HbA1c in the trial.", EvidencePolarity.SUPPORTS)
+    drug_caution = _entry("d#0", "topical_evidence", "Avoid metformin when eGFR is below 30.", EvidencePolarity.CONTRADICTS)
+    pairs = detect_contradictions([drug_support, drug_caution])
+    assert [(p.chunk_id_a, p.chunk_id_b) for p in pairs] == [("c#0", "d#0")]

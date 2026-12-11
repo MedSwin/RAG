@@ -2464,6 +2464,12 @@ def detect_contradictions(ledger: List[EvidenceLedgerEntry]) -> List[Contradicti
                         conflict_text = _conflict_text(conflict, conflict_claim)
                         if not same_intervention(support_text, conflict_text):
                             continue
+                        if facet == "topical_evidence" and not intervention_tokens(support_text):
+                            # A factual question's passages are research abstracts. "However" or
+                            # "to avoid leakage" there is not a caution against a treatment, and with
+                            # no drug on either side the pair blocked 28 of 153 BioASQ questions,
+                            # 19 of them answerable yes, at reranker scores of 0.92 to 0.999.
+                            continue
                         _add(
                             facet,
                             support,
