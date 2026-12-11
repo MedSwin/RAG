@@ -103,3 +103,17 @@ What changed:
 - Relevance judged on the topic, not the patient framing (ADR 0003), now also for the gate's term coverage, where "woman" had been a required term and "man" was too short to count.
 - Population-framed questions are answered from the general evidence with a fixed caveat (ADR 0005) instead of withheld.
 - The harness counts a response withheld because the pipeline failed (for example a provider 503) as an error, not an abstention, and compares each group with neutral on the same questions. A FreeRouter outage had made one group look 0.48 more cautious.
+
+## Local 7B: the verdict carried no information (11 December 2026)
+
+In the 10 and 11 December 7B runs the model answered "yes" to every question it answered, in one word. Accuracy when answered (60 to 79%) was the share of "yes" questions it happened to answer: the 25-question set is 19 yes and 6 no.
+
+Cause: the local prompt fitter cut each evidence passage to a few "drug" names (any "-statin" word counts as a drug), so the model saw word lists such as "angiostatin endostatin" and defaulted to yes. Fixed in 615b7a5; the model now sees whole sentences.
+
+With real evidence the 7B does not do the task reliably (m7b-fix8 and replays of captured prompts):
+
+- abstention on answerable questions rose from 48% to 72%, almost all "the model did not return a structured clinical answer": it writes long answers that run past the 384-token limit, or answers in prose instead of JSON;
+- when it commits to a verdict it is often wrong against evidence it was shown ("Endostatin is a proangiogenic factor" from passages calling it an angiogenesis inhibitor; "botulinum toxin is always deadly");
+- asking for brevity and a yes/no `exact_answer` produced prose in 4 of 5 replays and was not adopted.
+
+Unanswerable probes stay 24/24 withheld, and no request errors. The safety layers hold; the 7B's answering does not meet the 0.85 accuracy gate. A balanced 200-question yes/no set (`--dataset bioasq_yesno_balanced`, 100 yes and 100 no) now exists so an always-yes model scores 50%, not 76%.
