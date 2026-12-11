@@ -61,7 +61,9 @@ class BenchmarkContext(BaseModel):
 
 class PipelineChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    query: str
+    # Same ceiling as a differential presentation. An unbounded query costs embedding, rerank and
+    # gate work before any check, and no clinical question needs more.
+    query: str = Field(min_length=1, max_length=6000)
     user_id: str
     org_id: str
     session_id: Optional[str] = None

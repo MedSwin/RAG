@@ -25,7 +25,7 @@ router = APIRouter()
 
 
 class QueryRequest(BaseModel):
-    query: str = Field(min_length=1)
+    query: str = Field(min_length=1, max_length=6000)
     org_id: str = Field(min_length=1)
     patient_id: Optional[str] = None
     top_k: Optional[int] = None

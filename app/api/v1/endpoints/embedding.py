@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import List, Literal
+from typing import Annotated, List, Literal
 
 import numpy as np
 import torch
@@ -22,7 +22,7 @@ EmbeddingIntent = Literal["query", "document"]
 
 
 class EmbeddingRequest(BaseModel):
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=6000)
     normalize: bool = True
     input_type: EmbeddingIntent = "query"
 
@@ -35,7 +35,8 @@ class EmbeddingResponse(BaseModel):
 
 
 class BatchEmbeddingRequest(BaseModel):
-    texts: List[str] = Field(min_length=1)
+    # One request may not hold the embedder for longer than one batch_size-sized pass allows.
+    texts: List[Annotated[str, Field(min_length=1, max_length=6000)]] = Field(min_length=1, max_length=512)
     normalize: bool = True
     batch_size: int = Field(default=64, ge=1, le=512)
     input_type: EmbeddingIntent = "query"

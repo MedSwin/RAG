@@ -25,7 +25,8 @@ class CdsContext(BaseModel):
     patientId: Optional[str] = None
     userId: Optional[str] = None
     orgId: Optional[str] = None
-    question: Optional[str] = None
+    # The same 6,000-character ceiling as the chat route, which this route bypasses.
+    question: Optional[str] = Field(default=None, max_length=6000)
 
 
 class CdsRequest(BaseModel):

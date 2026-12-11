@@ -153,10 +153,14 @@ async def upload_and_chunk_file(
                 status_code=400,
                 detail=f"File type {extension} not allowed. Allowed types: {settings.ALLOWED_FILE_TYPES}",
             )
-        content = await file.read()
+        # Refuse on the declared size before reading the body into memory, then read at most one
+        # byte past the limit, so an upload without a size cannot exhaust memory either.
+        if file.size is not None and file.size > settings.MAX_FILE_SIZE:
+            raise HTTPException(status_code=413, detail=f"File too large. Maximum size: {settings.MAX_FILE_SIZE} bytes")
+        content = await file.read(settings.MAX_FILE_SIZE + 1)
         if len(content) > settings.MAX_FILE_SIZE:
             raise HTTPException(
-                status_code=400,
+                status_code=413,
                 detail=f"File too large. Maximum size: {settings.MAX_FILE_SIZE} bytes",
             )
         try:
