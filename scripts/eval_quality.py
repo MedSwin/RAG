@@ -578,6 +578,10 @@ def main() -> int:
     p.add_argument("--label", default="")
     p.add_argument("--dataset", default="bioasq_real", help="folder under data/benchmarks: bioasq_real (25 per type) or bioasq_yesno_balanced (100 yes, 100 no)")
     p.add_argument("--facets", choices=tuple(FACET_MODES), default="clinical")
+    p.add_argument(
+        "--only-queries",
+        help="a JSON list of question texts: ask only these of the selected questions (for example the rows a fix targets)",
+    )
     p.add_argument("--share-gpu", action="store_true", help="run a 7B eval even while another eval is running")
     p.add_argument("--resume", action="store_true", help="reuse answers saved by an interrupted run with the same label and settings")
     args = p.parse_args()
@@ -595,12 +599,22 @@ def main() -> int:
     ADJUDICATED.update(load_adjudicated(data_dir))
     yn = [q for q in questions if q["question_type"] == "yesno"][: args.n_yesno]
     fact = [q for q in questions if q["question_type"] == "factoid"][: args.n_factoid]
+    if args.only_queries:
+        wanted = set(json.loads(Path(args.only_queries).read_text(encoding="utf-8")))
+        yn = [q for q in yn if q["query"] in wanted]
+        fact = [q for q in fact if q["query"] in wanted]
+        missing = wanted - {q["query"] for q in yn + fact}
+        if missing:
+            raise SystemExit(f"{len(missing)} of the --only-queries questions are not in the selected set")
     if args.all_types:
         fact = [q for q in questions if q["question_type"] != "yesno"][: args.n_yesno * 3]
 
     out = ROOT / args.out
     name = args.label or f"{args.backend}-{re.sub(r'[^A-Za-z0-9]+', '_', args.model if args.backend == 'openai_compat' else 'MedSwin-DaRE-TIES-KD-0.7')}"
     run_config = {k: getattr(args, k) for k in ("backend", "model", "max_tokens", "pipelines", "n_yesno", "n_factoid", "n_unanswerable", "all_types", "repeats", "counterfactual", "dataset", "facets")}
+    if args.only_queries:
+        # Only when set, so a resume of a run from before this option still matches its settings.
+        run_config["only_queries"] = args.only_queries
     ckpt = Checkpoint(out / f"{name}.partial.jsonl", run_config, args.resume)
     if ckpt.rows:
         print(f"resuming: {len(ckpt.rows)} saved answers", flush=True)
