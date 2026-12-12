@@ -48,6 +48,7 @@ from app.services.adapters.llm import LLMClient
 from app.services.medswin.governance import build_citation
 from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
+from app.safety.untrusted import quote_untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -501,7 +502,7 @@ class NaiveRAGOrchestrator:
         per_passage_cap = 2600 if local_2k else None
         blocks = []
         for idx, passage in enumerate(passages, start=1):
-            body = lead_with_caution(redact_phi_text(passage.text or ""))
+            body = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))
             if per_passage_cap:
                 body = body[:per_passage_cap]
             blocks.append(f"[{idx}] chunk_id={passage.chunk_id} doc_id={passage.doc_id}\n{body}")

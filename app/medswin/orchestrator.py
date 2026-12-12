@@ -66,6 +66,7 @@ from app.services.adapters.llm import LLMClient
 from app.services.adapters.reranker import RerankerClient
 from app.services.medswin.governance import build_citation, redact_phi_text, redact_public_chat
 from app.safety.drug_rules import MedicationCheck, chart_allergies, check_medications, find_drugs
+from app.safety.untrusted import quote_untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -349,7 +350,7 @@ def _patient_chart(retrieval_query: str) -> str:
 
 def _model_question(question: str, retrieval_query: str) -> str:
     """Give the model the chart synopsis. The chart is not a citable passage."""
-    chart = _patient_chart(retrieval_query)
+    chart = quote_untrusted(_patient_chart(retrieval_query))
     if not chart:
         return question
     return (

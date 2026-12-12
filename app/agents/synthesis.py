@@ -25,6 +25,7 @@ from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
 from app.safety.grounding import drop_questions, ground_answer, verify_answer
 from app.safety.verifier import get_verifier
+from app.safety.untrusted import quote_untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ def _bounded_local_evidence(passages: Sequence[CandidatePassage]) -> tuple[str, 
             break
         if len(parts) >= 6 and not caution:
             break
-        body = lead_with_caution(redact_phi_text(passage.text or ""))[:450]
+        body = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))[:450]
         candidate = (passage.chunk_id, body, caution)
         if len(_render(parts + [candidate])) <= 2800:
             parts.append(candidate)
@@ -96,7 +97,7 @@ def _bounded_local_evidence(passages: Sequence[CandidatePassage]) -> tuple[str, 
         room = 2800 - used - separator - len(f"[{passage.chunk_id}] ")
         if room <= 0:
             break
-        block_body = lead_with_caution(redact_phi_text(passage.text or ""))[:room]
+        block_body = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))[:room]
         trial = parts + [(passage.chunk_id, block_body, caution)]
         if len(_render(trial)) > 2800:
             break
@@ -277,7 +278,7 @@ class SynthesisAgent:
             )
         else:
             evidence_text = "\n\n".join(
-                f"[{p.chunk_id}] {lead_with_caution(redact_phi_text(p.text or ''))}"
+                f"[{p.chunk_id}] {quote_untrusted(lead_with_caution(redact_phi_text(p.text or '')))}"
                 for p in prioritize_passages(list(evidence_bundle.passages))
             )
             premise_passages = [(p.chunk_id, redact_phi_text(p.text or "")) for p in evidence_bundle.passages]

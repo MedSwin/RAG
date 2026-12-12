@@ -17,6 +17,7 @@ from app.services.medswin.governance import lead_with_caution, redact_phi_text
 from app.services.prompts.structured import _is_schema_fragment, extract_json_object, schema_instruction
 from app.scoring.calibrate import first_present
 from app.scoring.hierarchy import evidence_grade_from_metadata
+from app.safety.untrusted import DATA_NOTE, quote_untrusted
 
 
 _FACET_ALIASES = {
@@ -225,7 +226,7 @@ def passage_context(passages: List[CandidatePassage], limit: int = 12) -> str:
         if len(parts) >= configured_limit and not (compact and caution):
             break
         header = f"[{passage.chunk_id}|{passage.source_type.value}|doc={passage.doc_id}]"
-        redacted = lead_with_caution(redact_phi_text(passage.text or ""))
+        redacted = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))
         body = redacted[:configured_chars]
         candidate = (header, body, caution)
         if total_cap is None or len(_render(parts + [candidate])) <= total_cap:
@@ -351,7 +352,8 @@ def _claim_user_message(
         f"{task.strip()}\n\n"
         f"Valid chunk_ids: {allowed_ids}\n"
         "Cite only a chunk_id from Valid chunk_ids. "
-        "Keep the safety focus and the citation rule in this suffix."
+        "Keep the safety focus and the citation rule in this suffix. "
+        f"{DATA_NOTE}"
     )
     return f"Shared Evidence Passages:\n{passage_context(allowed)}{SPECIALIST_SUFFIX_MARK}{suffix}"
 

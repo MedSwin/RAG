@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import logging
@@ -16,6 +17,7 @@ from app.core.state import initialize_services, get_model_manager, get_model_dow
 from app.api.v1.router import api_router
 from app.api.cds import router as cds_router
 from app.api.auth import AuthMiddleware
+from app.api.limits import BodySizeLimitMiddleware, validation_error_handler
 from app.services.dataset import HuggingFaceDatasetService
 from app.services.storage import StorageService
 from app.medswin.readiness import cloud_health_status
@@ -230,6 +232,9 @@ def cors_allow_credentials(origins: list[str]) -> bool:
 
 
 app.add_middleware(AuthMiddleware)
+# Outermost of the three: an oversized body is refused before auth or CORS work.
+app.add_middleware(BodySizeLimitMiddleware)
+app.add_exception_handler(RequestValidationError, validation_error_handler)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,

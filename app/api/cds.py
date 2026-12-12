@@ -20,13 +20,16 @@ router = APIRouter()
 ChatFunc = Callable[..., Awaitable[Any]]
 
 
+_MAX_QUESTION_CHARS = 6000
+
+
 class CdsContext(BaseModel):
     model_config = ConfigDict(extra="allow")
     patientId: Optional[str] = None
     userId: Optional[str] = None
     orgId: Optional[str] = None
     # The same 6,000-character ceiling as the chat route, which this route bypasses.
-    question: Optional[str] = Field(default=None, max_length=6000)
+    question: Optional[str] = Field(default=None, max_length=_MAX_QUESTION_CHARS)
 
 
 class CdsRequest(BaseModel):
@@ -149,6 +152,9 @@ async def cds_service(
     user_id, org_id = _cds_caller(request, body)
     extra = body.context.model_extra or {}
     question = " ".join((body.context.question or str(extra.get("clinicalQuestion") or "")).split())
+    if len(question) > _MAX_QUESTION_CHARS:
+        # The same limit as context.question, which clinicalQuestion bypassed (API audit F-06).
+        raise HTTPException(status_code=422, detail=f"The clinical question is longer than {_MAX_QUESTION_CHARS} characters.")
     if not question:
         return {"cards": [missing_question_card(fhir_id(body.context.patientId or "") or None)]}
     patient_id = fhir_id(body.context.patientId or "") or None
