@@ -1,5 +1,18 @@
 {
   "b": 0.0,
   "T": 1.0,
-  "version": "platt:default-identity"
+  "version": "identity:measured:bioasq_yesno_balanced:2026-12-12",
+  "measured": {
+    "dataset": "bioasq_yesno_balanced",
+    "pairs": 8713,
+    "questions": 200,
+    "ece": 0.01,
+    "brier": 0.0252
+  },
+  "rejected_fit": {
+    "dataset": "bioasq_real",
+    "b": -2.0666,
+    "T": 0.8188,
+    "test_ece": 0.0406
+  }
 }

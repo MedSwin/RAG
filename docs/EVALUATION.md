@@ -198,3 +198,32 @@ Harness fixes made as a result:
 
 A withheld answer also gave the wrong reason: it said the model "named a dose or a drug" when the
 claim verifier had removed the sentences. The reason now names the check that removed them.
+
+### Live check of the topical-conflict fix (local 7B, 12 December 2026)
+
+Label `m7b-conflict28`: the 28 questions frfast-yn200 withheld as "unresolved caution conflicts",
+asked again on the local 7B after the fix.
+
+- Conflict blocks fell from 28 to 6. Each of the 6 names a specific drug (for example
+  vemurafenib, or apixaban, dabigatran and rivaroxaban), which is the intended behaviour.
+- 20 questions now pass the evidence gate. The 7B answered 14 and got 9 right (0.643), its known
+  verdict limit (open gap G5), not a gate effect. No request errored.
+
+## Reranker calibration: the raw scores are already calibrated (12 December 2026)
+
+Every answer had been flagged `degraded_mode.calibration` because `data/calibration/rerank.json`
+was a placeholder identity. `scripts/fit_rerank_calibration.py` now fits Platt scaling from the
+reranker scores stored in audit traces, labelled relevant when the passage is a BioASQ gold
+document, and tests the fit on a disjoint question set.
+
+| Fitted on | Tested on | Test ECE, raw | Test ECE, fitted |
+|---|---|---|---|
+| bioasq_real (100 questions, 4,330 pairs) | bioasq_yesno_balanced (200, 8,713) | 0.010 | 0.041 |
+| bioasq_yesno_balanced | bioasq_real | 0.040 | 0.034 |
+
+The fit learned on one set made the other worse, and the fit on the larger, current set is close
+to the identity (b −0.26, T 1.10). The shipped artefact therefore keeps the raw scores and
+records the measurement (ECE 0.010, Brier 0.025 on 8,713 pairs). The store counts a measured
+identity with ECE at most 0.05 as calibrated, so the flag now appears only when calibration is
+genuinely missing. Gate thresholds are unchanged. BioASQ labels are incomplete, so measured
+relevance is a lower bound.
