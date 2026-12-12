@@ -18,7 +18,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | M5 | No overall request deadline or cancellation | Partly fixed: CHAT_DEADLINE_S (600 s) ends a request in a stored abstention (S-budget-1); cancel on disconnect open (S-budget-2) |
 | L1 | MiniCheck inference was not serialised | Fixed (c949834) |
 | L2 | The verifier failed open on partial results | Fixed (c949834) |
-| L3 | Normaliser keywords and weights can widen facet matching | Open |
+| L3 | Normaliser keywords and weights can widen facet matching | Fixed: model weight clamped to 2; a required facet takes at most six specific model keywords, no generic words. Gate effect not yet measured |
 | L4 | The yes/no detector matches some list questions | Accepted: BioASQ yes/no questions use "Are there any..."; "Can you list" is excluded |
 | L5 | Prompt capture directory and unauthenticated 7B server on 127.0.0.1 | Accepted: environment-gated and local only |
 

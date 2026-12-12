@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
 from app.medswin.topical import INTENT_CLINICAL, query_intent, topical_facet
+from app.retrieval.lexical import _QUERY_STOP
 from app.schemas.enums import ClinicalScope
 from app.schemas.evidence import QuerySpec
 from app.schemas.facets import ClinicalFacet
@@ -23,6 +24,31 @@ try:
 except Exception:  # noqa: BLE001
     def benchmark_required_facets(_case, explicit):
         return explicit
+
+
+# A model facet may weigh at most twice a fixed facet in passage packing (agentic audit L3).
+_MAX_MODEL_WEIGHT = 2.0
+# Each keyword match adds 0.18 to facet coverage and two unlock the source bonus, so a generic word
+# on a required facet would mark almost any passage as covering it (agentic audit L3).
+_GENERIC_KEYWORDS = _QUERY_STOP | {
+    "patient", "patients", "people", "disease", "diseases", "condition", "clinical", "study", "studies",
+    "evidence", "effect", "effects", "use", "used", "using", "case", "cases", "result", "results",
+    "treatment", "therapy", "health", "medical", "medicine", "care", "risk", "level", "levels",
+}
+_MAX_MODEL_KEYWORDS = 6
+
+
+def _merged_keywords(current: ClinicalFacet, facet: ClinicalFacet) -> List[str]:
+    """A required facet keeps its fixed keywords and takes at most six specific model keywords."""
+    fixed = list(current.keywords)
+    if not current.required:
+        return list(dict.fromkeys(fixed + list(facet.keywords)))
+    added = [
+        keyword
+        for keyword in facet.keywords
+        if len(keyword.strip()) >= 4 and keyword.strip().lower() not in _GENERIC_KEYWORDS
+    ]
+    return list(dict.fromkeys(fixed + added[:_MAX_MODEL_KEYWORDS]))
 
 
 class QueryNormalizer:
@@ -86,7 +112,7 @@ class QueryNormalizer:
             item["name"] = str(item.get("name") or "clinical_evidence")
             item["required"] = bool(item.get("required", False))
             item["threshold"] = self._bounded_threshold(self._coerce_float(item.get("threshold"), 0.70))
-            item["weight"] = self._coerce_float(item.get("weight"), 1.0)
+            item["weight"] = min(_MAX_MODEL_WEIGHT, max(0.0, self._coerce_float(item.get("weight"), 1.0)))
             keywords = item.get("keywords") or []
             if isinstance(keywords, str):
                 keywords = [keywords]
@@ -167,6 +193,7 @@ class QueryNormalizer:
                     update={
                         "required": False,
                         "threshold": QueryNormalizer._bounded_threshold(facet.threshold),
+                        "weight": min(_MAX_MODEL_WEIGHT, max(0.0, facet.weight)),
                     }
                 )
                 continue
@@ -174,8 +201,8 @@ class QueryNormalizer:
                 update={
                     "required": current.required,
                     "threshold": max(current.threshold, QueryNormalizer._bounded_threshold(facet.threshold)) if facet.threshold else current.threshold,
-                    "weight": max(current.weight, facet.weight),
-                    "keywords": list(dict.fromkeys(list(current.keywords) + list(facet.keywords))),
+                    "weight": max(current.weight, min(_MAX_MODEL_WEIGHT, facet.weight)),
+                    "keywords": _merged_keywords(current, facet),
                     # Which sources can satisfy a facet is policy, not something the model may
                     # change: a model facet named safety_contraindications with source_policy ANY
                     # would have let any passage satisfy the safety facet.
