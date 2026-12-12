@@ -420,6 +420,27 @@ agreement on the fresh run. The repair now records why it failed, for the next r
 
 The first-word check misses 6 of 21 answers whose text opposes the decision. `scripts/probes/stance_probe.py` asked a reader to say whether each written answer calls the question's claim true, false or not stated. The local 7B matched the judged stance on 87 of 120 answers and flagged 10 of the 21 (2 of the 6 the first word misses); it almost never reads "false". `fr-decider` matched 102 of 120 and flagged 17 of 21 (3 of the 6), but flagged 13 of 99 agreeing answers, mostly hedges read as false, at about 36 s a read and a second hosted call per answer. Not adopted.
 
+## fr-decider on patient-specific questions: synthetic charts (13 December 2026)
+
+Question for S-verdict-4: how reliable is `fr-decider` when the question is about a patient, and what would have to leave the machine? Script `scripts/probes/patient_decider_probe.py`; synthetic charts and identifiers only (the TREC CDS notes derive from MIMIC-III and were not sent). Three arms: **general** (the question without the patient, as production sends general questions), **chart** (the chart through the production redactor) and **facts** (an identifier-free list extracted locally: age band, sex, current medicines, problems). Two sets: **framed** (173 balanced-200 questions asked for a patient whose chart does not change the answer) and **pairs** (63 interaction rules, each as a chart where the interacting drug is present, absent or ceased, with the rule among four passages; gold yes, no, no). `fr-decider` is not given probability 0.8 or more unless it decides; accuracy is of those it decided.
+
+| Set / arm | Decided of asked | Right when decided | Same verdict on repeat |
+|---|---|---|---|
+| framed / general | 120 of 173 | 114 (0.95) | not repeated |
+| framed / chart | 109 of 173 | 104 (0.954) | not repeated |
+| framed / facts | 115 of 173 | 108 (0.939) | not repeated |
+| pairs / general | 42 of 189 | 18 (0.43) | 144 of 188 |
+| pairs / chart | 133 of 189 | 128 (0.962) | 168 of 189 |
+| pairs / facts | 142 of 189 | 81 (0.57) | 159 of 187 |
+
+- A patient wrapper does not change its accuracy on general questions (0.94 to 0.95 in every arm).
+- It reads a chart: with the chart it is right on 54 of 63 "present" and 56 of 63 "ceased" pairs, and without it (general) it cannot answer them (0.43 of the few it decides). But it decides only 18 of 63 "absent" charts: "the evidence names no interaction" reads to it as "not addressed", so the clinically safe answer is the one it withholds most. All three variants were right for 17 of 63 rules.
+- The facts arm failed on "ceased" (9 of 63): the local extractor lists a drug the chart says was ceased as current (audit N2), so the decider was right to say yes to a wrong fact list. The local extraction, not the decider, is the weak step.
+- Repeat agreement is 89 to 90 per cent on the chart pairs: about 1 in 9 repeats changes the verdict or whether it decides. Median 30 to 35 s a call.
+- Leak check on what would be sent: general and facts carried none of the 11 synthetic identifiers. **The chart arm carried the name, address, next of kin, GP, hospital and admission date in all 362 payloads**; the redactor removed only dates of birth, record and Medicare numbers, phones and emails. Sending chart text with today's redactor would send identifiers.
+
+Reading: `fr-decider` is a reliable reader of a patient's facts, but a safe route needs a local step that extracts correct, identifier-free facts (fix N2 first), and a clinical "no interaction found" result still needs the local deterministic rules, not the decider. Production is unchanged: patient-specific questions are not sent. Whether to send a locally extracted fact list is a decision for the product owner.
+
 ## A local yes/no check from the claim verifier: not good enough (12 December 2026)
 
 Patient-specific questions are never sent to `fr-decider` (ADR 0006), so their yes or no is the 7B's
