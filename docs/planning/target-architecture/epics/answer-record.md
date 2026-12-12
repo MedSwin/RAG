@@ -11,5 +11,5 @@ Status: built
 Verify: with lm-format-enforcer missing, an answer's trace shows schema_constrained false and the true finish_reason (length or time), and the retry after a 400 is logged.
 
 ## Story S-record-3: Export a trace for a reviewer
-Status: draft
+Status: built
 Verify: export one trace as a file and reconstruct its inputs, passages, checks, model and versions without the database.

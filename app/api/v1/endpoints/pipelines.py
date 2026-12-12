@@ -11,16 +11,18 @@ from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.versioning import CONTRACT_VERSION
 from app.api.admission import chat_pool
 from app.api.errors import documented
-from app.api.tenant import bind_org, bind_tenant, fhir_id
+from app.api.tenant import bind_org, bind_tenant, fhir_id, require_operator
 from app.core import telemetry
 from app.core.config import settings
 from app.medswin.audit import audit_event
 from app.medswin.basis import build_basis
+from app.medswin.trace_export import export_trace
 from app.medswin.naive import NaiveRAGOrchestrator
 from app.medswin.orchestrator import MedSwinOrchestrator
 from app.repositories.sessions import SessionRepository
@@ -316,6 +318,25 @@ async def pipeline_audit_event(trace_id: str, org_id: str, http_request: Request
     if not trace or (token_user and owner != token_user):
         raise HTTPException(status_code=404, detail="Trace not found")
     return audit_event(trace)
+
+
+@router.get("/traces/{trace_id}/export")
+async def pipeline_trace_export(trace_id: str, org_id: str, http_request: Request):
+    """One trace as a self-contained, digest-stamped file for a reviewer (story S-record-3).
+
+    Operators only: the file carries passage text, chart passages included, out of the system.
+    """
+    require_operator(http_request)
+    org_id = bind_org(http_request, org_id)
+    trace = await TraceRepository().get_by_id(trace_id, org_id)
+    if not trace:
+        raise HTTPException(status_code=404, detail="Trace not found")
+    exported_by = str(getattr(http_request.state, "user_id", "") or "local operator")
+    bundle = export_trace(trace, exported_by=exported_by)
+    return JSONResponse(
+        bundle,
+        headers={"Content-Disposition": f'attachment; filename="medswin-trace-{fhir_id(trace_id)}.json"'},
+    )
 
 
 @router.get("/sessions/{session_id}")

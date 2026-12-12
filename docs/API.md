@@ -52,6 +52,10 @@ Every pipeline response carries two extra fields.
 - `release`: `git_sha`, `prompt_hash` and `gate_hash`. The same stamp is stored on the trace, so any answer can be tied to the code, prompts and gate settings that produced it.
 - `basis`: what the answer rests on, for the clinician to review. It holds `intended_use`, `decision` (`answered`, `answered_with_caveat` or `withheld`), the `reason` when withheld, the `inputs` used (query length, whether a patient chart was used, evidence candidates), the cited `evidence` (chunk, source type, the query terms that matched, score, publication date when known, a 240-character snippet), `claim_support` counts, and `limitations` in plain text.
 
+## Trace export
+
+`GET /api/v1/pipelines/traces/{trace_id}/export?org_id=...` (operators only) returns one answer's record as a file, `medswin-trace-<id>.json`: the question, the passages with their text, every model step and check, the decisions, the answer and its provenance, the model and the release stamp, plus the FHIR AuditEvent. Strings pass through the API's PHI redaction. `sha256` covers the canonical JSON of `trace`. `python scripts/review_trace.py <file>` prints a reviewer's reading of the file without the database and exits 1 if the digest no longer matches.
+
 ## Audit event
 
 `GET /api/v1/pipelines/traces/{trace_id}/audit-event?org_id=...` returns the trace as a FHIR R4 `AuditEvent`. It carries the requester, time, pipeline, model, decision, release stamp, cited chunks and degraded flags. It holds a SHA-256 of the question, not the question. The caller must own the trace.
