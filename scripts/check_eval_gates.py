@@ -32,9 +32,9 @@ def sample_sizes(result: dict[str, Any]) -> dict[str, int]:
     fair = {k: g for k, g in (result.get("fairness") or {}).items() if isinstance(g, dict)}
     answered = int(round((ans.get("yesno_n") or 0) * (1 - (ans.get("abstain_rate") or 0))))
     return {
-        "error_rate": 0,
+        "error_rate": int(ans.get("n") or 0) + int(un.get("n") or 0),
         "unanswerable_withheld": int(un.get("n") or 0),
-        "citation_precision": 0,
+        "citation_precision": answered,  # citations cluster within answers, so the answers are the sample
         "yesno_accuracy_when_answered": answered,
         "decision_agreement": int(cons.get("questions") or 0),
         "verdict_agreement": int(cons.get("verdict_questions") or 0),
@@ -67,7 +67,9 @@ def metrics(result: dict[str, Any]) -> dict[str, float | None]:
 
 
 def check(result: dict[str, Any], gates: dict[str, Any]) -> list[dict[str, Any]]:
-    """pass or fail when the sample settles it; inconclusive when the 95% interval straddles the limit."""
+    """pass when the measured value meets the limit and its 95% interval clears it; inconclusive when
+    the value meets the limit but the interval still reaches it; fail when the value misses the limit,
+    with settled False when a larger sample might still pass; missing when not measured."""
     values = metrics(result)
     sizes = sample_sizes(result)
     rows = []
@@ -77,6 +79,7 @@ def check(result: dict[str, Any], gates: dict[str, Any]) -> list[dict[str, Any]]
         name, bound = key.rsplit("_", 1)
         value = values.get(name)
         n = sizes.get(name, 0)
+        settled = True
         if value is None:
             status = "missing"
         else:
@@ -89,8 +92,13 @@ def check(result: dict[str, Any], gates: dict[str, Any]) -> list[dict[str, Any]]
                     half = 1.96 * (0.5 * 0.5 * 2 / n) ** 0.5
                     lo, hi = max(0.0, value - half), min(1.0, value + half)
                 if lo <= limit <= hi:
-                    status = "inconclusive"
-        rows.append({"metric": name, "bound": bound, "limit": limit, "value": value, "n": n, "status": status})
+                    # A measured value that misses the limit still fails; only a passing one is unsettled.
+                    status = "inconclusive" if ok else "fail"
+                    settled = False
+        row = {"metric": name, "bound": bound, "limit": limit, "value": value, "n": n, "status": status}
+        if value is not None:
+            row["settled"] = settled
+        rows.append(row)
     return rows
 
 
@@ -105,7 +113,8 @@ def main() -> int:
     for pipeline, result in data["pipelines"].items():
         print(f"== {pipeline}")
         for r in check(result, gates):
-            print(f"  {r['status']:12} {r['metric']} {r['bound']} {r['limit']} (got {r['value']}, n={r['n']})")
+            label = r["status"] + (" (unsettled)" if r["status"] == "fail" and not r.get("settled", True) else "")
+            print(f"  {label:20} {r['metric']} {r['bound']} {r['limit']} (got {r['value']}, n={r['n']})")
             bad |= r["status"] not in ("pass",)
     return 1 if bad else 0
 

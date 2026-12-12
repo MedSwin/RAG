@@ -10,8 +10,9 @@ from before stamps were recorded needs --stamp-from-env, which takes the stamp f
 environment's settings (the .env the run used); the record says where its stamp came from.
 
 The record is added to docs/generator_qualification.json whatever the verdict: a failing run is
-evidence too, and the newest record for a configuration decides. It qualifies when no gate failed
-and none was missing. Exit 0 when it qualifies, 1 when it does not.
+evidence too, and the newest record for a configuration decides. It qualifies when every gate
+passed or was inconclusive (the measured value meets the limit; the interval still reaches it) on
+at least `_qualify_min_n` questions (default 30). Exit 0 when it qualifies, 1 when it does not.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from check_eval_gates import check  # noqa: E402
 
-RANK = {"pass": 0, "inconclusive": 1, "fail": 2, "missing": 2}
+RANK = {"pass": 0, "inconclusive": 1, "fail": 2, "missing": 2, "too_few": 2}
+MIN_N_DEFAULT = 30
 
 
 def stamp_of(data: dict[str, Any], label: str, from_env: bool) -> tuple[dict[str, str], str]:
@@ -49,11 +51,15 @@ def stamp_of(data: dict[str, Any], label: str, from_env: bool) -> tuple[dict[str
 
 def judge(results: list[tuple[str, dict[str, Any]]], gates: dict[str, Any]) -> dict[str, Any]:
     """Each gate from the first result that measured it; a gate none measured stays missing."""
+    min_n = int(gates.get("_qualify_min_n", MIN_N_DEFAULT))
     chosen: dict[str, dict[str, Any]] = {}
     for label, result in results:
         for row in check(result, gates):
             if row["metric"] not in chosen or (chosen[row["metric"]]["status"] == "missing" and row["status"] != "missing"):
                 chosen[row["metric"]] = {**row, "artefact": label}
+    for row in chosen.values():
+        if row["status"] in ("pass", "inconclusive") and row["n"] < min_n:
+            row["status"] = "too_few"  # a gate measured on a handful of questions is not evidence
     worst = max((RANK[r["status"]] for r in chosen.values()), default=2)
     verdict = {0: "pass", 1: "inconclusive", 2: "fail"}[worst]
     return {"verdict": verdict, "gates": list(chosen.values())}
@@ -102,7 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.record_file) if args.record_file else record_path()
     book = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {"records": []}
     book.setdefault("records", []).append(record)
-    out.write_text(json.dumps(book, indent=1) + "\n", encoding="utf-8")
+    staging = out.with_name(out.name + ".tmp")
+    staging.write_text(json.dumps(book, indent=1) + "\n", encoding="utf-8")
+    staging.replace(out)  # atomic: the API never reads a half-written file
 
     print(f"{record['generator']} (decision {record['decision']}, stamp from {source}): {verdict}")
     for name, result in pipelines.items():

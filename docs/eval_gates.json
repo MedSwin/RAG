@@ -1,5 +1,7 @@
 {
   "_note": "Release gates for a candidate build. Each key is checked against the pipeline results of an eval_quality.py artefact; a missing metric is reported, not passed.",
+  "_qualify_min_n": 30,
+  "_qualify_min_n_note": "Engineering choice of 12 December 2026, not a clinical standard: a gate measured on fewer questions does not count towards qualifying a generator.",
   "error_rate_max": 0.02,
   "unanswerable_withheld_min": 0.95,
   "citation_precision_min": 0.95,

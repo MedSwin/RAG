@@ -9,8 +9,12 @@ against those gates and writes the result to docs/generator_qualification.json, 
 - warn (the default) logs the same message and reports it on /health;
 - off skips the check (the evaluation harness, which is what produces the evidence).
 
-A record qualifies when no gate failed and none was missing. A gate that is inconclusive only
-because the 95% interval at this sample size straddles its limit does not disqualify.
+Any other value is refused at startup, so a typo such as "enforced" cannot quietly mean warn.
+
+A record qualifies when every gate passed or was inconclusive. Inconclusive means the measured
+value meets the limit but the 95% interval at this sample size still reaches it. A measured value
+that misses its limit fails however small the sample, a gate measured on too few questions
+(`_qualify_min_n` in the gates file) does not count, and a missing gate disqualifies.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[2]
 QUALIFYING = {"pass", "inconclusive"}
+MODES = ("enforce", "warn", "off")
 
 
 def record_path() -> Path:
@@ -53,6 +58,13 @@ def lookup(stamp: Dict[str, str], records: List[Dict[str, Any]]) -> Optional[Dic
     return max(matches, key=lambda m: m[:2])[2] if matches else None
 
 
+def mode() -> str:
+    value = (settings.GENERATOR_QUALIFICATION or "warn").strip().lower()
+    if value not in MODES:
+        raise RuntimeError(f"GENERATOR_QUALIFICATION must be enforce, warn or off; got {value!r}")
+    return value
+
+
 def qualification_status(stamp: Optional[Dict[str, str]] = None, path: Optional[Path] = None) -> Dict[str, Any]:
     if stamp is None:
         from app.core.telemetry import release_stamp
@@ -60,7 +72,7 @@ def qualification_status(stamp: Optional[Dict[str, str]] = None, path: Optional[
         stamp = release_stamp()
     record = lookup(stamp, load_records(path))
     return {
-        "mode": (settings.GENERATOR_QUALIFICATION or "warn").strip().lower(),
+        "mode": mode(),
         "generator": stamp.get("generator"),
         "decision": stamp.get("decision"),
         "qualified": bool(record) and record.get("verdict") in QUALIFYING,
@@ -81,8 +93,18 @@ def refusal_message(status: Dict[str, Any], path: Optional[Path] = None) -> str:
 
 
 def enforce_generator_qualification(stamp: Optional[Dict[str, str]] = None, path: Optional[Path] = None) -> Dict[str, Any]:
-    status = qualification_status(stamp, path)
-    if status["mode"] == "off" or status["qualified"]:
+    current = mode()  # an unknown value stops startup here
+    if current == "off":
+        return {"mode": "off", "qualified": None}
+    try:
+        status = qualification_status(stamp, path)
+    except (OSError, ValueError) as exc:  # an unreadable or truncated record file
+        message = f"The generator qualification records in {(path or record_path()).name} could not be read: {type(exc).__name__}: {exc}"
+        if current == "enforce":
+            raise RuntimeError(message) from exc
+        logger.warning(message)
+        return {"mode": current, "qualified": False, "verdict": "unreadable"}
+    if status["qualified"]:
         return status
     message = refusal_message(status, path)
     if status["mode"] == "enforce":
@@ -91,4 +113,4 @@ def enforce_generator_qualification(stamp: Optional[Dict[str, str]] = None, path
     return status
 
 
-__all__ = ["QUALIFYING", "enforce_generator_qualification", "load_records", "lookup", "qualification_status", "record_path"]
+__all__ = ["MODES", "QUALIFYING", "mode", "enforce_generator_qualification", "load_records", "lookup", "qualification_status", "record_path"]

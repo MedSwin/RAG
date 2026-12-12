@@ -87,3 +87,38 @@ def test_the_script_combines_runs_of_one_configuration_and_records_any_verdict(t
     unstamped.write_text(json.dumps({"pipelines": {"two-stage": ACCURACY}}), encoding="utf-8")
     with pytest.raises(SystemExit, match="no release stamp"):
         qg.main([str(unstamped), *common])
+
+
+def test_a_small_run_that_misses_its_gates_does_not_qualify(tmp_path):
+    """Review finding: accuracy 0.625 at n=8 used to come out inconclusive, which qualified."""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("qg2", Path(__file__).resolve().parents[1] / "scripts" / "qualify_generator.py")
+    qg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qg)
+    small = {"answerable": {"n": 8, "errors": 0, "yesno_n": 8, "abstain_rate": 0.0, "yesno_accuracy_when_answered": 0.625},
+             "consistency": {"questions": 6, "decision_agreement": 0.667}}
+    judged = qg.judge([("small.json", small)], {"yesno_accuracy_when_answered_min": 0.85, "decision_agreement_min": 0.9})
+    assert judged["verdict"] == "fail"
+    assert {g["status"] for g in judged["gates"]} == {"fail"}
+    lucky = {"answerable": {"n": 8, "errors": 0, "yesno_n": 8, "abstain_rate": 0.0, "yesno_accuracy_when_answered": 1.0}}
+    judged = qg.judge([("lucky.json", lucky)], {"yesno_accuracy_when_answered_min": 0.85})
+    assert judged["verdict"] == "fail" and judged["gates"][0]["status"] == "too_few"
+
+
+def test_an_unreadable_record_file_or_an_unknown_mode(tmp_path, monkeypatch, caplog):
+    broken = tmp_path / "book.json"
+    broken.write_text('{"records": [{"generator": ', encoding="utf-8")  # cut off mid-write
+    monkeypatch.setattr(settings, "GENERATOR_QUALIFICATION", "off")
+    assert q.enforce_generator_qualification(STAMP, broken)["mode"] == "off"
+    monkeypatch.setattr(settings, "GENERATOR_QUALIFICATION", "warn")
+    with caplog.at_level("WARNING"):
+        assert q.enforce_generator_qualification(STAMP, broken)["verdict"] == "unreadable"
+    assert "could not be read" in caplog.text
+    monkeypatch.setattr(settings, "GENERATOR_QUALIFICATION", "enforce")
+    with pytest.raises(RuntimeError, match="could not be read"):
+        q.enforce_generator_qualification(STAMP, broken)
+    monkeypatch.setattr(settings, "GENERATOR_QUALIFICATION", "enforced")
+    with pytest.raises(RuntimeError, match="must be enforce, warn or off"):
+        q.enforce_generator_qualification(STAMP, broken)

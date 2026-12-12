@@ -27,14 +27,17 @@ def test_gates_pass_fail_and_missing_are_distinct():
     }
 
 
-def test_a_small_sample_that_straddles_the_limit_is_inconclusive_not_a_pass_or_fail():
+def test_a_small_sample_is_inconclusive_only_when_the_measured_value_meets_the_limit():
     result = {"answerable": {"yesno_n": 25, "abstain_rate": 0.0, "yesno_accuracy_when_answered": 0.875,
                               "citation_precision": 0.97},
-              "consistency": {"questions": 25, "decision_agreement": 0.88}}
-    status = {r["metric"]: r["status"] for r in g.check(result, {"decision_agreement_min": 0.9,
-                                                                   "yesno_accuracy_when_answered_min": 0.5})}
-    assert status["decision_agreement"] == "inconclusive"
-    assert status["yesno_accuracy_when_answered"] == "pass"
+              "consistency": {"questions": 25, "decision_agreement": 0.88, "verdict_questions": 25, "verdict_agreement": 0.92}}
+    rows = {r["metric"]: r for r in g.check(result, {"decision_agreement_min": 0.9, "verdict_agreement_min": 0.9,
+                                                     "yesno_accuracy_when_answered_min": 0.5})}
+    # 0.88 misses 0.9: it fails, though a larger sample might still pass.
+    assert rows["decision_agreement"]["status"] == "fail" and rows["decision_agreement"]["settled"] is False
+    # 0.92 meets 0.9, but at n=25 the interval still reaches it.
+    assert rows["verdict_agreement"]["status"] == "inconclusive"
+    assert rows["yesno_accuracy_when_answered"]["status"] == "pass" and rows["yesno_accuracy_when_answered"]["settled"]
 
 
 def test_a_missing_metric_is_never_a_pass():
