@@ -37,7 +37,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-09 | CDS feedback is not idempotent | Fixed: one row per clinician, card, outcome and time; replays not counted; 100 items per body |
 | F-10 | Chart text returned to clinicians by retrieval search | Fixed: operators only, as on storage routes; no care-team check exists (decisions.md) |
 | F-11 | `/storage/stats` returns the shared index manifest | Fixed: operators only |
-| F-12 | Embedding refresh needs no operator role | Fixed: operator only, one per organisation at a time; still runs inside the request |
+| F-12 | Embedding refresh needs no operator role | Fixed: operator only, one per organisation at a time, run as a background job: `POST` answers 202 with a Location to poll, and the job rebuilds the shared index when it finishes |
 | F-13 | Inconsistent error bodies and wrong status codes | Fixed: RFC 9457 problem JSON with a request ID on every error; the five wrong codes corrected; no exception class names in details |
 | F-14 | docs/API.md security review contradicted by code | Fixed: dated changes section; the old API5 line marked wrong |
 | F-15 | Spec lists only 200 and 422 | Fixed: errors documented as problem JSON, 429 with Retry-After, `/openapi.json` public. openapi_lint: 17 warnings to 7 (public routes, two legacy `success` fields) |

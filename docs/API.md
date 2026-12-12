@@ -84,7 +84,7 @@ These are starting values, not clinical requirements. Change them in one place i
 ## Security changes after the API audit of 2026-12-12
 
 - Request bodies are capped (413) and validation errors do not repeat the input.
-- Embedding refresh needs the operator role and runs once per organisation at a time (409 while one runs).
+- Embedding refresh needs the operator role and runs once per organisation at a time (409 while one runs). `POST /api/v1/storage/embeddings/refresh` answers 202 with the job and a `Location` header; `GET /api/v1/storage/embeddings/refresh/{org_id}` returns its `state` (running, done or failed), the stale and updated counts and `index_rebuild`. The job rebuilds the shared index when it finishes, so a caller does not build it again.
 - Benchmark reset, which deletes an organisation's traces and sessions and the shared index, answers 404 unless `SYSTEM_EVAL_MODE` is on.
 - `/storage/stats` returns the shared index manifest, its path and document IDs to operators only.
 - API and CDS Hooks responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; a 401 carries `WWW-Authenticate: Bearer`.

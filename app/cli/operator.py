@@ -169,36 +169,48 @@ def shared_index_notice(org_id: str) -> str:
     )
 
 
+def wait_for_refresh(get_status, timeout_s: float, interval_s: float = 5.0, clock=None, sleep=None) -> dict:
+    """Follow an embedding refresh job (API audit F-12) until it is done or failed, or time runs out."""
+    import time
+
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    deadline = clock() + timeout_s
+    while True:
+        status, job = get_status()
+        if status >= 400 or job.get("state") != "running" or clock() >= deadline:
+            return job if status < 400 else {"state": "failed", "error": f"HTTP {status}"}
+        sleep(interval_s)
+
+
 def cmd_index(args: argparse.Namespace) -> int:
     ensure_api(args.base_url, host=args.host, port=args.port)
     print(shared_index_notice(args.org_id))
     try:
-        status, refresh = http_json(
+        status, job = http_json(
             "POST",
             join_url(args.base_url, "/api/v1/storage/embeddings/refresh"),
             timeout=args.timeout,
             payload={"org_id": args.org_id},
         )
+        if status >= 400:
+            raise RuntimeError(f"HTTP {status}: {job.get('detail') if isinstance(job, dict) else job}")
+        # The refresh runs as a job on the server; it rebuilds the shared index when it finishes.
+        job = wait_for_refresh(
+            lambda: http_json("GET", join_url(args.base_url, f"/api/v1/storage/embeddings/refresh/{args.org_id}"), timeout=30),
+            timeout_s=args.timeout,
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"Embedding refresh failed: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(refresh, indent=2, default=str) if args.json else f"refresh HTTP {status}")
-    print("Building the shared index ...")
-    try:
-        status, built = http_json(
-            "POST",
-            join_url(args.base_url, "/api/v1/storage/index/build"),
-            timeout=args.timeout,
-            payload={"force_rebuild": True},
-        )
-    except Exception as exc:  # noqa: BLE001
-        print(f"Index build failed: {exc}", file=sys.stderr)
-        return 1
     if args.json:
-        print(json.dumps(built, indent=2, default=str))
+        print(json.dumps(job, indent=2, default=str))
     else:
-        print(f"index HTTP {status}: {built.get('message') or built}")
-    return 0 if status < 400 else 1
+        print(f"refresh {job.get('state')}: {job.get('updated')} of {job.get('stale')} chunks re-embedded; index rebuild {job.get('index_rebuild')}")
+    if job.get("state") == "running":
+        print("Still running on the server; check again with the same command later.", file=sys.stderr)
+        return 1
+    return 0 if job.get("state") == "done" else 1
 
 
 def cmd_stop(args: argparse.Namespace) -> int:

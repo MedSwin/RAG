@@ -620,9 +620,11 @@ def test_operator_refresh_schedules_the_shared_index(monkeypatch):
             built.append(kwargs)
             return {"success": True}
 
-    async def _refresh(org_id, batch_size, *, include_charts=True):
+    async def _refresh(org_id, batch_size, *, include_charts=True, progress=None):
         charts.append(include_charts)
-        return {"org_id": org_id, "updated": 1}
+        if org_id == "org-fail":
+            raise RuntimeError("embedding service down at http://10.0.0.5")
+        return {"org_id": org_id, "stale": 1, "updated": 1}
 
     monkeypatch.setattr(storage, "_refresh_tenant_embeddings", _refresh)
     app = FastAPI()
@@ -630,37 +632,69 @@ def test_operator_refresh_schedules_the_shared_index(monkeypatch):
     app.include_router(storage.router, prefix="/api/v1/storage")
     app.dependency_overrides[storage.get_storage_service] = lambda: Storage()
     clinician = _token(secret, {"sub": "clinician-1", "org_id": "org-a", "role": "clinician", "exp": int(time.time()) + 60})
-    held = TestClient(app).post(
-        "/api/v1/storage/embeddings/refresh",
-        headers={"Authorization": f"Bearer {clinician}"},
-        json={"org_id": "org-a"},
-    )
-    # API audit F-12: a clinician may not start a refresh.
-    assert held.status_code == 403
-    assert built == []
-    assert charts == []
     operator = _token(secret, {"sub": "ops-1", "org_id": "org-a", "role": "operator", "exp": int(time.time()) + 60})
-    allowed = TestClient(app).post(
-        "/api/v1/storage/embeddings/refresh",
-        headers={"Authorization": f"Bearer {operator}"},
-        json={"org_id": "org-a"},
-    )
-    assert allowed.status_code == 200
-    assert allowed.json()["index_rebuild"] == "scheduled"
-    assert charts == [True]
-    assert built[0]["org_id"] is None
-    assert built[0]["force_rebuild"] is True
-    storage._REFRESHING.add("org-a")
-    try:
-        busy = TestClient(app).post(
+    storage._REFRESH_JOBS.clear()
+    with TestClient(app) as client:
+        held = client.post(
+            "/api/v1/storage/embeddings/refresh",
+            headers={"Authorization": f"Bearer {clinician}"},
+            json={"org_id": "org-a"},
+        )
+        # API audit F-12: a clinician may not start a refresh.
+        assert held.status_code == 403
+        assert built == [] and charts == []
+        assert client.get("/api/v1/storage/embeddings/refresh/org-a", headers={"Authorization": f"Bearer {operator}"}).status_code == 404
+
+        started = client.post(
             "/api/v1/storage/embeddings/refresh",
             headers={"Authorization": f"Bearer {operator}"},
             json={"org_id": "org-a"},
         )
-    finally:
-        storage._REFRESHING.discard("org-a")
-    assert busy.status_code == 409
-    assert charts == [True]
+        # The refresh runs as a job; the request returns at once with where to look.
+        assert started.status_code == 202
+        assert started.headers["location"] == "/api/v1/storage/embeddings/refresh/org-a"
+        job = started.json()
+        for _ in range(50):
+            job = client.get(started.headers["location"], headers={"Authorization": f"Bearer {operator}"}).json()
+            if job["state"] != "running":
+                break
+            time.sleep(0.02)
+        assert job["state"] == "done" and job["index_rebuild"] == "done" and job["updated"] == 1
+        assert charts == [True]
+        assert built[0]["org_id"] is None and built[0]["force_rebuild"] is True
+        assert client.get("/api/v1/storage/embeddings/refresh/org-a", headers={"Authorization": f"Bearer {clinician}"}).status_code == 403
+
+        storage._REFRESHING.add("org-a")
+        try:
+            busy = client.post(
+                "/api/v1/storage/embeddings/refresh",
+                headers={"Authorization": f"Bearer {operator}"},
+                json={"org_id": "org-a"},
+            )
+        finally:
+            storage._REFRESHING.discard("org-a")
+        assert busy.status_code == 409
+        assert charts == [True]
+
+    storage._REFRESH_JOBS.clear()
+
+
+def test_a_failed_refresh_job_reports_failed_without_internals(monkeypatch):
+    import asyncio
+
+    async def _refresh(org_id, batch_size, *, include_charts=True, progress=None):
+        raise RuntimeError("embedding service down at http://10.0.0.5")
+
+    class Storage:
+        async def build_hnsw_index_async(self, **kwargs):
+            raise AssertionError("no rebuild after a failed refresh")
+
+    monkeypatch.setattr(storage, "_refresh_tenant_embeddings", _refresh)
+    job = {"org_id": "org-f", "state": "running", "completed_at": None}
+    storage._REFRESHING.add("org-f")
+    asyncio.run(storage._run_refresh(job, 10, Storage()))
+    assert job["state"] == "failed" and "10.0.0.5" not in job["error"] and job["completed_at"]
+    assert "org-f" not in storage._REFRESHING
 
 
 def test_the_chunk_read_drops_a_phone_number():
@@ -902,3 +936,14 @@ def test_audit_traces_cannot_be_cleared_through_the_chunk_route():
     )
     assert response.status_code == 400
     assert stored == []
+
+
+def test_the_operator_cli_follows_the_refresh_job_until_it_finishes():
+    from app.cli.operator import wait_for_refresh
+
+    states = iter([(200, {"state": "running"}), (200, {"state": "running"}), (200, {"state": "done", "updated": 3})])
+    slept = []
+    assert wait_for_refresh(lambda: next(states), timeout_s=60, sleep=slept.append)["state"] == "done"
+    assert len(slept) == 2
+    ticks = iter([0, 100])
+    assert wait_for_refresh(lambda: (200, {"state": "running"}), timeout_s=60, clock=lambda: next(ticks), sleep=slept.append)["state"] == "running"

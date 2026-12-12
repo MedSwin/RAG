@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 import logging
@@ -107,6 +108,10 @@ class StorageStats(BaseModel):
 _storage_service = StorageService()
 # Organisations with an embedding refresh in progress in this process.
 _REFRESHING: set = set()
+# API audit F-12: the latest refresh job per organisation, and the running tasks (kept referenced so
+# the event loop does not drop them).
+_REFRESH_JOBS: Dict[str, Dict[str, Any]] = {}
+_REFRESH_TASKS: set = set()
 # Index fields that name every tenant's documents and server paths (API audit F-11).
 _OPERATOR_ONLY_STATS = ("index_manifest", "index_manifest_path", "active_doc_ids")
 
@@ -286,12 +291,15 @@ async def _refresh_tenant_embeddings(
     batch_size: int,
     *,
     include_charts: bool = False,
+    progress: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Refresh one tenant in place without ever publishing a tenant-only ANN."""
     db = get_database()
     coll = db["chunks"]
     stale_filter = _stale_refresh_filter(org_id, include_charts=include_charts)
     stale = await coll.count_documents(stale_filter)
+    if progress is not None:
+        progress["stale"] = int(stale)
     updated = 0
     client = EmbeddingClient(settings.active_embedding_url())
     try:
@@ -320,6 +328,8 @@ async def _refresh_tenant_embeddings(
                     }},
                 )
                 updated += 1
+            if progress is not None:
+                progress["updated"] = updated
             if settings.CLOUD_MODE and settings.CLOUD_EMBED_BATCH_DELAY_S > 0:
                 await asyncio.sleep(settings.CLOUD_EMBED_BATCH_DELAY_S)
     finally:
@@ -427,38 +437,70 @@ async def build_index(
         raise HTTPException(status_code=500, detail="Failed to build index")
 
 
-@router.post("/embeddings/refresh", responses=documented(409, "A refresh is already running for this organisation."))
+@router.post(
+    "/embeddings/refresh",
+    status_code=202,
+    responses=documented(409, "A refresh is already running for this organisation."),
+)
 async def refresh_cloud_embeddings(
     request: RefreshEmbeddingsRequest,
-    background_tasks: BackgroundTasks,
     http_request: Request,
     storage_service: StorageService = Depends(get_storage_service),
 ):
-    """Refresh one tenant's vectors, then rebuild the global online ANN.
+    """Start re-embedding one organisation's stale chunks, then rebuild the shared index.
 
-    Operator only, one refresh per organisation at a time (API audit F-12): a clinician call
-    re-embedded a whole tenant inside the request, and two calls did the work twice.
+    Operator only, one refresh per organisation at a time, and run as a background job (API audit
+    F-12): inside the request a whole tenant was re-embedded while the connection waited, for hours
+    in cloud mode. Answers 202 with the job; poll the Location URL until `state` is done or failed.
     """
     request = bind_body_org(http_request, request)
     require_operator(http_request)
     if request.org_id in _REFRESHING:
         raise HTTPException(status_code=409, detail="An embedding refresh is already running for this organisation")
     _REFRESHING.add(request.org_id)
+    job = {
+        "org_id": request.org_id,
+        "state": "running",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": None,
+        "stale": None,
+        "updated": 0,
+        "index_rebuild": "pending",
+        "error": None,
+    }
+    _REFRESH_JOBS[request.org_id] = job
+    batch_size = max(1, int(request.batch_size or settings.CLOUD_EMBED_BATCH_SIZE))
+    task = asyncio.create_task(_run_refresh(job, batch_size, storage_service))
+    _REFRESH_TASKS.add(task)
+    task.add_done_callback(_REFRESH_TASKS.discard)
+    location = f"/api/v1/storage/embeddings/refresh/{request.org_id}"
+    return JSONResponse(status_code=202, content=dict(job), headers={"Location": location})
+
+
+async def _run_refresh(job: Dict[str, Any], batch_size: int, storage_service: StorageService) -> None:
+    org_id = job["org_id"]
     try:
-        batch_size = request.batch_size or settings.CLOUD_EMBED_BATCH_SIZE
-        result = await _refresh_tenant_embeddings(
-            request.org_id,
-            max(1, int(batch_size)),
-            include_charts=True,
-        )
-        scheduled = _schedule_shared_index_rebuild(background_tasks, http_request, storage_service)
-        result["index_rebuild"] = "scheduled" if scheduled else "operator_required"
-        return result
-    except Exception as exc:
-        logger.error("Error refreshing cloud embeddings: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to refresh cloud embeddings")
+        result = await _refresh_tenant_embeddings(org_id, batch_size, include_charts=True, progress=job)
+        job.update({"stale": result.get("stale"), "updated": result.get("updated"), "index_rebuild": "running"})
+        await storage_service.build_hnsw_index_async(force_rebuild=True, org_id=None)
+        job.update({"state": "done", "index_rebuild": "done"})
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Embedding refresh for %s failed: %s", org_id, exc, exc_info=True)
+        job.update({"state": "failed", "error": "The refresh failed; the server log has the reason"})
     finally:
-        _REFRESHING.discard(request.org_id)
+        job["completed_at"] = datetime.now(timezone.utc).isoformat()
+        _REFRESHING.discard(org_id)
+
+
+@router.get("/embeddings/refresh/{org_id}", responses=documented(404, "No refresh has run for this organisation."))
+async def refresh_status(org_id: str, http_request: Request):
+    """The latest embedding refresh job for one organisation (API audit F-12)."""
+    org_id = bind_org(http_request, org_id)
+    require_operator(http_request)
+    job = _REFRESH_JOBS.get(org_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No embedding refresh has run for this organisation")
+    return dict(job)
 
 
 @router.post("/benchmark/reset")
