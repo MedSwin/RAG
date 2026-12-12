@@ -189,6 +189,26 @@ const PIPELINE_NAMES: Record<string, string> = {
 };
 
 // Plain words for the checks that remove answer sentences (app/safety/grounding.py).
+// Whether an independent check read the evidence for the yes/no verdict (ADR 0006, story S-verdict-4).
+function verdictCheck(check: any): { text: string; warn: boolean } | null {
+  if (!check || !check.status) return null;
+  if (check.status === "decided") {
+    const p = typeof check.probability === "number" ? ` (probability ${check.probability.toFixed(2)})` : "";
+    return { text: `Verdict checked: an independent model read the same evidence and decided "${check.verdict}"${p}.`, warn: false };
+  }
+  if (check.status === "not_settled") return { text: "No yes or no is given: an independent check of the same evidence could not settle it.", warn: false };
+  if (check.status === "error") return { text: "The independent verdict check failed, so any yes or no here is the local model's alone. Read the evidence before relying on it.", warn: true };
+  if (check.status === "not_checked")
+    return {
+      text:
+        check.reason === "patient_specific"
+          ? "Any yes or no here is the local model's alone: patient-specific questions are not sent for an independent check, and the local model's yes or no on its own is unreliable. Read the evidence before relying on it."
+          : "Any yes or no here is the local model's alone: the independent verdict check is turned off. Read the evidence before relying on it.",
+      warn: true,
+    };
+  return null;
+}
+
 const REMOVAL_TEXT: Record<string, string> = {
   claim_verifier: "the claim check found no support for it in the evidence",
   question_not_claim: "it repeated the question instead of answering it",
@@ -267,6 +287,7 @@ function ResultPanel({
   const rankingDepth = (response?.ranked_evidence || []).length;
   const shown = splitAlerts(artifact.rendered_text || response?.answer || "");
   const disputed = contradictions.filter((c) => !c.resolved && String(c.severity).toLowerCase() === "high");
+  const checked = withheld ? null : verdictCheck(artifact.decision_check);
 
   if (failed) {
     return (
@@ -317,6 +338,7 @@ function ResultPanel({
           ))}
         </ul>
       ) : null}
+      {checked ? <p className={checked.warn ? "notice" : "meta"}>{checked.text}</p> : null}
       {removed.length ? (
         <p className="notice">
           {removed.length} sentence{removed.length === 1 ? " was" : "s were"} withheld from this answer: {removedReasons.join("; ")}.

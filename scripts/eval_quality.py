@@ -461,7 +461,7 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
             s["yesno_n"] = len(yn)
             s["yesno_accuracy_overall"] = round(right / len(yn), 3)
             s["yesno_accuracy_when_answered"] = round(right / len(answered), 3) if answered else None
-            decided = [r for r in yn if r.get("decision")]
+            decided = [r for r in yn if r.get("decision") and r["decision"].get("status") != "not_checked"]
             if decided:
                 # The hosted decision on its own (ADR 0006): how often it ran, withheld, failed, was
                 # right when it decided, and whether the written answer followed it.

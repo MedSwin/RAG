@@ -113,6 +113,20 @@ def applies(query: str, passages: Sequence[Any]) -> bool:
     return not any(str(getattr(getattr(p, "source_type", ""), "value", getattr(p, "source_type", ""))).upper() == "EMR" for p in passages)
 
 
+def not_checked(query: str, passages: Sequence[Any]) -> Optional[Dict[str, Any]]:
+    """For a yes/no question the hosted check did not read, why: the clinician is told the verdict
+    is the local model's alone (its yes/no is near chance, EVALUATION.md). None for other questions."""
+    from app.agents.premise import is_yes_no_question
+
+    if not is_yes_no_question(query):
+        return None
+    patient = "\n\nPatient chart:" in query or any(
+        str(getattr(getattr(p, "source_type", ""), "value", getattr(p, "source_type", ""))).upper() == "EMR" for p in passages
+    )
+    reason = "patient_specific" if patient else "check_off"
+    return {"status": "not_checked", "reason": reason, "verdict": None}
+
+
 def guidance(decision: Optional[Dict[str, Any]]) -> str:
     """The note for the answer prompt; nothing when the decision failed."""
     if not decision or decision.get("status") not in ("decided", "not_settled"):
@@ -141,4 +155,4 @@ def text_agreement(decision: Optional[Dict[str, Any]], answer_text: str) -> Opti
     return lead == verdict if lead else None
 
 
-__all__: List[str] = ["applies", "decide_yes_no", "decision_available", "guidance", "text_agreement", "verdict_of"]
+__all__: List[str] = ["applies", "decide_yes_no", "decision_available", "guidance", "not_checked", "text_agreement", "verdict_of"]

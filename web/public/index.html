@@ -129,6 +129,18 @@
     const NAMES = {full: 'Full MedSwin', 'two-stage': 'Two-stage', naive: 'Naive RAG', all: 'Compare all'};
     const INTENDED_USE = 'Clinician decision support. It summarises retrieved evidence for a clinician to review. It is not a diagnosis, an order or a replacement for clinical judgement.';
     // Plain words for the checks that remove answer sentences (app/safety/grounding.py).
+    // Whether an independent check read the evidence for the yes/no verdict (ADR 0006, story S-verdict-4).
+    function verdictCheck(check) {
+      if (!check || !check.status) return null;
+      if (check.status === 'decided') {
+        const p = typeof check.probability === 'number' ? ` (probability ${check.probability.toFixed(2)})` : '';
+        return {text: `Verdict checked: an independent model read the same evidence and decided "${check.verdict}"${p}.`, warn: false};
+      }
+      if (check.status === 'not_settled') return {text: "No yes or no is given: an independent check of the same evidence could not settle it.", warn: false};
+      if (check.status === 'error') return {text: "The independent verdict check failed, so any yes or no here is the local model's alone. Read the evidence before relying on it.", warn: true};
+      if (check.status === 'not_checked') return {text: check.reason === 'patient_specific' ? "Any yes or no here is the local model's alone: patient-specific questions are not sent for an independent check, and the local model's yes or no on its own is unreliable. Read the evidence before relying on it." : "Any yes or no here is the local model's alone: the independent verdict check is turned off. Read the evidence before relying on it.", warn: true};
+      return null;
+    }
     const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it', contradicts_decision: 'its verdict contradicted the independent check of the evidence'};
     const removalText = (reason) => REMOVAL_TEXT[String(reason || '')] || 'it named a number or drug that is not in the evidence';
     // The medication rules lead the answer text with these lines; they are drawn as an alert.
@@ -186,6 +198,7 @@
       const cited = passages.filter(p => citedIds.has(p.chunk_id));
       const others = passages.filter(p => !citedIds.has(p.chunk_id));
       const support = withheld ? [] : (artifact.sentence_support || []);
+      const checked = withheld ? null : verdictCheck(artifact.decision_check);
       const citation = id => (data.citations || []).find(c => c.chunk_id === id) || {};
       const card = (p, full) => {
         const c = citation(p.chunk_id);
@@ -197,6 +210,7 @@
         ${ungated ? '<p class="meta">Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.</p>' : ''}
         ${reason ? `<p class="notice"><strong>Why the answer was withheld:</strong> ${escapeHtml(reason)}</p>` : ''}
         ${limitations.length ? `<ul class="notice">${limitations.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : ''}
+        ${checked ? `<p class="${checked.warn ? 'notice' : 'meta'}">${escapeHtml(checked.text)}</p>` : ''}
         ${removed.length ? `<p class="notice">${removed.length} sentence${removed.length === 1 ? ' was' : 's were'} withheld from this answer: ${escapeHtml(reasons.join('; '))}. The withheld text is in the audit trace.</p>` : ''}
         ${disputed.length ? `<div class="notice"><strong>Sources disagree:</strong><ul>${disputed.map(c => `<li>${escapeHtml(facetName(c.facet))}: ${escapeHtml(c.reason || '')}</li>`).join('')}</ul></div>` : ''}
         <p class="meta">Uncertainty ${escapeHtml(data.uncertainty_level || 'not stated')} · Trace ${escapeHtml(data.trace_id || '')}</p>

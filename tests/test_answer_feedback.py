@@ -98,6 +98,9 @@ def test_the_two_clinician_pages_keep_the_same_behaviour():
         "Sign in with an access token",
         "You need to sign in",
         "Kept for this browser tab only.",
+        "Verdict checked: an independent model read the same evidence and decided",
+        "patient-specific questions are not sent for an independent check",
+        "the independent verdict check is turned off",
     ]
     for phrase in shared:
         assert phrase in react, f"React app lacks: {phrase}"

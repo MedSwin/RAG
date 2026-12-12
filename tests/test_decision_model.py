@@ -203,3 +203,20 @@ def test_a_sentence_that_merely_starts_with_no_is_not_a_verdict():
     assert decision.text_agreement(yes, "**No.** The trial found no benefit.") is False
     assert decision.text_agreement(yes, "No — the trial found no benefit.") is False
     assert decision.text_agreement(yes, "Yes") is True
+
+
+def test_an_unchecked_yes_no_verdict_says_why(decision_on):
+    """A patient-specific yes/no question is not sent out, and the page must say its verdict is the local model's."""
+    client = Client(_reply("Yes. Continue at a reduced dose [lit-1]."))
+    _, _, artifact = asyncio.run(
+        SynthesisAgent(client).synthesize_with_artifact("Can she continue lithium?\n\nPatient chart:\neGFR 25", _bundle())
+    )
+    assert artifact.decision_check == {"status": "not_checked", "reason": "patient_specific", "verdict": None}
+    _, _, listed = asyncio.run(SynthesisAgent(Client(_reply("Lithium [lit-1]."))).synthesize_with_artifact("List the uses of lithium.", _bundle()))
+    assert listed.decision_check is None
+
+
+def test_with_the_check_off_a_general_yes_no_verdict_says_so():
+    client = Client(_reply("Yes. Lithium slowed ALS progression [lit-1]."))
+    _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle()))
+    assert artifact.decision_check["status"] == "not_checked" and artifact.decision_check["reason"] == "check_off"

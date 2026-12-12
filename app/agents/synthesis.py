@@ -458,7 +458,9 @@ class SynthesisAgent:
                     else yes_no_decision.text_agreement(decision, str(answer_data.get("answer") or "")),
                 }
                 if decision
-                else None
+                # A yes/no question the hosted check did not read says so, so the page can tell the
+                # clinician the verdict is the local model's alone.
+                else yes_no_decision.not_checked(query, evidence_bundle.passages)
             ),
             generation=response.get("generation") if isinstance(response, dict) else None,
             sentence_support=sentence_support or None,
