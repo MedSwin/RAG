@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api.v1.endpoints import differential, embedding, preprocessing, retrieval, storage, dashboard, pipelines, feedback
+from app.api.v1.endpoints import differential, embedding, preprocessing, retrieval, storage, dashboard, pipelines, feedback, revocations
 
 api_router = APIRouter()
 
@@ -12,3 +12,4 @@ api_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboar
 api_router.include_router(pipelines.router, prefix="/pipelines", tags=["pipelines"])
 api_router.include_router(feedback.router, prefix="/pipelines/traces", tags=["feedback"])
 api_router.include_router(differential.router, prefix="/differential", tags=["differential"])
+api_router.include_router(revocations.router, prefix="/auth/revocations", tags=["auth"])

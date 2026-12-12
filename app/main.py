@@ -150,6 +150,11 @@ async def lifespan(app: FastAPI):
     try:
         await init_database()
         logger.info("Database initialized")
+        from app.api import revocation
+
+        held = await revocation.load(get_database())
+        if held:
+            logger.info("Token revocations in force: %d", held)
     except Exception as e:
         if _strict_benchmark_runtime():
             logger.error("Strict benchmark startup requires MongoDB; refusing to start: %s", e)

@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.errors import problem
+from app.api.revocation import is_revoked
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -167,6 +168,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         subject = str(claims.get("sub") or "").strip()
         if not subject:
             return _unauthorized(request, "Invalid Bearer token")
+        if is_revoked(claims):
+            return _unauthorized(request, "Bearer token revoked")
         request.state.user_id = subject
         org = claims.get("org_id") if claims.get("org_id") is not None else claims.get("org")
         request.state.org_id = str(org).strip() if org else None
