@@ -5,15 +5,22 @@ from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
 from pathlib import Path
 
-try:
-    import faiss
-    # Test if faiss works by checking for required attributes
-    _ = faiss.IndexFlatL2
-    FAISS_AVAILABLE = True
-except (ImportError, AttributeError) as e:
-    FAISS_AVAILABLE = False
-    logger = logging.getLogger(__name__)
-    logger.warning(f"FAISS not available: {e}. Install with: pip install faiss-cpu or faiss-gpu")
+import importlib
+import importlib.util
+
+# faiss is loaded on first use, not at import. Its wheel bundles its own OpenMP runtime, as do torch
+# and scikit-learn; loaded before torch's first operation it crashed the process (audits.md N1).
+# The served index is HNSW, so most processes never need it.
+FAISS_AVAILABLE = importlib.util.find_spec("faiss") is not None
+
+
+class _LazyFaiss:
+    def __getattr__(self, name):
+        module = importlib.import_module("faiss")
+        return getattr(module, name)
+
+
+faiss = _LazyFaiss()
 
 from app.core.indexing.base import BaseIndexBuilder
 from app.core.config import settings

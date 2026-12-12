@@ -10,7 +10,23 @@ from app.api.auth import AuthMiddleware
 from app.api.headers import NoStoreHeadersMiddleware
 from app.api.v1.endpoints import storage
 from app.core.config import settings
-from tests.test_tenant_bind import _token
+
+
+def _token(secret: str, claims: dict) -> str:
+    # Local copy: importing tests.test_tenant_bind loads faiss before torch's first operation,
+    # which crashes the claim verifier tests (three OpenMP runtimes; see audits.md N1).
+    import base64
+    import hashlib
+    import hmac
+    import json
+
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    head = b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    body = b64(json.dumps(claims).encode())
+    sig = hmac.new(secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    return f"{head}.{body}.{b64(sig)}"
 
 SECRET = "clinical-secret-value"
 STATS = {

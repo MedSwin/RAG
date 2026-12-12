@@ -74,3 +74,9 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F21 | Small tap targets | Open |
 | F22 | Ops links in the clinician header; no submit shortcut | Open |
 | F23 | Unescaped class attribute in the fallback page | Fixed (1fdc791) |
+
+## Found while fixing
+
+| ID | Finding | Status |
+|---|---|---|
+| N1 | torch, faiss and scikit-learn each bundle an OpenMP runtime. Loading faiss before torch's first operation segfaulted the process; torch first aborted with "OMP Error #15" unless scikit-learn had set `KMP_DUPLICATE_LIB_OK`. The app's own import order happened to work | Fixed: faiss loads on first use; the served index is HNSW. A FAISS-backed process still holds two runtimes |
