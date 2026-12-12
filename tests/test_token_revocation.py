@@ -116,3 +116,51 @@ def test_expired_token_entries_are_dropped_on_load():
     assert asyncio.run(revocation.load(db)) == 0
     assert not revocation.is_revoked({"jti": "old", "sub": "x"})
     revocation.clear()
+
+
+def test_a_revocation_applies_only_in_the_operators_organisation(auth_on):
+    from app.main import app
+
+    now = int(time.time())
+    operator = _token({"sub": "ops-1", "org_id": "org-a", "role": "operator", "iat": now, "exp": now + 600})
+    in_a = _token({"sub": "dr-smith", "org_id": "org-a", "role": "clinician", "iat": now - 5, "exp": now + 600})
+    in_b = _token({"sub": "dr-smith", "org_id": "org-b", "role": "clinician", "iat": now - 5, "exp": now + 600})
+    client = TestClient(app)
+    made = client.post("/api/v1/auth/revocations", json={"sub": "dr-smith ", "reason": "left org-a"}, headers={"Authorization": f"Bearer {operator}"})
+    assert made.status_code == 201 and made.json()["sub"] == "dr-smith" and made.json()["org_id"] == "org-a"
+    probe = "/api/v1/no-such-route"
+    assert client.get(probe, headers={"Authorization": f"Bearer {in_a}"}).status_code == 401
+    assert client.get(probe, headers={"Authorization": f"Bearer {in_b}"}).status_code != 401
+    no_org = _token({"sub": "ops-2", "role": "operator", "iat": now, "exp": now + 600})
+    assert client.post("/api/v1/auth/revocations", json={"sub": "x", "reason": "test"}, headers={"Authorization": f"Bearer {no_org}"}).status_code == 403
+
+
+def test_an_entry_from_before_organisations_applies_everywhere():
+    revocation.clear()
+    db = DB()
+    asyncio.run(db[revocation.COLLECTION].insert_one({"kind": "subject", "sub": "dr-old", "before": time.time()}))
+    asyncio.run(revocation.load(db))
+    assert revocation.is_revoked({"sub": "dr-old", "org_id": "any", "iat": time.time() - 10})
+
+
+def test_an_unreadable_list_refuses_tokens_until_it_is_read(auth_on, monkeypatch):
+    from app.core import database
+    from app.main import app
+
+    now = int(time.time())
+    clinician = _token({"sub": "clin-1", "org_id": "o", "role": "clinician", "iat": now, "exp": now + 600})
+    revocation.clear(loaded=False)
+
+    def down():
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(database, "get_database", down)
+    client = TestClient(app)
+    refused = client.get("/api/v1/no-such-route", headers={"Authorization": f"Bearer {clinician}"})
+    assert refused.status_code == 503 and refused.headers["Retry-After"] == "10"
+    assert refused.headers["content-type"].startswith("application/problem+json")
+    # Within the interval it does not hammer the database.
+    assert client.get("/api/v1/no-such-route", headers={"Authorization": f"Bearer {clinician}"}).status_code == 503
+    monkeypatch.setattr(database, "get_database", lambda: auth_on)
+    revocation._state["last_try"] = 0.0  # the interval has passed
+    assert client.get("/api/v1/no-such-route", headers={"Authorization": f"Bearer {clinician}"}).status_code == 404

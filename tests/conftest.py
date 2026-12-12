@@ -25,3 +25,13 @@ def _no_hosted_decision_by_default(monkeypatch):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "DECISION_MODEL_ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def _revocation_list_read(monkeypatch):
+    """The revocation list fails closed until read; unit tests start with an empty, read list."""
+    from app.api import revocation
+
+    revocation.clear()
+    yield
+    revocation.clear()

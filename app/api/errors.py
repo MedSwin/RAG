@@ -57,6 +57,7 @@ ERROR_RESPONSES: Dict[int | str, Dict[str, Any]] = {
     413: _documented("The request body is larger than the route accepts."),
     422: _documented("The request was not valid; `errors` lists the fields."),
     500: _documented("The server failed; the log has the request ID."),
+    503: _documented("A dependency is unavailable (with auth on, this includes an unreadable token revocation list); Retry-After says when to try again."),
 }
 
 

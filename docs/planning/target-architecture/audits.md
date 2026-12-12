@@ -41,7 +41,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-13 | Inconsistent error bodies and wrong status codes | Fixed: RFC 9457 problem JSON with a request ID on every error; the five wrong codes corrected; no exception class names in details |
 | F-14 | docs/API.md security review contradicted by code | Fixed: dated changes section; the old API5 line marked wrong |
 | F-15 | Spec lists only 200 and 422 | Fixed: errors documented as problem JSON, 429 with Retry-After, `/openapi.json` public. openapi_lint: 17 warnings to 7 (public routes, two legacy `success` fields) |
-| F-16 | JWT `aud`/`iss` unset, no secret strength check | Fixed: refused at start-up with auth on; 401 names Bearer; operators revoke one token (`jti`) or all of a user's current tokens (`sub`) with `POST /api/v1/auth/revocations`, kept in MongoDB and read at startup |
+| F-16 | JWT `aud`/`iss` unset, no secret strength check | Fixed: refused at start-up with auth on; 401 names Bearer; operators revoke one token (`jti`) or all of a user's current tokens (`sub`) with `POST /api/v1/auth/revocations`, scoped to the operator's organisation, kept in MongoDB and read at startup; an unread list refuses tokens with 503 (fail closed) |
 | F-17 | No `no-store` or `nosniff` on PHI responses | Fixed |
 | F-18 | Pagination misreports truncation | Fixed: bounded limit, `count` and `has_more` |
 | F-19 | Versioning signals disagree | Fixed: policy in docs/API.md (URL major is the API version, contract_version the schema revision, release version the build); Deprecation and Link on the one deprecated route; tag renamed to pipelines |

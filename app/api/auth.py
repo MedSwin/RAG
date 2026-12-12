@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.errors import problem
+from app.api import revocation
 from app.api.revocation import is_revoked
 from app.core.config import settings
 
@@ -168,6 +169,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
         subject = str(claims.get("sub") or "").strip()
         if not subject:
             return _unauthorized(request, "Invalid Bearer token")
+        if not revocation.is_loaded():
+            from app.core.database import get_database
+
+            if not await revocation.ensure_loaded(get_database):
+                # Fail closed: without the list, a revoked token would be honoured.
+                return problem(
+                    request,
+                    503,
+                    "The token revocation list could not be read, so bearer tokens cannot be checked; try again shortly",
+                    headers={"Retry-After": str(int(revocation.RELOAD_INTERVAL_S))},
+                )
         if is_revoked(claims):
             return _unauthorized(request, "Bearer token revoked")
         request.state.user_id = subject
