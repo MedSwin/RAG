@@ -55,9 +55,9 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F2 | System failure shown as "insufficient evidence" | Fixed (1fdc791) |
 | F3 | Naive RAG marked "accept"; ungated defaults | Fixed (1fdc791): "ungated", Full default, Full first |
 | F4 | Withheld sentences, abstention reason and degraded checks invisible | Fixed (1fdc791): count and reasons; text stays in the trace |
-| F5 | "Citations" lists every retrieved passage | Open: story S-basis-3 |
+| F5 | "Citations" lists every retrieved passage | Fixed (S-basis-3): cited passages first and in full, the rest folded as "Retrieved, not cited" (or "not used" when withheld); each kept sentence links to the passage the claim check matched (`answer_artifact.sentence_support`); missing scores read "not scored" |
 | F6 | No progress, elapsed time or cancel on long runs | Fixed: working message, aria-busy and a Cancel button that stops the server work; no elapsed time |
-| F7 | Patient context use not shown | Partly fixed: the submitted patient is restated; use is not |
+| F7 | Patient context use not shown | Fixed: `basis.inputs.patient_chart_used` is true only when chart text was found; the result says "(chart found)" or "(no chart found: general answer)" |
 | F8 | Two different UIs at /app/ | Partly fixed: both pages now behave the same; still two files |
 | F9 | Free-text identity, no authentication | Open |
 | F10 | No feedback step in the UI | Open |

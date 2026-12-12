@@ -26,7 +26,7 @@ def test_only_parsed_upload_types_are_advertised():
 
 
 def test_one_contract_version_is_reported():
-    assert CONTRACT_VERSION == "2.1"
+    assert CONTRACT_VERSION == "2.2"
     spec = app.openapi()
     assert "pipelines" in {t for op in spec["paths"]["/api/v1/pipelines/{pipeline}/chat"].values() for t in op.get("tags", [])}
 

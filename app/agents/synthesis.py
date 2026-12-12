@@ -340,6 +340,9 @@ class SynthesisAgent:
                 "insufficient_evidence": True,
             }
         removed: List[Dict[str, Any]] = []
+        # Story S-basis-3: the passage the claim check found for each kept answer sentence, so the
+        # clinician can see which passage backs which statement.
+        sentence_support: List[Dict[str, Any]] = []
         if isinstance(answer_data, dict) and not answer_data.get("insufficient_evidence"):
             shown = [
                 passage
@@ -362,8 +365,14 @@ class SynthesisAgent:
                 answer_data["_matched_chunk_ids"] = list(
                     dict.fromkeys(shown[m["index"]].chunk_id for m in matched if 0 <= m["index"] < len(shown))
                 )
+                sentence_support = [
+                    {"sentence": m["sentence"], "chunk_id": shown[m["index"]].chunk_id, "support": m["support"]}
+                    for m in matched
+                    if 0 <= m["index"] < len(shown)
+                ]
             if original_answer and not str(answer_data.get("answer") or "").strip():
                 answer_data = {"answer": UNGROUNDED_ANSWER, "insufficient_evidence": True}
+                sentence_support = []
         rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids)
         provenance.unsupported_claims = removed
         ideal = " ".join(str(answer_data.get("ideal_answer") or answer_data.get("answer") or "").split()[:200]) if benchmark else None
@@ -381,5 +390,6 @@ class SynthesisAgent:
                 else None
             ),
             generation=response.get("generation") if isinstance(response, dict) else None,
+            sentence_support=sentence_support or None,
         )
         return rendered, provenance, artifact

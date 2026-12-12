@@ -20,6 +20,8 @@ type Passage = {
   dense_score?: number;
 };
 
+type SentenceSupport = { sentence: string; chunk_id: string; support: number };
+
 type Contradiction = {
   facet: string;
   chunk_id_a: string;
@@ -53,6 +55,25 @@ function evidenceLabel(id: string): string {
 
 type Asked = { query: string; patientId: string; pipeline: Pipeline };
 
+function PassageCard({ passage: p, citation, full = false }: { passage: Passage; citation?: any; full?: boolean }) {
+  const score = p.calibrated_score;
+  const text = full || p.text.length <= 320 ? p.text : `${p.text.slice(0, 320)}…`;
+  return (
+    <article className="card" id={`passage-${p.chunk_id}`}>
+      <strong>
+        {p.source_type} · {p.chunk_id}
+      </strong>
+      <span className="meta">
+        Document {p.doc_id}
+        {citation?.section ? ` · ${citation.section}` : ""}
+        {citation?.guideline_version ? ` · v${citation.guideline_version}` : ""} · Relevance{" "}
+        {score == null ? "not scored" : score.toFixed(2)}
+      </span>
+      <p style={{ margin: "8px 0 0", lineHeight: 1.45 }}>{text}</p>
+    </article>
+  );
+}
+
 const PIPELINE_NAMES: Record<string, string> = {
   full: "Full MedSwin",
   "two-stage": "Two-stage",
@@ -72,14 +93,22 @@ const INTENDED_USE =
   "Clinician decision support. It summarises retrieved evidence for a clinician to review. " +
   "It is not a diagnosis, an order or a replacement for clinical judgement.";
 
-function AskedLine({ asked, pipeline }: { asked?: Asked; pipeline?: string }) {
+function AskedLine({ asked, pipeline, chartUsed }: { asked?: Asked; pipeline?: string; chartUsed?: boolean }) {
   if (!asked) return null;
+  // UI audit F7: say whether the chart was actually found, so a mistyped ID is not read as patient-specific.
+  const patient = !asked.patientId
+    ? "none (general answer)"
+    : chartUsed === undefined
+      ? asked.patientId
+      : chartUsed
+        ? `${asked.patientId} (chart found)`
+        : `${asked.patientId} (no chart found: general answer)`;
   return (
     <p className="asked">
       <strong>Answer to:</strong> {asked.query}
       <br />
       <span className="meta">
-        Patient: {asked.patientId ? asked.patientId : "none (general answer)"} · Pipeline:{" "}
+        Patient: {patient} · Pipeline:{" "}
         {PIPELINE_NAMES[pipeline || asked.pipeline] || pipeline || asked.pipeline}
       </span>
     </p>
@@ -116,8 +145,15 @@ function ResultPanel({
   const passages: Passage[] = response?.evidence_bundle?.passages || [];
   const contradictions: Contradiction[] =
     response?.contradictions || response?.contradiction_ledger?.pairs || [];
-  const citations = response?.citations || [];
+  const citations: any[] = response?.citations || [];
   const artifact = response?.answer_artifact || {};
+  // Story S-basis-3: cited passages first and in full; the rest folded. On a withheld answer the
+  // backend lists every retrieved passage as cited, so none is shown as used.
+  const citedIds = new Set<string>(withheld ? [] : artifact.cited_chunk_ids || []);
+  const citedPassages = passages.filter((p) => citedIds.has(p.chunk_id));
+  const otherPassages = passages.filter((p) => !citedIds.has(p.chunk_id));
+  const support: SentenceSupport[] = withheld ? [] : artifact.sentence_support || [];
+  const citationFor = (id: string) => citations.find((c) => c.chunk_id === id);
   const rankingDepth = (response?.ranked_evidence || []).length;
   const shown = splitAlerts(artifact.rendered_text || response?.answer || "");
   const disputed = contradictions.filter((c) => !c.resolved && String(c.severity).toLowerCase() === "high");
@@ -127,7 +163,7 @@ function ResultPanel({
       <div className="result">
         {title ? <h2>{title}</h2> : null}
         <div className="chip failed">system error</div>
-        <AskedLine asked={asked} pipeline={response?.pipeline} />
+        <AskedLine asked={asked} pipeline={response?.pipeline} chartUsed={response?.basis?.inputs?.patient_chart_used} />
         <p className="answer" style={{ marginTop: 12 }}>
           No answer was produced because part of the system failed. This is not a finding about the
           evidence. Trace {response?.trace_id || "not available"}.
@@ -153,7 +189,7 @@ function ResultPanel({
     <div className="result">
       {title ? <h2>{title}</h2> : null}
       <div className={`chip ${action}`}>{chipText}</div>
-      <AskedLine asked={asked} pipeline={response?.pipeline} />
+      <AskedLine asked={asked} pipeline={response?.pipeline} chartUsed={response?.basis?.inputs?.patient_chart_used} />
       {ungated ? (
         <p className="meta">
           Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.
@@ -205,6 +241,19 @@ function ResultPanel({
       <p className="answer" style={{ marginTop: 16 }}>
         {shown.body}
       </p>
+      {support.length > 0 ? (
+        <div className="support">
+          <h3>Which passage backs each statement</h3>
+          <ul>
+            {support.map((s, i) => (
+              <li key={`${s.chunk_id}-${i}`}>
+                “{s.sentence}” <a href={`#passage-${s.chunk_id}`}>{s.chunk_id}</a>
+                <span className="meta"> · claim check {s.support.toFixed(2)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       <p className="meta intended">{basis.intended_use || INTENDED_USE}</p>
 
@@ -231,49 +280,30 @@ function ResultPanel({
       </div>
 
       <div style={{ marginTop: 22 }}>
-        <h2>Citations</h2>
+        <h2>{withheld ? "Evidence considered" : "Cited in the answer"}</h2>
+        <p className="meta">
+          {withheld
+            ? `${passages.length} retrieved; none used, because the answer was withheld.`
+            : `${citedPassages.length} cited of ${passages.length} retrieved.`}
+        </p>
         <div className="evidence">
-          {citations.length === 0 ? (
-            <div className="meta">No citations attached.</div>
-          ) : (
-            citations.map((c: any) => (
-              <div className="row" key={c.chunk_id || c.doc_id}>
-                <strong>
-                  {c.source_type} · {c.chunk_id}
-                </strong>
-                <span className="meta">
-                  doc {c.doc_id}
-                  {c.section ? ` · ${c.section}` : ""}
-                  {c.guideline_version ? ` · v${c.guideline_version}` : ""}
-                </span>
-              </div>
-            ))
-          )}
+          {citedPassages.map((p) => (
+            <PassageCard key={p.chunk_id} passage={p} citation={citationFor(p.chunk_id)} full />
+          ))}
         </div>
-      </div>
-
-      <div style={{ marginTop: 22 }}>
-        <h2>Evidence bundle</h2>
-        <div className="evidence">
-          {passages.length === 0 ? (
-            <div className="meta">No passages retrieved.</div>
-          ) : (
-            passages.map((p) => (
-              <article className="card" key={p.chunk_id}>
-                <strong>
-                  {p.source_type} · {p.chunk_id}
-                </strong>
-                <span className="meta">
-                  Document {p.doc_id} · Relevance {(p.calibrated_score ?? 0).toFixed(2)}
-                </span>
-                <p style={{ margin: "8px 0 0", lineHeight: 1.45 }}>
-                  {p.text.slice(0, 320)}
-                  {p.text.length > 320 ? "…" : ""}
-                </p>
-              </article>
-            ))
-          )}
-        </div>
+        {otherPassages.length > 0 ? (
+          <details className="uncited" open={withheld}>
+            <summary>
+              {withheld ? "Retrieved, not used" : "Retrieved, not cited"} ({otherPassages.length})
+            </summary>
+            <div className="evidence">
+              {otherPassages.map((p) => (
+                <PassageCard key={p.chunk_id} passage={p} citation={citationFor(p.chunk_id)} />
+              ))}
+            </div>
+          </details>
+        ) : null}
+        {passages.length === 0 ? <div className="meta">No passages retrieved.</div> : null}
       </div>
 
       <div style={{ marginTop: 22 }}>
@@ -302,7 +332,7 @@ function ResultPanel({
         <h2>Audit trace</h2>
         <p className="meta">
           Pipeline {response.pipeline || "-"} · generator {response.generator_profile || "-"} · retrieval{" "}
-          {response.retrieval_backend || "n/a"} · {citations.length} citations · ranked {rankingDepth} · abstained{" "}
+          {response.retrieval_backend || "n/a"} · {citedPassages.length} cited of {passages.length} retrieved · ranked {rankingDepth} · abstained{" "}
           {String(Boolean(artifact.abstained))}
         </p>
         <details>

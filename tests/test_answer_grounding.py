@@ -128,3 +128,31 @@ def test_chunk_id_suffixes_and_list_enumerators_are_not_quantities():
     assert numbers == []
     numbers, _ = checker.unsupported("The dose is 45 mg.")
     assert numbers == ["45"]
+
+
+@pytest.mark.asyncio
+async def test_each_kept_sentence_names_the_passage_that_supports_it(monkeypatch):
+    """Story S-basis-3: the claim check's match is returned, not discarded."""
+    from app.agents import synthesis
+    from app.core.config import settings
+
+    class Verifier:
+        def support_and_sources(self, texts, claims):
+            # Both claims are supported by passage 0 (lit-7).
+            return [0.9 for _ in claims], [(0, 0.9) for _ in claims]
+
+    monkeypatch.setattr(settings, "CLAIM_VERIFIER_ENABLED", True)
+    monkeypatch.setattr(synthesis, "get_verifier", lambda: Verifier())
+    agent = SynthesisAgent(_Client('{"answer": "Tecovirimat is approved for smallpox.", "evidence_used": [], "uncertainty": "low", "contraindications_risks": [], "next_steps": [], "insufficient_evidence": false}'))
+    rendered, provenance, artifact = await agent.synthesize_with_artifact("Tecovirimat use?", _bundle("Tecovirimat is approved for smallpox."))
+    assert artifact.sentence_support == [
+        {"sentence": "Tecovirimat is approved for smallpox.", "chunk_id": "lit-7", "support": 0.9}
+    ]
+    assert artifact.content.startswith("Tecovirimat is approved")
+
+
+@pytest.mark.asyncio
+async def test_no_sentence_support_when_the_verifier_is_off():
+    agent = SynthesisAgent(_Client('{"answer": "Tecovirimat is approved for smallpox [lit-7].", "evidence_used": [{"chunk_id": "lit-7", "use": "approval"}], "uncertainty": "low", "contraindications_risks": [], "next_steps": [], "insufficient_evidence": false}'))
+    rendered, provenance, artifact = await agent.synthesize_with_artifact("Tecovirimat use?", _bundle("Tecovirimat is approved for smallpox."))
+    assert artifact.sentence_support is None

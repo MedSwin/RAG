@@ -44,6 +44,12 @@
     .alert ul,.notice ul{margin:6px 0 0;padding-left:20px}
     .operator-links{text-align:right}
     @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+    .support { margin-top:12px; padding:10px 14px; border-left:3px solid var(--sea); background:rgba(31,106,90,.06); }
+    .support h3 { margin:0 0 6px; font-size:.9rem; }
+    .support ul { margin:0; padding-left:18px; }
+    details.uncited { margin-top:12px; }
+    details.uncited > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; }
+    .card:target { outline:2px solid var(--sea); outline-offset:2px; }
   </style>
 </head>
 <body>
@@ -123,9 +129,13 @@
     cancelBtn.onclick = () => { if (inFlight) inFlight.abort(); };
     let lastAsked = null;
 
-    function askedLine(asked, pipeline) {
+    function askedLine(asked, pipeline, chartUsed) {
       if (!asked) return '';
-      return `<p class="asked"><strong>Answer to:</strong> ${escapeHtml(asked.query)}<br><span class="meta">Patient: ${escapeHtml(asked.patient || 'none (general answer)')} · Pipeline: ${escapeHtml(NAMES[pipeline || asked.pipeline] || pipeline || asked.pipeline)}</span></p>`;
+      // UI audit F7: say whether the chart was actually found, so a mistyped ID is not read as patient-specific.
+      const patient = !asked.patient ? 'none (general answer)'
+        : chartUsed === undefined ? asked.patient
+        : chartUsed ? `${asked.patient} (chart found)` : `${asked.patient} (no chart found: general answer)`;
+      return `<p class="asked"><strong>Answer to:</strong> ${escapeHtml(asked.query)}<br><span class="meta">Patient: ${escapeHtml(patient)} · Pipeline: ${escapeHtml(NAMES[pipeline || asked.pipeline] || pipeline || asked.pipeline)}</span></p>`;
     }
 
     function renderOne(data, title, asked) {
@@ -136,7 +146,7 @@
       const action = failed ? 'failed' : ungated ? 'ungated' : (decision.action || 'pending');
       const chip = failed ? 'system error' : String(action).replaceAll('_', ' ');
       const basis = data.basis || {};
-      const head = `${title ? `<h2>${escapeHtml(title)}</h2>` : ''}<div class="chip ${escapeHtml(action)}">${escapeHtml(chip)}</div>${askedLine(asked, data.pipeline)}`;
+      const head = `${title ? `<h2>${escapeHtml(title)}</h2>` : ''}<div class="chip ${escapeHtml(action)}">${escapeHtml(chip)}</div>${askedLine(asked, data.pipeline, ((data.basis || {}).inputs || {}).patient_chart_used)}`;
       const intended = `<p class="meta">${escapeHtml(basis.intended_use || INTENDED_USE)}</p>`;
       if (failed) {
         return head + `<p class="answer">No answer was produced because part of the system failed. This is not a finding about the evidence. Trace ${escapeHtml(data.trace_id || 'not available')}.</p>` +
@@ -152,6 +162,19 @@
       const contradictions = data.contradictions || [];
       const disputed = contradictions.filter(c => !c.resolved && String(c.severity).toLowerCase() === 'high');
       const shown = splitAlerts((data.answer_artifact||{}).rendered_text || data.answer || '');
+      // Story S-basis-3: cited passages first and in full; the rest folded. A withheld answer used none.
+      const artifact = data.answer_artifact || {};
+      const citedIds = new Set(withheld ? [] : (artifact.cited_chunk_ids || []));
+      const cited = passages.filter(p => citedIds.has(p.chunk_id));
+      const others = passages.filter(p => !citedIds.has(p.chunk_id));
+      const support = withheld ? [] : (artifact.sentence_support || []);
+      const citation = id => (data.citations || []).find(c => c.chunk_id === id) || {};
+      const card = (p, full) => {
+        const c = citation(p.chunk_id);
+        const text = full || (p.text || '').length <= 320 ? (p.text || '') : (p.text || '').slice(0, 320) + '…';
+        const score = p.calibrated_score == null ? 'not scored' : Number(p.calibrated_score).toFixed(2);
+        return `<div class="row card" id="passage-${escapeHtml(p.chunk_id)}"><strong>${escapeHtml(p.source_type)} · ${escapeHtml(p.chunk_id)}</strong><div class="meta">Document ${escapeHtml(p.doc_id||'')}${c.section ? ` · ${escapeHtml(c.section)}` : ''}${c.guideline_version ? ` · v${escapeHtml(c.guideline_version)}` : ''} · Relevance ${score}</div><p>${escapeHtml(text)}</p></div>`;
+      };
       return head + `
         ${ungated ? '<p class="meta">Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.</p>' : ''}
         ${reason ? `<p class="notice"><strong>Why the answer was withheld:</strong> ${escapeHtml(reason)}</p>` : ''}
@@ -161,13 +184,15 @@
         <p class="meta">Uncertainty ${escapeHtml(data.uncertainty_level || 'not stated')} · Trace ${escapeHtml(data.trace_id || '')}</p>
         ${shown.alerts.length ? `<div class="alert" role="alert"><strong>Medication alerts</strong><ul>${shown.alerts.map(l => `<li>${escapeHtml(l)}</li>`).join('')}</ul></div>` : ''}
         <p class="answer">${escapeHtml(shown.body)}</p>
+        ${support.length ? `<div class="support"><h3>Which passage backs each statement</h3><ul>${support.map(x => `<li>“${escapeHtml(x.sentence)}” <a href="#passage-${escapeHtml(x.chunk_id)}">${escapeHtml(x.chunk_id)}</a><span class="meta"> · claim check ${Number(x.support).toFixed(2)}</span></li>`).join('')}</ul></div>` : ''}
         ${intended}
         <h2 style="margin-top:22px">Facet coverage</h2>
         ${facets.map(r => `<div class="row"><strong>${escapeHtml(facetName(r.facet))} · ${escapeHtml(r.status)}</strong><div class="meta">Coverage ${(r.lower_confidence_bound||0).toFixed(2)}${r.threshold != null ? `, needs ${Number(r.threshold).toFixed(2)}` : ''}</div></div>`).join('') || `<p class="meta">${ungated ? 'Naive RAG does not score facets.' : 'No facet rows.'}</p>`}
-        <h2 style="margin-top:22px">Citations</h2>
-        ${(data.citations||[]).map(c => `<div class="row"><strong>${escapeHtml(c.source_type||'')} · ${escapeHtml(c.chunk_id||'')}</strong><div class="meta">doc ${escapeHtml(c.doc_id||'')}</div></div>`).join('') || '<p class="meta">None</p>'}
-        <h2 style="margin-top:22px">Evidence bundle</h2>
-        ${passages.map(p => `<div class="row"><strong>${escapeHtml(p.source_type)} · ${escapeHtml(p.chunk_id)}</strong><div class="meta">Document ${escapeHtml(p.doc_id||'')} · Relevance ${(p.calibrated_score||0).toFixed(2)}</div><p>${escapeHtml((p.text||'').slice(0,320))}</p></div>`).join('') || '<p class="meta">None</p>'}
+        <h2 style="margin-top:22px">${withheld ? 'Evidence considered' : 'Cited in the answer'}</h2>
+        <p class="meta">${withheld ? `${passages.length} retrieved; none used, because the answer was withheld.` : `${cited.length} cited of ${passages.length} retrieved.`}</p>
+        ${cited.map(p => card(p, true)).join('')}
+        ${others.length ? `<details class="uncited"${withheld ? ' open' : ''}><summary>${withheld ? 'Retrieved, not used' : 'Retrieved, not cited'} (${others.length})</summary>${others.map(p => card(p, false)).join('')}</details>` : ''}
+        ${passages.length ? '' : '<p class="meta">No passages retrieved.</p>'}
         <h2 style="margin-top:22px">Contradiction ledger</h2>
         ${contradictions.map(c => `<div class="row"><strong>${escapeHtml(c.facet)} · ${escapeHtml(c.severity)}</strong><p>${escapeHtml(c.reason||'')}</p></div>`).join('') || '<p class="meta">No contradictions</p>'}
       `;
@@ -248,7 +273,7 @@
           if (mine !== ticket) return;
           out.innerHTML = renderOne(data, '', asked) + `
             <h2 style="margin-top:22px">Audit trace</h2>
-            <p class="meta">Pipeline ${escapeHtml(data.pipeline || '-')} · generator ${escapeHtml(data.generator_profile || '-')} · retrieval ${escapeHtml(data.retrieval_backend || 'n/a')} · ${(data.citations||[]).length} citations · ranked ${(data.ranked_evidence||[]).length}</p>
+            <p class="meta">Pipeline ${escapeHtml(data.pipeline || '-')} · generator ${escapeHtml(data.generator_profile || '-')} · retrieval ${escapeHtml(data.retrieval_backend || 'n/a')} · ${(data.answer_artifact||{}).abstained ? 0 : ((data.answer_artifact||{}).cited_chunk_ids||[]).length} cited of ${((data.evidence_bundle||{}).passages||[]).length} retrieved · ranked ${(data.ranked_evidence||[]).length}</p>
             <pre>${escapeHtml(JSON.stringify(trace || data, null, 2))}</pre>
           `;
         }

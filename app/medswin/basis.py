@@ -44,7 +44,18 @@ def _why_cited(query: str, text: str) -> List[str]:
     return hits
 
 
-def build_basis(response: Any, query: str, patient_used: bool = False) -> Dict[str, Any]:
+def _chart_found(response: Any, passages: list) -> bool:
+    """Whether any chart text reached the answer: a chart passage in the evidence, or chart
+    passages read for the medication rules (UI audit F7)."""
+    for passage in passages:
+        source = getattr(passage, "source_type", "")
+        if str(getattr(source, "value", source)).upper() == "EMR":
+            return True
+    medication = getattr(response, "medication_safety", None) or {}
+    return int(medication.get("chart_passages") or 0) > 0 if isinstance(medication, dict) else False
+
+
+def build_basis(response: Any, query: str, patient_requested: bool = False) -> Dict[str, Any]:
     """Return the basis for a ChatResponse-like object. Pure; reads fields only."""
     artifact = getattr(response, "answer_artifact", None)
     decision = getattr(response, "policy_decision", None)
@@ -87,7 +98,9 @@ def build_basis(response: Any, query: str, patient_used: bool = False) -> Dict[s
         "reason": (decision.reason if decision and abstained else None),
         "inputs": {
             "query_characters": len(query or ""),
-            "patient_chart_used": bool(patient_used),
+            "patient_requested": bool(patient_requested),
+            # True only when chart text was found; a mistyped patient ID gives a general answer.
+            "patient_chart_used": bool(patient_requested) and _chart_found(response, passages),
             "evidence_candidates": len(passages),
         },
         "evidence": evidence,

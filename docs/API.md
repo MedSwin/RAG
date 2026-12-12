@@ -101,6 +101,8 @@ Every 4xx and 5xx response is `application/problem+json` (RFC 9457):
 - `errors` appears on 422 only. Neither `detail` nor `errors` repeats a submitted value.
 - Every response carries `x-request-id`. A caller may send its own (1 to 64 letters, digits, `.`, `_` or `-`); anything else is replaced. The clinician pages show the first 12 characters as "Reference" on an error.
 - 5xx details name the step that failed, not the exception or its text; the server log has both, under the request ID.
+- `answer_artifact.sentence_support` lists, for each kept answer sentence, the passage the claim check found supporting it and its score (contract 2.2). It is absent when the claim verifier is off.
+- `basis.inputs.patient_chart_used` is true only when chart text was found for the patient; `basis.inputs.patient_requested` says whether one was named. `medication_safety.chart_passages` counts the chart passages the medication rules read.
 - The chat response carries `session_id`, the session the server used or created; send it back to continue the conversation.
 - `upload-and-chunk` advertises and accepts `.csv` and `.json` only (it advertised `.txt` and `.pdf` and refused them). A second dataset ingest or model download while one runs gets 409.
 - Status codes corrected in the same change: an over-long `GET /retrieval/search` query is 422 (was 500), an unknown dataset is 404 (was 500), a failed index build is 500 (was 200 with `success: false`), a failed ingest start is 500 (was 200 with `success: false`), and dataset statistics that fail or time out are 503 (were 200 with empty statistics).

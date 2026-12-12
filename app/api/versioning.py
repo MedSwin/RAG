@@ -7,4 +7,5 @@
 """
 
 # 2.1: ChatResponse.session_id added (API audit F-20).
-CONTRACT_VERSION = "2.1"
+# 2.2: AnswerArtifact.sentence_support added (story S-basis-3).
+CONTRACT_VERSION = "2.2"

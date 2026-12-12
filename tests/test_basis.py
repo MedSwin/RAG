@@ -44,3 +44,21 @@ def test_basis_turns_degraded_flags_into_plain_text():
     basis = build_basis(_resp(degraded={"grounding": True, "calibration": False}), "q")
     assert "Sentences were removed because they were not supported by the shown evidence." in basis["limitations"]
     assert not any("uncalibrated" in x for x in basis["limitations"])
+
+
+def test_the_chart_counts_as_used_only_when_chart_text_was_found():
+    """UI audit F7: a mistyped patient ID gave a general answer that read as patient-specific."""
+    plain = build_basis(_resp(), "q", patient_requested=True)
+    assert plain["inputs"]["patient_requested"] is True
+    assert plain["inputs"]["patient_chart_used"] is False
+
+    found = _resp()
+    found.medication_safety = {"chart_passages": 3}
+    assert build_basis(found, "q", patient_requested=True)["inputs"]["patient_chart_used"] is True
+    assert build_basis(found, "q")["inputs"]["patient_chart_used"] is False
+
+
+def test_a_chart_passage_in_the_evidence_counts_as_used():
+    resp = _resp(cited=("emr#0",))
+    resp.evidence_bundle.passages.append(_p("emr#0", "eGFR 38 on 1 December", source=SourceType.EMR))
+    assert build_basis(resp, "q", patient_requested=True)["inputs"]["patient_chart_used"] is True

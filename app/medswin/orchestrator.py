@@ -777,7 +777,7 @@ class MedSwinOrchestrator:
                     facet_matrix=facet_matrix,
                     contradiction_ledger=contradiction_ledger,
                     answer_provenance=provenance,
-                    medication_safety=medication_check.as_dict() if medication_check else None,
+                    medication_safety=(trace.medication_safety or medication_check.as_dict()) if medication_check else None,
                     retrieval_traces=trace.retrieval_traces,
                     rerank_traces=trace.rerank_traces,
                     pipeline=self.pipeline,
@@ -868,7 +868,12 @@ class MedSwinOrchestrator:
         chart = await self._chart_texts(patient_id, org_id)
         chart_unavailable = chart is None
         check = run_medication_check(query, answer, chart or [])
-        trace.medication_safety = {**check.as_dict(), "chart_unavailable": chart_unavailable}
+        trace.medication_safety = {
+            **check.as_dict(),
+            "chart_unavailable": chart_unavailable,
+            # How many chart passages were found for the patient; 0 for a mistyped or empty ID (UI audit F7).
+            "chart_passages": len(chart or []),
+        }
         trace.tool_calls.append(
             ToolCall(
                 tool_name="safety.medication_rules",

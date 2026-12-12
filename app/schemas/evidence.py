@@ -178,6 +178,9 @@ class AnswerArtifact(BaseModel):
     # How the answer's model call ended: finish_reason ("stop", "length", "time"), whether the
     # reply was held to the schema, and whether the schema was dropped after a 400 (audit M4).
     generation: Optional[Dict[str, Any]] = None
+    # Story S-basis-3: for each kept answer sentence, the passage the claim check found supporting it
+    # ({sentence, chunk_id, support}). Absent when the claim verifier is off or kept nothing.
+    sentence_support: Optional[List[Dict[str, Any]]] = None
 
 
 class RerankScore(BaseModel):

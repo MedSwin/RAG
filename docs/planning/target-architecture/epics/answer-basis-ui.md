@@ -11,5 +11,5 @@ Status: built
 Verify: an answer with two removed sentences shows "2 sentences were withheld" with their reasons; an abstention shows its reason; an unverified answer lists the limitation.
 
 ## Story S-basis-3: Link each statement to its passage
-Status: draft
+Status: built
 Verify: each answer statement highlights the passage it cites, and a cited passage is marked apart from retrieved-but-unused ones.

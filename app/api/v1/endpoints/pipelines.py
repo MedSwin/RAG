@@ -172,7 +172,7 @@ async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatRespo
         (response.answer_provenance.unsupported_claims if response.answer_provenance else None),
     )
     response.release = telemetry.release_stamp()
-    response.basis = build_basis(response, request.query, patient_used=bool(request.patient_id))
+    response.basis = build_basis(response, request.query, patient_requested=bool(request.patient_id))
     return response
 
 
