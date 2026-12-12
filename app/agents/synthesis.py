@@ -227,7 +227,8 @@ class SynthesisAgent:
             sections.append("Contraindications/risks:\n" + "\n".join(f"- {item}" for item in risks))
         next_steps = _text_items(answer_data.get("next_steps"))
         if next_steps:
-            sections.append("Next steps:\n" + "\n".join(f"- {item}" for item in next_steps))
+            # Worded as points to weigh, not orders (UI audit F11): the clinician decides.
+            sections.append("For the clinician to consider:\n" + "\n".join(f"- {item}" for item in next_steps))
         answer = ensure_cds_language("\n\n".join(part for part in sections if part))
         return answer, AnswerProvenance(
             statements=statements,

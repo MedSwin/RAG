@@ -4,6 +4,7 @@ import { getTrace, portalUrls, runChat, type Pipeline } from "./api";
 type FacetRow = {
   facet: string;
   status: string;
+  threshold?: number;
   lower_confidence_bound?: number;
   coverage_probability?: number;
   required?: boolean;
@@ -27,6 +28,23 @@ type Contradiction = {
   reason: string;
   resolved?: boolean;
 };
+
+
+// The medication rules lead the answer text with these lines; they are drawn as an alert, not body text.
+const ALERT_LINE = /^(Medication rule alert:|MEDICATION CHECK INCOMPLETE:)/;
+
+function splitAlerts(text: string): { alerts: string[]; body: string } {
+  const lines = (text || "").split("\n");
+  const alerts: string[] = [];
+  while (lines.length && ALERT_LINE.test(lines[0].trim())) {
+    alerts.push(lines.shift()!.trim());
+  }
+  return { alerts, body: alerts.length ? lines.join("\n").trim() : text };
+}
+
+function facetName(name: string): string {
+  return name.replace(/_/g, " ");
+}
 
 function evidenceLabel(id: string): string {
   if (id === "patient-chart") return "Patient chart";
@@ -101,6 +119,8 @@ function ResultPanel({
   const citations = response?.citations || [];
   const artifact = response?.answer_artifact || {};
   const rankingDepth = (response?.ranked_evidence || []).length;
+  const shown = splitAlerts(artifact.rendered_text || response?.answer || "");
+  const disputed = contradictions.filter((c) => !c.resolved && String(c.severity).toLowerCase() === "high");
 
   if (failed) {
     return (
@@ -157,13 +177,33 @@ function ResultPanel({
           The withheld text is in the audit trace.
         </p>
       ) : null}
+      {disputed.length ? (
+        <div className="notice">
+          <strong>Sources disagree:</strong>
+          <ul>
+            {disputed.map((c, idx) => (
+              <li key={`${c.chunk_id_a}-${c.chunk_id_b}-${idx}`}>
+                {facetName(c.facet)}: {c.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <p className="meta" style={{ marginTop: 10 }}>
-        {response.pipeline || "-"} · generator {response.generator_profile || "-"} · {response.retrieval_backend || "n/a"} · trace{" "}
-        {response.trace_id} · {citations.length} citations · rank depth {rankingDepth} · abstained {String(Boolean(artifact.abstained))} · uncertainty{" "}
-        {response.uncertainty_level || "n/a"}
+        Uncertainty {response.uncertainty_level || "not stated"} · Trace {response.trace_id}
       </p>
+      {shown.alerts.length ? (
+        <div className="alert" role="alert">
+          <strong>Medication alerts</strong>
+          <ul>
+            {shown.alerts.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <p className="answer" style={{ marginTop: 16 }}>
-        {artifact.rendered_text || response.answer}
+        {shown.body}
       </p>
 
       <p className="meta intended">{basis.intended_use || INTENDED_USE}</p>
@@ -177,12 +217,12 @@ function ResultPanel({
             facets.map((row) => (
               <div className="row" key={row.facet}>
                 <strong>
-                  {row.facet} · {row.status}
+                  {facetName(row.facet)} · {row.status}
                   {row.required ? " (required)" : ""}
                 </strong>
                 <span className="meta">
-                  LCB {(row.lower_confidence_bound ?? 0).toFixed(2)} · π{" "}
-                  {(row.coverage_probability ?? 0).toFixed(2)}
+                  Coverage {(row.lower_confidence_bound ?? 0).toFixed(2)}
+                  {row.threshold != null ? `, needs ${row.threshold.toFixed(2)}` : ""}
                 </span>
               </div>
             ))
@@ -224,8 +264,7 @@ function ResultPanel({
                   {p.source_type} · {p.chunk_id}
                 </strong>
                 <span className="meta">
-                  doc {p.doc_id} · dense {(p.dense_score ?? 0).toFixed(2)} · p̂{" "}
-                  {(p.calibrated_score ?? 0).toFixed(2)}
+                  Document {p.doc_id} · Relevance {(p.calibrated_score ?? 0).toFixed(2)}
                 </span>
                 <p style={{ margin: "8px 0 0", lineHeight: 1.45 }}>
                   {p.text.slice(0, 320)}
@@ -261,6 +300,11 @@ function ResultPanel({
 
       <div className="drawer">
         <h2>Audit trace</h2>
+        <p className="meta">
+          Pipeline {response.pipeline || "-"} · generator {response.generator_profile || "-"} · retrieval{" "}
+          {response.retrieval_backend || "n/a"} · {citations.length} citations · ranked {rankingDepth} · abstained{" "}
+          {String(Boolean(artifact.abstained))}
+        </p>
         <details>
           <summary>Retrieval / rerank / tools / full JSON</summary>
           <pre>{JSON.stringify(trace || response, null, 2)}</pre>
@@ -340,21 +384,17 @@ export function App() {
       <header className="brand">
         <h1>MedSwin</h1>
         <p>
-          Evidence-gated clinician decision support. Run the full system, the
-          naive, two-stage, and full clinician decision support, with a common audit surface.
+          Evidence-gated decision support for clinicians. Each answer shows the evidence it used, the
+          checks it passed and its audit trace, or says why it was withheld.
         </p>
-        <nav className="nav">
-          <a href={portals.clinician}>Clinician CDS</a>
-          <a href={portals.dashboard}>Ops dashboard</a>
-          <a href={portals.docs}>OpenAPI</a>
-        </nav>
       </header>
 
       <div className="workspace">
         <form className="panel" onSubmit={onSubmit}>
           <h2>Clinical query</h2>
           <fieldset disabled={loading} className="fields">
-          <label>Pipeline</label>
+          <fieldset className="pipeline-group">
+          <legend>Pipeline</legend>
           <div className="pipeline">
             {(
               [
@@ -376,14 +416,24 @@ export function App() {
               </label>
             ))}
           </div>
+          </fieldset>
           <label htmlFor="query">Question</label>
           <textarea
             id="query"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
+            maxLength={6000}
+            aria-describedby="query-hint"
             placeholder="Can this patient continue metformin after the latest renal-function result?"
             required
           />
+          <p id="query-hint" className="meta">Ctrl or Cmd + Enter to run.</p>
           <label htmlFor="patient">Patient ID</label>
           <input
             id="patient"
@@ -453,6 +503,9 @@ export function App() {
           )}
         </section>
       </div>
+      <footer className="meta operator-links">
+        For operators: <a href={portals.dashboard}>Ops dashboard</a> · <a href={portals.docs}>API reference</a>
+      </footer>
     </div>
   );
 }

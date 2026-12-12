@@ -61,18 +61,18 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F8 | Two different UIs at /app/ | Partly fixed: both pages now behave the same; still two files |
 | F9 | Free-text identity, no authentication | Open |
 | F10 | No feedback step in the UI | Open |
-| F11 | "Next steps" read as orders | Open |
+| F11 | "Next steps" read as orders | Fixed: "For the clinician to consider" |
 | F12 | Raw error bodies | Fixed (1fdc791): plain messages, Try again, role="alert" |
-| F13 | Results not announced to screen readers | Partly fixed: live region added; pipeline group legend open |
-| F14 | Developer vocabulary (LCB, π, p̂) | Open |
-| F15 | Contradictions below the fold; medication alerts look like body text | Open |
-| F16 | Fonts load from Google at runtime | Open |
-| F17 | Garbled header sentence | Open |
+| F13 | Results not announced to screen readers | Fixed: live region; pipeline group has a legend; fallback labels tied to fields |
+| F14 | Developer vocabulary (LCB, π, p̂) | Fixed: "Coverage 0.78, needs 0.70", "Relevance"; run details moved to the audit trace |
+| F15 | Contradictions below the fold; medication alerts look like body text | Fixed: "Sources disagree" callout under the verdict; medication alerts in an alert block |
+| F16 | Fonts load from Google at runtime | Fixed: system fonts, nothing fetched |
+| F17 | Garbled header sentence | Fixed |
 | F18 | No reduced-motion branch | Fixed (1fdc791) |
-| F19 | Wait cursor on an empty-form button | Open |
-| F20 | Chip contrast; no require_clarification chip | Partly fixed: chip added in the React app |
-| F21 | Small tap targets | Open |
-| F22 | Ops links in the clinician header; no submit shortcut | Open |
+| F19 | Wait cursor on an empty-form button | Fixed: not-allowed |
+| F20 | Chip contrast; no require_clarification chip | Fixed: darker warning colour and meta text; contrast computed, not measured with a tool |
+| F21 | Small tap targets | Fixed: 44 px minimum on pills and buttons |
+| F22 | Ops links in the clinician header; no submit shortcut | Fixed: operator links in the footer; Ctrl or Cmd + Enter |
 | F23 | Unescaped class attribute in the fallback page | Fixed (1fdc791) |
 
 ## Found while fixing

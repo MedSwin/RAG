@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 _NOTICE = re.compile(r"^clinician decision support only:.*?(?:\n\n|$)", re.IGNORECASE | re.DOTALL)
-_SECTION = re.compile(r"\n\n(?:Evidence used|Uncertainty|Contraindications/risks|Next steps)\b", re.IGNORECASE)
+_SECTION = re.compile(r"\n\n(?:Evidence used|Uncertainty|Contraindications/risks|Next steps|For the clinician to consider)\b", re.IGNORECASE)
 VERDICTS = ("agrees", "partly", "contradicts", "no_answer")
 
 

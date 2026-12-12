@@ -7,10 +7,11 @@
   --clay: #b4532a;
   --line: rgba(20, 32, 28, 0.12);
   --ok: #1f6a5a;
-  --warn: #9a6b12;
+  --warn: #7a5410;
   --bad: #9b2c2c;
   --shadow: 0 18px 50px rgba(18, 40, 32, 0.08);
-  font-family: "DM Sans", system-ui, sans-serif;
+  /* System faces: no font is fetched from a third party at runtime (UI audit F16). */
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   color: var(--ink);
   background:
     radial-gradient(circle at 12% 18%, rgba(31, 106, 90, 0.14), transparent 34%),
@@ -38,7 +39,7 @@ body { min-height: 100vh; }
 
 .brand h1 {
   margin: 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   font-size: clamp(2.4rem, 5vw, 3.6rem);
   letter-spacing: -0.03em;
   color: var(--sea-deep);
@@ -51,27 +52,8 @@ body { min-height: 100vh; }
   line-height: 1.5;
 }
 
-.nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
 
-.nav a {
-  display: inline-flex;
-  align-items: center;
-  padding: 6px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: rgba(255, 252, 246, 0.8);
-  color: var(--sea-deep);
-  text-decoration: none;
-  font-size: 0.82rem;
-  font-weight: 700;
-}
 
-.nav a:hover { background: #fff; }
 
 .pipeline {
   display: flex;
@@ -175,7 +157,7 @@ button {
 }
 
 button:hover { background: var(--sea-deep); transform: translateY(-1px); }
-button:disabled { opacity: 0.55; cursor: wait; transform: none; }
+button:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
 
 .chip {
   display: inline-flex;
@@ -227,7 +209,7 @@ button.secondary:hover { background: rgba(31, 106, 90, 0.08); }
 }
 
 .row strong, .card strong { display: block; margin-bottom: 4px; }
-.meta { color: rgba(20, 32, 28, 0.62); font-size: 0.86rem; }
+.meta { color: rgba(20, 32, 28, 0.74); font-size: 0.86rem; }
 
 .drawer {
   margin-top: 14px;
@@ -267,3 +249,18 @@ button.secondary:hover { background: rgba(31, 106, 90, 0.08); }
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* UI audit F13, F15, F21, F22 */
+.pipeline-group { border: 0; padding: 0; margin: 0; min-width: 0; }
+.pipeline-group legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+.alert {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 2px solid var(--bad);
+  background: rgba(155, 44, 44, 0.08);
+  color: var(--bad);
+}
+.alert ul, .notice ul { margin: 6px 0 0; padding-left: 20px; }
+.operator-links { text-align: right; }
+.pipeline label, button { min-height: 44px; }
