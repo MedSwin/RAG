@@ -33,7 +33,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-05 | No request body size limit | Fixed (4e4cc82): 413 over 1 MB |
 | F-06 | CDS Hooks `clinicalQuestion` bypasses the 6,000-character limit | Fixed (4e4cc82) |
 | F-07 | 422 bodies echo the full input, including PHI | Fixed (4e4cc82) |
-| F-08 | No admission control or deadline on chat and CDS calls | Partly fixed: deadline (S-budget-1); no admission control on chat yet |
+| F-08 | No admission control or deadline on chat and CDS calls | Fixed: deadline (S-budget-1), cancel on disconnect (S-budget-2), and one admission pool for chat, compare and CDS Hooks calls (429 with Retry-After). Compare stays open to clinicians (decision of 2026-12-12) |
 | F-09 | CDS feedback is not idempotent | Fixed: one row per clinician, card, outcome and time; replays not counted; 100 items per body |
 | F-10 | Chart text returned to clinicians by retrieval search | Fixed: operators only, as on storage routes; no care-team check exists (decisions.md) |
 | F-11 | `/storage/stats` returns the shared index manifest | Fixed: operators only |

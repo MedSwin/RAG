@@ -162,6 +162,10 @@ class Settings(BaseSettings):
     # Factual literature questions are judged on topical evidence, not CPG/SAFETY facets.
     TOPICAL_GATE_ENABLED: bool = True
     DIFFERENTIAL_MAX_CONCURRENCY: int = 4
+    # Chat, compare and CDS Hooks evidence calls running at once; more answer 429 (API audit F-08).
+    # Assumption: 4 two-stage answers at about 40 s each on the local 7B finish well inside
+    # CHAT_DEADLINE_S. The evaluation harness raises it and sets its own --workers.
+    CHAT_MAX_CONCURRENCY: int = 4
     # A passage below this reranker probability is left out of a differential's evidence: one weak
     # finding query (a history item) put an unrelated abstract first and the 7B led with it.
     DIFFERENTIAL_MIN_PASSAGE_SCORE: float = 0.5

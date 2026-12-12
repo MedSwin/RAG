@@ -13,6 +13,8 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.admission import chat_pool
+from app.api.errors import documented
 from app.api.tenant import bind_org, bind_tenant, fhir_id
 from app.core import telemetry
 from app.core.config import settings
@@ -173,11 +175,18 @@ async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatRespo
     return response
 
 
-@router.post("/{pipeline}/chat", response_model=ChatResponse)
+_BUSY = documented(
+    429,
+    "MedSwin is answering as many questions as it admits at once; retry after Retry-After seconds.",
+    headers={"Retry-After": {"schema": {"type": "integer"}, "description": "Seconds to wait"}},
+)
+
+@router.post("/{pipeline}/chat", response_model=ChatResponse, responses=_BUSY)
 async def pipeline_chat(pipeline: PipelineId, request: PipelineChatRequest, http_request: Request):
     request = _bound_chat(http_request, request)
     try:
-        return await _chat(pipeline, request)
+        async with chat_pool.slot(pipeline.value):
+            return await _chat(pipeline, request)
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -232,18 +241,8 @@ def _diff(left: ChatResponse, right: ChatResponse) -> Dict[str, Any]:
     }
 
 
-@router.post("/compare", response_model=CompareResponse)
-async def pipeline_compare(request: CompareRequest, http_request: Request):
-    request = _bound_chat(http_request, request)
-    requested = list(dict.fromkeys(request.pipelines))
-    if not requested:
-        raise HTTPException(status_code=400, detail="At least one pipeline is required")
-    # Stable rotation makes long-lived compare clients fairer without changing
-    # response ordering. The request still returns canonical pipeline keys.
-    ordered = sorted(
-        requested,
-        key=lambda value: (sha256(f"{request.query}\0{value.value}".encode("utf-8")).hexdigest(), value.value),
-    )
+async def _compare_arms(ordered: List[PipelineId], request: Any) -> Dict[str, ChatResponse]:
+    """Run each requested pipeline in turn; one failed arm does not fail the comparison."""
     results: Dict[str, ChatResponse] = {}
     for pipeline in ordered:
         started = time.perf_counter()
@@ -256,6 +255,23 @@ async def pipeline_compare(request: CompareRequest, http_request: Request):
             response = _failed_compare_arm(pipeline, exc)
         response.timing_ms.setdefault("compare_wall", (time.perf_counter() - started) * 1000.0)
         results[pipeline.value] = response
+    return results
+
+
+@router.post("/compare", response_model=CompareResponse, responses=_BUSY)
+async def pipeline_compare(request: CompareRequest, http_request: Request):
+    request = _bound_chat(http_request, request)
+    requested = list(dict.fromkeys(request.pipelines))
+    if not requested:
+        raise HTTPException(status_code=400, detail="At least one pipeline is required")
+    # Stable rotation makes long-lived compare clients fairer without changing
+    # response ordering. The request still returns canonical pipeline keys.
+    ordered = sorted(
+        requested,
+        key=lambda value: (sha256(f"{request.query}\0{value.value}".encode("utf-8")).hexdigest(), value.value),
+    )
+    async with chat_pool.slot("compare"):
+        results = await _compare_arms(ordered, request)
     adjacent: Dict[str, Dict[str, Any]] = {}
     if PipelineId.NAIVE.value in results and PipelineId.TWO_STAGE.value in results:
         adjacent["naive_to_two_stage"] = _diff(results[PipelineId.NAIVE.value], results[PipelineId.TWO_STAGE.value])

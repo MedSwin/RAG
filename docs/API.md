@@ -108,6 +108,8 @@ Every 4xx and 5xx response is `application/problem+json` (RFC 9457):
 
 Each chat and CDS Hooks request ends within `CHAT_DEADLINE_S` (600 s by default). A request that runs over ends in an abstention with `degraded_mode.deadline` and `degraded_mode.error`, and its trace is stored. When the caller disconnects from a chat, compare, differential or CDS Hooks service call, its model work is cancelled; the local 7B server skips a queued request whose caller has gone and stops a running generation at the next token. A cancelled request stores no trace.
 
+At most `CHAT_MAX_CONCURRENCY` (4) chat, compare and CDS Hooks evidence requests run at once; another is refused at once with 429 and `Retry-After: 60` rather than queued behind the one generator. Compare holds one slot for all its arms. Differentials have their own pool of `DIFFERENTIAL_MAX_CONCURRENCY` (4) with `Retry-After: 30`. Refusals are counted in `/metrics` with outcome `refused` and reason `busy`.
+
 ## Security review (2026-12-11)
 
 OWASP API Top 10 2023, read from the code and the generated OpenAPI spec. Nothing was tested against a running service with authentication on.

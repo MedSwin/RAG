@@ -192,6 +192,8 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
             "TREE_MAPPING_PATH": str(workdir / "tree_mapping.json"),
             "DATA_DIR": str(workdir / "data"),
             "TOKENIZERS_PARALLELISM": "false",
+            # The harness sets its own concurrency with --workers; do not refuse its requests.
+            "CHAT_MAX_CONCURRENCY": "64",
         }
     )
     if args.backend == "medswin_local":

@@ -148,17 +148,19 @@ def test_differential_endpoint_answers_429_when_all_slots_are_busy():
     from app.api.v1.endpoints import differential as ep
 
     async def go():
-        ep._slots = asyncio.Semaphore(1)
-        await ep._slots.acquire()
+        from app.api.admission import differential_pool
+
+        held = differential_pool.in_use
+        differential_pool.in_use = differential_pool.limit
         req = Request({"type": "http", "headers": [], "state": {}})
         try:
             await ep.differential(ep.DifferentialRequest(presentation="a" * 20, user_id="u", org_id="o"), req)
         except HTTPException as exc:
-            return exc.status_code
+            return exc.status_code, exc.headers["Retry-After"]
         finally:
-            ep._slots = None
+            differential_pool.in_use = held
 
-    assert asyncio.run(go()) == 429
+    assert asyncio.run(go()) == (429, "30")
 
 
 def test_items_nested_inside_a_copy_of_the_schema_are_unwrapped():

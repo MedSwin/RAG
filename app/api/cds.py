@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.admission import chat_pool
 from app.api.tenant import bind_tenant, fhir_id
 from app.core import telemetry
 from app.medswin.cds import SERVICE_ID, cards_from_chat, discovery, feedback_documents, missing_question_card
@@ -171,13 +172,14 @@ async def cds_service(
     patient_id = fhir_id(body.context.patientId or "") or None
     started = time.perf_counter()
     try:
-        response = await chat(
-            question=question,
-            user_id=user_id,
-            org_id=org_id,
-            patient_id=patient_id,
-            hook_instance=body.hookInstance,
-        )
+        async with chat_pool.slot("cds-hooks"):
+            response = await chat(
+                question=question,
+                user_id=user_id,
+                org_id=org_id,
+                patient_id=patient_id,
+                hook_instance=body.hookInstance,
+            )
     except Exception:
         telemetry.record("cds-hooks", "error", "failed", (time.perf_counter() - started) * 1000.0)
         raise
