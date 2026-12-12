@@ -299,6 +299,7 @@ function ResultPanel({
           No answer was produced because part of the system failed. This is not a finding about the
           evidence. Trace {response?.trace_id || "not available"}.
         </p>
+        {decision?.reason ? <p className="meta">{decision.reason}</p> : null}
         {onRetry ? (
           <button type="button" className="secondary" onClick={onRetry}>
             Try again

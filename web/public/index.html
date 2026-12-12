@@ -179,7 +179,8 @@
       const head = `${title ? `<h2>${escapeHtml(title)}</h2>` : ''}<div class="chip ${escapeHtml(action)}">${escapeHtml(chip)}</div>${askedLine(asked, data.pipeline, ((data.basis || {}).inputs || {}).patient_chart_used)}`;
       const intended = `<p class="meta">${escapeHtml(basis.intended_use || INTENDED_USE)}</p>`;
       if (failed) {
-        return head + `<p class="answer">No answer was produced because part of the system failed. This is not a finding about the evidence. Trace ${escapeHtml(data.trace_id || 'not available')}.</p>` +
+        const cause = decision.reason ? `<p class="meta">${escapeHtml(decision.reason)}</p>` : '';
+        return head + `<p class="answer">No answer was produced because part of the system failed. This is not a finding about the evidence. Trace ${escapeHtml(data.trace_id || 'not available')}.</p>` + cause +
           (title ? '' : '<button type="button" class="secondary" data-retry>Try again</button>') + intended;
       }
       const withheld = basis.decision === 'withheld' || action === 'insufficient_evidence';
