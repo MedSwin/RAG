@@ -239,3 +239,20 @@ def test_citation_contains_provenance_and_policy_metadata():
     assert citation["guideline_version"] == "2026.1"
     assert citation["facets"] == ["guideline_concordance"]
     assert citation["evidence_grade"]["score"] >= 0.9
+
+
+def test_clinical_numbers_are_not_redacted_as_phone_numbers():
+    kept = [
+        "Target INR 2.0 - 3.0 on warfarin",
+        "95% CI 0.82-0.91 (p=0.001)",
+        "Give 1 000 000 units",
+        "HbA1c fell in the 2019-2021 trial",
+        "Ref range 135 - 145 mmol/L",
+        "PMID 12516034",
+    ]
+    for text in kept:
+        assert redact_phi_text(text) == text, text
+    for phone in ("Call 0412 345 678", "+61 2 9876 5432", "1300 123 456", "Call 555-234-5678"):
+        out = redact_phi_text(phone)
+        assert "[REDACTED_PHONE]" in out and not any(ch.isdigit() for ch in out.split("[REDACTED_PHONE]")[0][-3:]), phone
+    assert redact_phi_text("Seen on 2026-12-12.") == "Seen on [REDACTED_DATE]."
