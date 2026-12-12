@@ -678,6 +678,12 @@ class MedSwinOrchestrator:
                 benchmark=bool(benchmark),
             )
             trace.timing_ms["synthesis"] = round((time.perf_counter() - synthesis_started) * 1000.0, 2)
+            # Model steps inside synthesis leave a record in the stored trace (agentic audit M3).
+            premise = answer_artifact.premise_check
+            if premise:
+                trace.tool_calls.append(ToolCall(tool_name="agent.premise", parameters={}, result=premise))
+                if premise.get("status") in ("error", "invalid"):
+                    degraded["premise"] = True
             if provenance.unsupported_claims:
                 degraded["grounding"] = True
             if settings.CLAIM_VERIFIER_ENABLED and not answer_artifact.abstained and not get_verifier().available:

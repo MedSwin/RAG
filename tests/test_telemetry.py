@@ -81,3 +81,40 @@ def test_index_fingerprint_changes_when_the_index_is_rebuilt(tmp_path):
     index.write_bytes(b"a" * 20)
     os.utime(index, (1, 1))
     assert _index_fingerprint((str(index),)) != first
+
+
+def test_the_prompt_hash_covers_the_specialist_prompts(monkeypatch):
+    """Agentic audit M3: app/prompts (specialist and critic prompts) was not hashed."""
+    from pathlib import Path
+
+    from app.core import telemetry
+
+    telemetry.release_stamp.cache_clear()
+    before = telemetry.release_stamp()["prompt_hash"]
+    real_read = Path.read_bytes
+
+    def edited(self):
+        data = real_read(self)
+        return data + b"\n# changed\n" if self.parent.name == "prompts" and self.name == "claims.py" else data
+
+    monkeypatch.setattr(Path, "read_bytes", edited)
+    telemetry.release_stamp.cache_clear()
+    try:
+        assert telemetry.release_stamp()["prompt_hash"] != before
+    finally:
+        telemetry.release_stamp.cache_clear()
+
+
+def test_uncommitted_changes_mark_the_sha_dirty(monkeypatch):
+    import subprocess
+
+    from app.core import telemetry
+
+    monkeypatch.delenv("GIT_SHA", raising=False)
+
+    def fake_run(args, **kwargs):
+        out = "abc123def456\n" if "rev-parse" in args else " M app/main.py\n"
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(telemetry.subprocess, "run", fake_run)
+    assert telemetry._git_sha() == "abc123def456-dirty"

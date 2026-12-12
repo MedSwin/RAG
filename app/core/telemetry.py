@@ -186,7 +186,17 @@ def _git_sha() -> str:
             timeout=3,
             cwd=Path(__file__).resolve().parents[2],
         )
-        return out.stdout.strip() or "unknown"
+        sha = out.stdout.strip() or "unknown"
+        # Uncommitted changes to tracked files would otherwise be stamped as the clean commit
+        # (agentic audit M3).
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            cwd=Path(__file__).resolve().parents[2],
+        )
+        return f"{sha}-dirty" if sha != "unknown" and dirty.stdout.strip() else sha
     except Exception:  # noqa: BLE001
         return "unknown"
 
@@ -199,10 +209,12 @@ def release_stamp() -> Dict[str, str]:
     Two responses with the same stamp came from the same logic and models, so a change in
     behaviour can be traced to a change in one of these fields.
     """
-    prompts = sorted((Path(__file__).resolve().parents[1] / "services" / "prompts").glob("*.py"))
+    # Both prompt folders: app/prompts holds the specialist and critic prompts (agentic audit M3).
+    app_dir = Path(__file__).resolve().parents[1]
+    prompts = sorted([*(app_dir / "services" / "prompts").glob("*.py"), *(app_dir / "prompts").glob("*.py")])
     digest = hashlib.sha256()
     for path in prompts:
-        digest.update(path.name.encode())
+        digest.update(str(path.relative_to(app_dir)).encode())
         digest.update(path.read_bytes())
     gate = "|".join(
         f"{name}={getattr(settings, name, None)}"
