@@ -402,6 +402,9 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
             {"doc_id": str(x.get("doc_id")), "score": x.get("calibrated_score"), "text": (x.get("text") or "")[:1200]}
             for x in sorted((d.get("evidence_bundle") or {}).get("passages", []), key=lambda p: -(p.get("calibrated_score") or 0))[:10]
         ],
+        # The ranking before the gate, also for withheld answers: what a later step (the hosted decision,
+        # for one) would have read. The eval ingests one chunk per document, so the id names the text.
+        "ranked_top": [{"doc_id": str(x.get("doc_id")), "score": x.get("score"), "rerank": x.get("rerank_score")} for x in (d.get("ranked_evidence") or [])[:6]],
         "removed_sentences": len(prov.get("unsupported_claims") or []),
         "removed": [
             {k: (v if not isinstance(v, str) else v[:200]) for k, v in c.items()}

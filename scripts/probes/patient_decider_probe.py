@@ -225,7 +225,10 @@ async def run(items: list[dict], repeat: int) -> None:
                 fh.write(json.dumps(row) + "\n")
 
     async with httpx.AsyncClient(timeout=settings.DECISION_TIMEOUT_S) as client:
-        jobs = [one(client, item, arm, rep) for rep in range(repeat) for item in items for arm in ARMS]
+        # The chart pairs first: they answer whether the decider reads the chart. Repeats only for them.
+        ordered = sorted(items, key=lambda item: item["set"] != "pairs")
+        jobs = [one(client, item, arm, rep) for rep in range(repeat) for item in ordered for arm in ARMS
+                if rep == 0 or item["set"] == "pairs"]
         await asyncio.gather(*jobs)
 
 
