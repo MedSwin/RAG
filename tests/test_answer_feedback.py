@@ -102,3 +102,17 @@ def test_the_two_clinician_pages_keep_the_same_behaviour():
     for phrase in shared:
         assert phrase in react, f"React app lacks: {phrase}"
         assert phrase in fallback, f"fallback page lacks: {phrase}"
+
+
+def test_signing_out_clears_the_last_answer_on_both_pages():
+    """Review finding: the previous answer, chart passages included, stayed on screen after sign-out."""
+    react = (ROOT / "web/src/App.tsx").read_text(encoding="utf-8")
+    fallback = (ROOT / "web/public/index.html").read_text(encoding="utf-8")
+    react_out = react[react.index("Signed out: the next person"):]
+    react_out = react_out[: react_out.index("setSignedIn(identity)")]
+    for step in ("ticket.current++", "abort()", "setResponse(null)", "setCompare(null)", "setTrace(null)", 'setQuery("")'):
+        assert step in react_out, step
+    fallback_out = fallback[fallback.index("function signOut()"):]
+    fallback_out = fallback_out[: fallback_out.index("showIdentity();\n    }")]
+    for step in ("ticket++", "abort()", "out.innerHTML", "getElementById('query').value = ''"):
+        assert step in fallback_out, step

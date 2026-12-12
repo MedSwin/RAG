@@ -410,6 +410,14 @@
     }
     function signOut() {
       sessionStorage.removeItem(TOKEN_KEY);
+      // The next person at this screen must not see the last answer, its chart passages or the question.
+      ticket++;
+      if (inFlight) inFlight.abort();
+      setBusy(false);
+      err.textContent = '';
+      out.innerHTML = '<p class="meta">Signed out. The last answer was cleared from this screen.</p>';
+      document.getElementById('query').value = '';
+      document.getElementById('patient').value = '';
       showIdentity();
     }
     document.getElementById('sign-in-btn').onclick = () => {

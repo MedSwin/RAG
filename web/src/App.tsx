@@ -64,7 +64,8 @@ function evidenceLabel(id: string): string {
   return id;
 }
 
-type Asked = { query: string; patientId: string; pipeline: Pipeline };
+// userId and orgId are who asked, so feedback on the answer is sent as the same person.
+type Asked = { query: string; patientId: string; pipeline: Pipeline; userId?: string; orgId?: string };
 
 // UI audit F10. Codes match OVERRIDE_REASONS in app/api/v1/endpoints/feedback.py.
 const OVERRIDE_REASONS: [string, string][] = [
@@ -554,12 +555,14 @@ export function App() {
     setTrace(null);
     setCompare(null);
     setResponse(null);
-    setAsked(request);
+    // The identity at the moment of asking (a retry after signing in asks as the new identity).
+    const who = { userId, orgId };
+    setAsked({ ...request, ...who });
     try {
       const payload = {
         query: request.query,
-        user_id: userId,
-        org_id: orgId,
+        user_id: who.userId,
+        org_id: who.orgId,
         patient_id: request.patientId || undefined,
         top_k: request.pipeline === "naive" ? topK : undefined,
       };
@@ -571,7 +574,7 @@ export function App() {
         setResponse(data);
         if (data.trace_id) {
           try {
-            const fetched = await getTrace(data.trace_id, orgId);
+            const fetched = await getTrace(data.trace_id, who.orgId);
             if (mine === ticket.current) setTrace(fetched);
           } catch {
             /* chat succeeded; trace optional */
@@ -666,6 +669,19 @@ export function App() {
             identity={signedIn}
             prompt={needsSignIn}
             onChange={(identity) => {
+              if (!identity) {
+                // Signed out: the next person at this screen must not see the last answer or its chart passages.
+                ticket.current++;
+                inFlight.current?.abort();
+                setLoading(false);
+                setResponse(null);
+                setCompare(null);
+                setTrace(null);
+                setAsked(undefined);
+                setError(null);
+                setQuery("");
+                setPatientId("");
+              }
               setSignedIn(identity);
               setNeedsSignIn(false);
             }}
@@ -732,7 +748,7 @@ export function App() {
               trace={trace}
               asked={asked}
               onRetry={retry}
-              identity={{ userId, orgId }}
+              identity={{ userId: asked?.userId ?? userId, orgId: asked?.orgId ?? orgId }}
             />
           ) : (
             <p className="meta">
