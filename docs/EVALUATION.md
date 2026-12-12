@@ -441,6 +441,16 @@ Question for S-verdict-4: how reliable is `fr-decider` when the question is abou
 
 Reading: `fr-decider` is a reliable reader of a patient's facts, but a safe route needs a local step that extracts correct, identifier-free facts (fix N2 first), and a clinical "no interaction found" result still needs the local deterministic rules, not the decider. Production is unchanged: patient-specific questions are not sent. Whether to send a locally extracted fact list is a decision for the product owner.
 
+After the extractor fix (13 December 2026). The chart medication reader now drops a drug that the text says was stopped, ceased, discontinued or held after its name (`app/safety/drug_rules.py`, audit N2). Re-running the fact-list arm on the pairs, with 2 of 189 charts still mis-extracted ("calcium (regular)": a bare element name is skipped on purpose, as free text uses it for lab values):
+
+| pairs / arm | Decided of 189 | Right when decided | Present / absent / ceased right | All three right |
+|---|---|---|---|---|
+| chart (identifiers sent) | 133 | 128 (0.962) | 54 / 18 / 56 of 63 | 17 of 63 |
+| facts, before the fix | 142 | 81 (0.57) | 52 / 20 / 9 of 63 | 1 of 63 |
+| **facts, after the fix** | 110 | **103 (0.936)** | 53 / 29 / 21 of 63 | 17 of 63 |
+
+The locally extracted, identifier-free fact list (no identifiers in all 362 payloads) matches the full chart on the cases it decides and on rules right in all three variants. It decides fewer "absent" and "ceased" charts (29 and 21 of 63, against 18 and 56 for the chart arm on "ceased"), because "no interaction named" still reads as not addressed, and repeat agreement is lower (53 of 78 comparable pairs). So the fact list is a workable carrier for the decider's reading of a patient's current medicines, but it cannot decide "no interaction", which stays with the deterministic rules. Sending it is the product owner's decision (ADR 0006 would need an amendment); nothing changed in production.
+
 ## A local yes/no check from the claim verifier: not good enough (12 December 2026)
 
 Patient-specific questions are never sent to `fr-decider` (ADR 0006), so their yes or no is the 7B's

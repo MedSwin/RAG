@@ -51,7 +51,10 @@ def test_aliases_fold_onto_one_name():
 
 
 def test_a_negated_or_stopped_drug_is_not_current():
-    assert find_drugs("Warfarin was stopped. Started apixaban.") == ["warfarin", "apixaban"]
+    assert find_drugs("Warfarin was stopped. Started apixaban.") == ["apixaban"]
+    assert find_drugs("Tranylcypromine was ceased in January 2025 and has not been restarted.") == []
+    assert find_drugs("Warfarin (stopped). Taking apixaban.") == ["apixaban"]
+    assert find_drugs("Warfarin 5 mg daily, not stopped. Apixaban held.") == ["warfarin"]
     assert find_drugs("Stopped warfarin last week; now on apixaban.") == ["apixaban"]
     assert find_drugs("Avoid simvastatin with clarithromycin.") == []
     assert find_drugs("Allergic to penicillin. Taking metoprolol.") == ["metoprolol"]

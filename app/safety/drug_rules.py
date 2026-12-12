@@ -387,6 +387,14 @@ _NEGATION = re.compile(
 )
 
 
+# "warfarin was stopped", "tranylcypromine was ceased in January 2025": the drug is named first and
+# the clause then says it is no longer taken. "has not been restarted" is not a stop word.
+_STOPPED_AFTER = re.compile(
+    r"^\s*\(?\s*(?:was|were|has\s+been|had\s+been|is|are|now)?\s*"
+    r"(?:stopped|ceased|discontinued|withdrawn|held|on\s+hold|no\s+longer\s+(?:taking|taken|used|prescribed))\b"
+)
+
+
 def canonical(name: str) -> str:
     key = " ".join(str(name or "").lower().replace("’", "'").split())
     return ALIASES.get(key, key)
@@ -412,6 +420,8 @@ def find_drugs(text: str, *, skip_negated: bool = True, structured: bool = False
             head = lowered[clause_start + 1: match.start()]
             if _NEGATION.search(head):
                 continue
+        if skip_negated and _STOPPED_AFTER.match(lowered[match.end():match.end() + 60]):
+            continue
         name = canonical(match.group(1))
         if not structured and name in _BARE_ELEMENTS:
             continue
