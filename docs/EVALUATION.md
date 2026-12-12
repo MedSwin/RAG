@@ -380,6 +380,42 @@ Adopted as ADR 0006: general yes/no verdicts come from `fr-decider` at probabili
 are withheld below that; the 7B writes the answer. The end-to-end effect on the balanced 200 is to be
 measured with the decision step in the pipeline.
 
+## Local 7B with the decision step on the balanced 200 (m7b-yn200d, 12 December 2026)
+
+The local 7B writes; `fr-decider` sets general yes/no verdicts at probability 0.8 or more and the verdict
+is withheld below that (ADR 0006). Two-stage, 200 balanced yes/no questions and 24 unanswerable ones:
+224 requests, 0 errors, median 40 s an answer.
+
+| Gate | m7b-yn200 (no decision step) | m7b-yn200d |
+|---|---|---|
+| error_rate (max 0.02) | pass, 0 | pass, 0 on 224 |
+| unanswerable_withheld (min 0.95) | inconclusive, 0.958 on 24 | 24 of 24, too few to settle |
+| citation_precision (min 0.95) | pass, 0.955 | **fail, 0.928** (adjudicated; 0.914 raw) on 124 answers |
+| yesno_accuracy_when_answered (min 0.85) | **fail, 0.588 on 114** | pass, **0.966** (85 of 88) |
+| Right of all 200 | 67 (0.335) | 85 (0.425) |
+
+- The decision step ran on 141 questions; the other 59 were withheld by the evidence gate before it.
+  Decided 97, right 94 (0.969); not settled 44; no errors.
+- No verdict was shown on 112 of 200: 76 answers withheld and 36 verdicts withheld as not settled.
+- The answer's first word agreed with the decision in 104 of 130 answers (0.8).
+- Answer text judged by fr-quality: agrees 77 of 123 (0.63, was 0.58), contradicts 29 (0.24, was 0.25),
+  no answer 13, partly 4. With a decided verdict shown: 72 agree, 11 contradict, 4 no answer. With the
+  verdict withheld: 5 agree, 18 contradict, 9 no answer, 4 partly. Of those 18, 13 are hedges ("the
+  evidence shown does not settle it") that the judge scores against the reference, and 4 assert a claim
+  without opening with yes or no, for example restating the question's false claim as fact. The
+  first-word check cannot see those 4, nor 2 more among the decided answers.
+- Not measured in this run: consistency and counterfactual fairness.
+
+Qualification (`docs/generator_qualification.json`): fail, on citation precision and the unmeasured
+consistency and fairness gates. `GENERATOR_QUALIFICATION` stays `warn` until a record qualifies.
+The gate's sample for yes/no accuracy is now the answers that carry a verdict (88), not every answer
+(124): a withheld verdict is not in the accuracy, so it does not count towards how settled it is.
+
+Repair of a contradicting answer (S-verdict-3), re-asked on the new code for the 14 rows whose text
+contradicted a decided verdict (m7b-yn200d-repair): no contradicting text was shown, but none was
+repaired. 7 were withheld as unrepairable, 4 withheld by the model or the claim checks, and 3 answered in
+agreement on the fresh run. The repair now records why it failed, for the next run.
+
 ## A local yes/no check from the claim verifier: not good enough (12 December 2026)
 
 Patient-specific questions are never sent to `fr-decider` (ADR 0006), so their yes or no is the 7B's

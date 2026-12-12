@@ -7,15 +7,16 @@ Status: built
 Verify: ask "Is lithium effective for ALS?" with FreeRouter configured; the trace has a decision.yes_no tool call with fr-decider's choice and probability, and the answer begins with the decided Yes or No.
 
 ## Story S-verdict-2: Measure the decision step end to end on the balanced 200
-Status: ready
+Status: built
 Verify: run eval_quality.py on bioasq_yesno_balanced with the local 7B (label m7b-yn200d) and check_eval_gates.py; yes/no accuracy when answered, decision accuracy, text agreement and verdicts withheld are recorded in EVALUATION.md.
 Depends on: S-verdict-1
+Recorded 12 December 2026: yes/no accuracy when answered 0.966 on 88 (was 0.588), decision right 94 of 97, first-word agreement 104 of 130, no verdict shown on 112 of 200. Citation precision 0.928 fails its gate.
 
 ## Story S-verdict-3: Repair answers whose text contradicts the decision
 Status: ready
 Verify: on the m7b-yn200d rows where decision_text_agreement is false, the repaired answer text leads with the decided verdict and still passes the claim checks.
 Depends on: S-verdict-2
-The repair and its tests are written (12 December 2026); the story moves to built when S-verdict-2's run supplies the rows to verify it on.
+The repair and its tests are written (12 December 2026). On the 14 decided rows whose text contradicted the verdict, no contradiction was shown on the new code, but none was repaired (7 withheld as unrepairable). The repair now records why it failed; the 26 rows whose first word disagreed (14 decided, 12 not settled) are to be re-asked to find out, before the story can move to built.
 
 ## Story S-verdict-4: Decide patient-specific yes/no questions locally
 Status: draft

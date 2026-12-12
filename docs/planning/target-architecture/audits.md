@@ -80,6 +80,8 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | ID | Finding | Status |
 |---|---|---|
 | N1 | torch, faiss and scikit-learn each bundle an OpenMP runtime. Loading faiss before torch's first operation segfaulted the process; torch first aborted with "OMP Error #15" unless scikit-learn had set `KMP_DUPLICATE_LIB_OK`. The app's own import order happened to work | Fixed: faiss loads on first use; the served index is HNSW. A FAISS-backed process still holds two runtimes |
+| N2 | The chart medication reader (`find_drugs`) skips a drug stopped before its mention ("Stopped warfarin") but keeps one stopped after it ("Warfarin was stopped", "tranylcypromine was ceased in January 2025"), so a long-ceased drug still raises interaction alerts. Keeping recently stopped drugs is the safer side for drugs that interact through a washout (MAO inhibitors, fluoxetine), so the fix needs a rule that knows when a drug was stopped, not just whether | Open: over-alerts, never misses; found by the patient-specific decider probe, 12 December 2026 |
+| N3 | Schema-constrained decoding on the 7B server allows up to 12 whitespace characters between JSON tokens, so structure whitespace costs tokens from a 2048-token window (a two-field reply took 41 tokens). No truncation shows in m7b-yn200d | Open, low: `max_consecutive_whitespaces` can be lowered in `_schema_constraint`; the change needs a 7B change-gate run, since the default gate uses fr-fast |
 
 ## Review of the 12 December 2026 commits
 
