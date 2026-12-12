@@ -305,3 +305,29 @@ not do this (open gap G8). The corrected anti-amyloid question is left out.
   was wrong.
 - One judged contradiction is arguable: the judge rejected "Integrins are part of the
   extracellular matrix" (integrins are transmembrane receptors) although BioASQ's answer is yes.
+
+## Local 7B on the balanced 200 (m7b-yn200, 12 December 2026)
+
+Run before the PHI-redaction, citation and clinical-scope fixes of 12 December. 448 requests,
+0 errors.
+
+| Gate | Result |
+|---|---|
+| error_rate (max 0.02) | pass, 0 |
+| unanswerable_withheld (min 0.95) | inconclusive, 0.958 on 24 |
+| citation_precision (min 0.95) | pass, 0.955 (adjudicated) |
+| yesno_accuracy_when_answered (min 0.85) | **fail, 0.588 on 114** |
+| decision_agreement / verdict_agreement | pass, 1.0 / 1.0 |
+
+- Answered 114 of 200, abstained on 86 (54 of them gold "no").
+- 15 answers had no usable yes/no verdict (`exact_answer` was a noun such as "lithium" or
+  "N/A", or a sentence). Without those, accuracy is 67 of 99 (0.68).
+- Strong yes bias: 25 gold-"no" questions answered "yes", 7 gold-"yes" answered "no".
+- Answer form (open gap G17): bare "Yes"/"No" answers were right 36 of 50 (0.72), restatements
+  12 of 17 (0.71), other forms 19 of 47 (0.40, mostly the missing verdicts). Bare and restated
+  answers are not less accurate, so the answer form is not the defect and is left alone.
+- Answer text judged by fr-quality (`scripts/judge_answer_text.py`): agrees 66 of 113 (58%),
+  contradicts 28 (25%), no answer 12, partly 7. 21 of the 28 contradictions are on gold-"no"
+  questions: the 7B affirms the question's premise. The best evidence score is the same
+  (median 0.99) for agreeing and contradicting answers, so evidence strength cannot screen
+  these out.
