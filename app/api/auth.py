@@ -117,6 +117,11 @@ def verify_hs256(token: str, secret: str, *, now: float | None = None) -> Dict[s
     return claims
 
 
+# Peer addresses that are this machine. "testclient" is the address FastAPI's in-process test
+# client reports; no network peer can have it, because a real peer address is an IP.
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     """Require a signed HS256 bearer token when ENABLE_AUTH is true."""
 
@@ -129,6 +134,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if settings.ENABLE_RBAC and not settings.ENABLE_AUTH:
             return JSONResponse(status_code=401, content={"detail": "Authentication is not configured"})
         if not settings.ENABLE_AUTH:
+            # Auth off is for a single machine. Without this check any device on the clinic network
+            # could read traces and charts, write evidence and delete audit records.
+            host = request.client.host if request.client else ""
+            if host not in _LOCAL_HOSTS:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Authentication is off, so only this machine may call the API"},
+                )
             return await call_next(request)
         header = request.headers.get("Authorization") or ""
         if not header.startswith("Bearer "):

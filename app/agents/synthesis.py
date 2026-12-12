@@ -7,6 +7,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from app.agents.premise import check_premise, guidance_line, is_yes_no_question
 from app.agents.base import (
     _caution_head,
     _is_prompt_caution,
@@ -151,6 +152,15 @@ def _inline_chunk_ids(answer: str, allowed: set[str]) -> List[str]:
     return ordered
 
 
+def _exact_with_premise(exact: Any, query: str, premise: Optional[Dict[str, Any]]) -> Any:
+    """The benchmark yes/no verdict. When the model's own verdict field is not a yes or no (a noun
+    such as "lithium", or a sentence), the verified premise check's stance gives it instead."""
+    value = normalise_exact_answer(exact, query)
+    if value in ("yes", "no") or not premise or premise.get("status") != "quote_verified":
+        return value
+    return {"supports": "yes", "refutes": "no"}.get(premise.get("stance"), value)
+
+
 class SynthesisAgent:
     def __init__(self, client: LLMClient):
         self.client = client
@@ -246,6 +256,7 @@ class SynthesisAgent:
             shown_ids = set(shown)
             shown_passages = [passage for passage in evidence_bundle.passages if passage.chunk_id in shown_ids]
             notes = "; ".join(str(note) for note in (safety_notes or []) if str(note or "").strip()) or "none"
+            premise_passages = [(p.chunk_id, redact_phi_text(p.text or "")) for p in shown_passages]
             user_content = (
                 f"Query: {query}\n\nFacet coverage:\n{coverage_text}\n\n"
                 f"Evidence:\n{evidence_text}\n\n"
@@ -260,6 +271,7 @@ class SynthesisAgent:
                 f"[{p.chunk_id}] {lead_with_caution(redact_phi_text(p.text or ''))}"
                 for p in prioritize_passages(list(evidence_bundle.passages))
             )
+            premise_passages = [(p.chunk_id, redact_phi_text(p.text or "")) for p in evidence_bundle.passages]
             user_content = (
                 f"Query: {query}\n\nFacet coverage:\n{coverage_text}\n\n"
                 f"Evidence:\n{evidence_text}\n\n"
@@ -268,6 +280,10 @@ class SynthesisAgent:
                 "(chunk_ids only from evidence), uncertainty, contraindications_risks, next_steps. "
                 "Do not present autonomous diagnosis or treatment orders."
             )
+        premise: Optional[Dict[str, Any]] = None
+        if settings.PREMISE_CHECK_ENABLED and is_yes_no_question(query) and premise_passages:
+            premise = await check_premise(self.client, query, evidence_text, premise_passages)
+            user_content += guidance_line(premise)
         messages = [
             {"role": "system", "content": answer_prompt.SYSTEM},
             {"role": "user", "content": user_content},
@@ -277,6 +293,10 @@ class SynthesisAgent:
             from app.services.prompts import benchmark as benchmark_prompt
             messages[-1]["content"] += benchmark_prompt.SYSTEM_SUFFIX
             schema = benchmark_prompt.SCHEMA
+            if is_yes_no_question(query):
+                # Without this the 7B filled the verdict with a noun ("lithium") or a sentence in
+                # 15 of 114 answers. The model still chooses; only the form is fixed.
+                schema = {**schema, "properties": {**schema["properties"], "exact_answer": {"type": "string", "enum": ["yes", "no"]}}}
         response = await self.client.call_llm(messages, json_schema=schema)
         raw_content = str(response.get("content") or "").strip()
         try:
@@ -335,9 +355,10 @@ class SynthesisAgent:
         artifact = AnswerArtifact(
             content=str(answer_data.get("answer") or ""),
             rendered_text=rendered,
-            exact_answer=normalise_exact_answer(answer_data.get("exact_answer"), query) if benchmark else None,
+            exact_answer=_exact_with_premise(answer_data.get("exact_answer"), query, premise) if benchmark else None,
             ideal_answer=ideal,
             cited_chunk_ids=provenance.cited_chunk_ids,
             abstained=bool(answer_data.get("insufficient_evidence", False)),
+            premise_check=premise,
         )
         return rendered, provenance, artifact

@@ -214,6 +214,7 @@ def release_stamp() -> Dict[str, str]:
             "TOPICAL_GATE_ENABLED",
             "CLAIM_VERIFIER_ENABLED",
             "CLAIM_VERIFIER_MIN_SUPPORT",
+            "PREMISE_CHECK_ENABLED",
         )
     )
     from app.scoring.calibrate import get_calibration_store
@@ -232,7 +233,23 @@ def release_stamp() -> Dict[str, str]:
             ).encode()
         ).hexdigest()[:12],
         "calibration": get_calibration_store().version,
+        "index": _index_fingerprint((settings.HNSW_INDEX_PATH, settings.HNSW_MAPPING_PATH)),
     }
+
+
+def _index_fingerprint(paths) -> str:
+    """Name the search index by its files' sizes and modification times. Re-ingesting or
+    re-embedding changes it, so two traces show whether they searched the same index. "none" when
+    no index file exists (a fresh install, or a cloud vector store)."""
+    digest = hashlib.sha256()
+    found = False
+    for raw in paths:
+        path = Path(raw or "")
+        if path.is_file():
+            found = True
+            stat = path.stat()
+            digest.update(f"{path.name}:{stat.st_size}:{int(stat.st_mtime)}".encode())
+    return digest.hexdigest()[:12] if found else "none"
 
 
 def _model_fingerprint(path_or_name: str) -> str:

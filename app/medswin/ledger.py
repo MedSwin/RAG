@@ -291,6 +291,15 @@ def apply_claim_alignment(
 
 
 _STALE_TERMS = ("outdated", "obsolete", "superseded", "population mismatch")
+_STALE = re.compile(
+    r"(?<![a-z])(?:(not|no|never|isn't|is not|aren't|nor)\s+(?:\w+\s+){0,2})?"
+    r"(outdated|obsolete|superseded|population mismatch)\b"
+)
+
+
+def _calls_stale(text: str) -> bool:
+    """True when the text calls a source stale without negating it ("not outdated" does not count)."""
+    return any(match.group(1) is None for match in _STALE.finditer(text.lower()))
 
 
 def adjudicate_contradictions(
@@ -303,8 +312,9 @@ def adjudicate_contradictions(
         if batch.agent_id != "critic":
             continue
         for claim in batch.claims:
-            text = f"{claim.claim} {claim.chunk_id}".lower()
-            if claim.chunk_id and any(term in text for term in _STALE_TERMS):
+            # Only a claim that calls the source stale, without negating it, can resolve one:
+            # "cpg-1 is not outdated; the conflict is genuine" used to resolve the conflict.
+            if claim.chunk_id and _calls_stale(claim.claim or ""):
                 cited_stale.add(claim.chunk_id)
     for pair in pairs:
         if pair.resolved or pair.severity == "high":

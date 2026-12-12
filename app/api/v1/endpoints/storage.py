@@ -43,7 +43,6 @@ class StoreChunksRequest(BaseModel):
     """Request model for normalizing, embedding, and storing tenant chunks."""
     org_id: str = Field(min_length=1)
     chunks: List[Dict[str, Any]] = Field(min_length=1)
-    collection_name: str = "chunks"
     batch_size: int = Field(default=100, ge=1, le=1000)
     source_type: SourceType = SourceType.LIT
 
@@ -121,6 +120,19 @@ def _is_operator(http_request: Request) -> bool:
 
 def _is_chart(chunk: Dict[str, Any]) -> bool:
     return str(chunk.get("source_type") or "").upper() == "EMR"
+
+
+# Fields that decide how far a passage is trusted and how it ranks. Only an operator may set them;
+# for anyone else the server assigns them, so a clinician cannot plant a top-ranked "guideline".
+_TRUST_FIELDS = ("source_reliability", "evidence_grade", "created_at", "embedding", "embedding_model", "embedding_space", "tokenized_text")
+
+
+def _requests_trusted_source(request: StoreChunksRequest) -> bool:
+    """A guideline, safety or chart source, at request or chunk level."""
+    trusted = {SourceType.CPG.value, SourceType.SAFETY.value, SourceType.EMR.value}
+    if request.source_type.value in trusted:
+        return True
+    return any(str(raw.get("source_type") or "").upper() in trusted for raw in request.chunks)
 
 
 def _requests_chart(request: StoreChunksRequest) -> bool:
@@ -327,14 +339,20 @@ async def store_chunks(
 ):
     """Normalize, document-embed, persist, then rebuild the shared ANN."""
     request = bind_body_org(http_request, request)
-    if _requests_chart(request) and not _is_operator(http_request):
+    operator = _is_operator(http_request)
+    if _requests_chart(request) and not operator:
         raise HTTPException(status_code=403, detail="An operator role is required to store a chart")
+    if _requests_trusted_source(request) and not operator:
+        raise HTTPException(status_code=403, detail="An operator role is required to store guideline or safety sources")
+    raw_chunks = request.chunks if operator else [
+        {key: value for key, value in raw.items() if key not in _TRUST_FIELDS} for raw in request.chunks
+    ]
     try:
-        normalized = [_normalize_chunk(raw, request.org_id, request.source_type) for raw in request.chunks]
+        normalized = [_normalize_chunk(raw, request.org_id, request.source_type) for raw in raw_chunks]
         await _attach_missing_embeddings(normalized, request.batch_size)
         result = await storage_service.store_chunks(
             chunks=normalized,
-            collection_name=request.collection_name,
+            collection_name="chunks",
             batch_size=request.batch_size,
         )
         scheduled = False
@@ -350,7 +368,7 @@ async def store_chunks(
             skipped_count=result.get("skipped_count", 0),
             failed_count=result["failed_count"],
             total_chunks=len(normalized),
-            collection_name=request.collection_name,
+            collection_name="chunks",
             message=(
                 f"Stored {result['success_count']} new chunks, skipped "
                 f"{result.get('skipped_count', 0)} existing chunks, and failed {result['failed_count']}."
@@ -464,6 +482,9 @@ async def clear_chunks(
 ):
     org_id = bind_org(http_request, org_id)
     require_operator(http_request)
+    if collection_name != "chunks":
+        # Audit traces, sessions and feedback are records, not content: they are not cleared here.
+        raise HTTPException(status_code=400, detail="Only the chunks collection can be cleared")
     try:
         result = await storage_service.clear_chunks(collection_name, org_id=org_id)
         return {

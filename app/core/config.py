@@ -16,13 +16,14 @@ class Settings(BaseSettings):
     VERSION: str = "2.0.0"
 
     # Server settings
-    APP_HOST: str = "0.0.0.0"
+    APP_HOST: str = "127.0.0.1"
     APP_PORT: int = 8100
     HOST: str = "0.0.0.0"  # Legacy alias
     PORT: int = 8100  # Legacy alias
 
     # CORS settings
-    ALLOWED_ORIGINS: List[str] = ["*"]
+    # The web UI is served on the API origin (/app), so it needs no cross-origin access.
+    ALLOWED_ORIGINS: List[str] = []
 
     # Database settings
     MONGODB_URL: str = "mongodb://localhost:27017"
@@ -163,6 +164,11 @@ class Settings(BaseSettings):
     CLAIM_VERIFIER_ENABLED: bool = True
     CLAIM_VERIFIER_PATH: str = "./models/MiniCheck-Flan-T5-Large"
     CLAIM_VERIFIER_MIN_SUPPORT: float = 0.3
+    # Before a yes/no answer, the model quotes the passage that settles the question's claim and
+    # says whether it supports or refutes it (app/agents/premise.py). One extra model call.
+    # Off by default: on the local 7B its stance was right in 19 of 32 probe questions (59%), so it
+    # moved the yes bias to a no bias without adding information (EVALUATION.md, 12 December).
+    PREMISE_CHECK_ENABLED: bool = False
     SUFF_TOPICAL_THRESHOLD: float = 0.40
     DEFAULT_CLINICAL_SCOPE: str = "clinician_cds"
     RERANK_CALIBRATION_PATH: str = "./data/calibration/rerank.json"

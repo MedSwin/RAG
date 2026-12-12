@@ -23,7 +23,7 @@ def test_metrics_text_counts_requests_and_latency():
 
 def test_release_stamp_names_code_prompts_and_gate():
     stamp = telemetry.release_stamp()
-    assert set(stamp) == {"git_sha", "prompt_hash", "gate_hash", "generator", "models_hash", "calibration"}
+    assert set(stamp) == {"git_sha", "prompt_hash", "gate_hash", "generator", "models_hash", "calibration", "index"}
     assert all(isinstance(v, str) and v for v in stamp.values())
     assert len(stamp["prompt_hash"]) == 12 and len(stamp["gate_hash"]) == 12
 
@@ -67,3 +67,17 @@ def test_drift_signals_count_evidence_strength_and_removed_sentences():
     assert 'medswin_removed_sentences_total{pipeline="two-stage",reason="claim_verifier"} 1' in text
     assert 'medswin_removed_sentences_total{pipeline="two-stage",reason="unsupported_number_or_drug"} 2' in text
     telemetry.reset()
+
+
+def test_index_fingerprint_changes_when_the_index_is_rebuilt(tmp_path):
+    import os
+
+    from app.core.telemetry import _index_fingerprint
+
+    index = tmp_path / "hnsw_index.bin"
+    assert _index_fingerprint((str(index),)) == "none"
+    index.write_bytes(b"a" * 10)
+    first = _index_fingerprint((str(index),))
+    index.write_bytes(b"a" * 20)
+    os.utime(index, (1, 1))
+    assert _index_fingerprint((str(index),)) != first

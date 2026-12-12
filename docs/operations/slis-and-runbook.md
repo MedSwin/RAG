@@ -22,7 +22,7 @@ A rise in `reason="error"` or `flag="error"` means requests are failing inside t
 
 ## Runbook: local 7B not answering
 
-1. `curl -s http://127.0.0.1:8765/health`. No reply means the server is down. Start it with `MEDSWIN_LLM_PORT=8765 .venv/bin/python scripts/serve-medswin-llm.py` (the `--port` flag is ignored).
+1. `curl -s http://127.0.0.1:8000/health`. No reply means the server is down. Start it with `.venv/bin/python scripts/serve-medswin-llm.py` (port 8000, the app's default `MEDSWIN_LLM_URL`; set `MEDSWIN_LLM_PORT` to change it, the `--port` flag is ignored). The eval harness expects port 8765 by default; pass `--llm-url http://127.0.0.1:8000/v1/chat/completions` to use the app's server. The 7B takes about 14 GB in float16, so check memory before running two.
 2. HTTP 500 "empty completion" in its log: the model produced nothing usable twice. Set `MEDSWIN_DEBUG_PROMPT_DIR` to capture prompts and the raw text, reproduce, then unset it (captures can hold patient details).
 3. HTTP 503 "out of GPU memory": restart the server. A long decode can exhaust MPS memory.
 4. HTTP 503 "deadline passed while queued": requests waited longer than `MEDSWIN_REQUEST_DEADLINE_S` (170 s) behind others. The 7B serves one request at a time, so this means more load than it can take; something else on the GPU (an eval's embedder, reranker and verifier) slows it about fourfold.

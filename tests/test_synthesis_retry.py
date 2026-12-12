@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from app.agents.synthesis import SynthesisAgent
 from app.schemas.enums import SourceType
 from app.schemas.evidence import CandidatePassage, EvidenceBundle
@@ -15,6 +17,14 @@ class Client:
     async def call_llm(self, messages, **kwargs):
         self.calls += 1
         return {"content": self.replies.pop(0)}
+
+
+@pytest.fixture(autouse=True)
+def _no_premise_check(monkeypatch):
+    # These tests script the synthesis replies; the premise step would take one of them.
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "PREMISE_CHECK_ENABLED", False)
 
 
 def _run(client):

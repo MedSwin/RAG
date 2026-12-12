@@ -161,3 +161,18 @@ def test_adjudicated_citations_count_only_in_the_adjudicated_precision(monkeypat
     assert s["evidence_precision"] == 0.5 and s["answers_with_citation"] == 1.0
     result = {"answerable": s}
     assert g.metrics(result)["citation_precision"] == 0.667
+
+
+def test_summary_measures_the_premise_check_on_its_own():
+    module = _eval_module()
+    base = {"wall_s": 1, "removed_sentences": 0, "n_citations": 0, "gold_in_top10": True, "gold_recall_at10": 1}
+    rows = [
+        {**base, "query": "a", "abstained": False, "truth": "no", "pred": "no", "premise": {"status": "quote_verified", "stance": "refutes"}},
+        {**base, "query": "b", "abstained": False, "truth": "no", "pred": "yes", "premise": {"status": "quote_verified", "stance": "refutes"}},
+        {**base, "query": "c", "abstained": False, "truth": "yes", "pred": "yes", "premise": {"status": "unverified_quote", "stance": "refutes"}},
+    ]
+    s = module.summarise(rows, "answerable")
+    assert s["premise_checked"] == 3
+    assert s["premise_verified"] == 2
+    assert s["premise_stance_accuracy"] == 1.0
+    assert s["premise_verdict_overrides"] == 1

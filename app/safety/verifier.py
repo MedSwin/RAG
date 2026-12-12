@@ -64,6 +64,9 @@ class ClaimVerifier:
     def __init__(self, path: Optional[str] = None):
         self.path = Path(path or settings.CLAIM_VERIFIER_PATH)
         self._lock = threading.Lock()
+        # Requests call the verifier from worker threads; one forward pass at a time on the GPU
+        # the 7B shares, so two requests cannot run MPS inference over each other.
+        self._infer_lock = threading.Lock()
         self._model: Any = None
         self._tokenizer: Any = None
         self._device: Any = None
@@ -133,7 +136,7 @@ class ClaimVerifier:
         eos = self._tokenizer.eos_token
         scores: List[float] = []
         batch = 8
-        with torch.inference_mode():
+        with self._infer_lock, torch.inference_mode():
             for i in range(0, len(pairs), batch):
                 part = pairs[i : i + batch]
                 enc = self._tokenizer(

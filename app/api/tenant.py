@@ -38,7 +38,10 @@ def bind_org(request: Request, org_id: str) -> str:
 
 
 def require_operator(request: Request) -> None:
-    """Allow a local caller. A signed caller must hold the operator role."""
+    """Allow a local caller. A signed caller must hold the operator role.
+
+    A caller without a token reaches here only when auth is off, and the auth middleware then
+    admits only this machine, so "no token" means a local operator."""
     token_user = str(getattr(request.state, "user_id", "") or "").strip()
     if not token_user:
         return

@@ -124,3 +124,30 @@ def test_an_uncited_answer_cites_the_passage_the_claim_check_matched():
     )
     assert provenance.cited_chunk_ids == ["a#0"]
     assert _MATCHED_CITATION_USE in rendered and "No valid retrieved chunk citations" not in rendered
+
+
+def test_advice_and_next_steps_that_name_a_dose_are_claim_checked():
+    from app.safety.grounding import verify_answer
+
+    answer = {
+        "answer": "Consider ibuprofen 400 mg for this patient with kidney disease. Review renal function regularly.",
+        "next_steps": ["Start ibuprofen 400 mg three times daily", "Discuss options with the patient"],
+        "uncertainty": "Ibuprofen 400 mg is safe in kidney disease",
+    }
+    reject_all = lambda texts, claims: [0.0] * len(claims)
+    result, removed = verify_answer(answer, ["Ibuprofen 400 mg is contraindicated in kidney disease."], reject_all, 0.3)
+    assert "ibuprofen" not in result["answer"].lower()
+    assert "Review renal function regularly." in result["answer"]
+    assert result["next_steps"] == ["Discuss options with the patient"]
+    assert result["uncertainty"] == ""
+    assert {r["field"] for r in removed} == {"answer", "next_steps", "uncertainty"}
+
+
+def test_a_short_score_list_fails_the_request_instead_of_passing_claims():
+    import pytest
+
+    from app.safety.grounding import verify_answer
+
+    answer = {"answer": "Drug A lowers blood pressure in adults. Drug B lowers it in children."}
+    with pytest.raises(RuntimeError):
+        verify_answer(answer, ["Drug A lowers blood pressure."], lambda texts, claims: [0.9], 0.3)

@@ -4845,3 +4845,19 @@ def test_topical_evidence_pairs_a_caution_only_when_both_name_the_same_drug():
     drug_caution = _entry("d#0", "topical_evidence", "Avoid metformin when eGFR is below 30.", EvidencePolarity.CONTRADICTS)
     pairs = detect_contradictions([drug_support, drug_caution])
     assert [(p.chunk_id_a, p.chunk_id_b) for p in pairs] == [("c#0", "d#0")]
+
+
+def test_a_critic_saying_a_source_is_not_outdated_does_not_clear_the_conflict():
+    pair = ContradictionPair(
+        facet="guideline_concordance", chunk_id_a="cpg-1", chunk_id_b="lit-1", severity="medium",
+        reason="test", grade_a=0.70, grade_b=0.38,
+    )
+    batch = AgentClaimBatch(
+        agent_id="critic",
+        claims=[
+            EvidenceClaim(facet="guideline_concordance", claim="cpg-1 is not outdated; the conflict is genuine", polarity=EvidencePolarity.CONTRADICTS, chunk_id="cpg-1"),
+            EvidenceClaim(facet="guideline_concordance", claim="lit-1 is never superseded here", polarity=EvidencePolarity.CONTRADICTS, chunk_id="lit-1"),
+        ],
+    )
+    (result,) = adjudicate_contradictions([pair], [batch])
+    assert result.resolved is False

@@ -74,7 +74,7 @@ def _parser() -> argparse.ArgumentParser:
         choices=("console", "up", "ask", "open", "status", "index", "stop"),
     )
     parser.add_argument("--base-url", default=DEFAULT_API)
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8100)
     parser.add_argument("--mode", choices=MODES, default="all")
     parser.add_argument("--question", default="")
@@ -96,10 +96,8 @@ def _parser() -> argparse.ArgumentParser:
 def _host_port(base_url: str, fallback_port: int) -> tuple[str, int]:
     parsed = urlparse(base_url)
     host = parsed.hostname or "127.0.0.1"
-    if host in {"127.0.0.1", "localhost"}:
-        bind_host = "0.0.0.0"
-    else:
-        bind_host = host
+    # A local base URL binds this machine only; serving the network needs auth on and an explicit host.
+    bind_host = "127.0.0.1" if host in {"127.0.0.1", "localhost"} else host
     return bind_host, parsed.port or fallback_port
 
 
@@ -340,7 +338,7 @@ def _ask_from_console(args: argparse.Namespace) -> int:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = _parser().parse_args(argv)
-    if args.host == "0.0.0.0" and args.port == 8100:
+    if args.host == "127.0.0.1" and args.port == 8100:
         bind_host, bind_port = _host_port(args.base_url, 8100)
         args.host = bind_host
         args.port = bind_port

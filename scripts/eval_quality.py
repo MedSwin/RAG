@@ -360,6 +360,7 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         "query": query,
         "abstained": abstained,
         "exact_answer": art.get("exact_answer"),
+        "premise": {k: (art.get("premise_check") or {}).get(k) for k in ("status", "stance", "chunk_id")} if art.get("premise_check") else None,
         "action": pol.get("action"),
         "answer": (d.get("answer") or "")[:600],
         "wall_s": round(wall, 1),
@@ -424,6 +425,19 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
             s["yesno_n"] = len(yn)
             s["yesno_accuracy_overall"] = round(right / len(yn), 3)
             s["yesno_accuracy_when_answered"] = round(right / len(answered), 3) if answered else None
+            checked = [r for r in answered if r.get("premise")]
+            if checked:
+                # The premise check on its own: did its stance match the gold answer, and did the
+                # final verdict follow it? A verdict that disagrees with a verified stance is the
+                # model overriding its own reading of the evidence.
+                verified = [r for r in checked if r["premise"].get("status") == "quote_verified"]
+                decisive = [r for r in verified if r["premise"].get("stance") in ("supports", "refutes")]
+                stance_pred = lambda r: "yes" if r["premise"]["stance"] == "supports" else "no"
+                s["premise_checked"] = len(checked)
+                s["premise_verified"] = len(verified)
+                s["premise_decisive"] = len(decisive)
+                s["premise_stance_accuracy"] = round(sum(stance_pred(r) == r["truth"] for r in decisive) / len(decisive), 3) if decisive else None
+                s["premise_verdict_overrides"] = sum(1 for r in decisive if r["pred"] in ("yes", "no") and r["pred"] != stance_pred(r))
     else:
         s["correctly_withheld"] = round(s["abstain_rate"], 3)
         s["answered_wrongly"] = [r["query"][:90] for r in ok if not r["abstained"]]

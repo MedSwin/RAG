@@ -170,6 +170,8 @@ class AnswerArtifact(BaseModel):
     ideal_answer: Optional[str] = None
     cited_chunk_ids: List[str] = Field(default_factory=list)
     abstained: bool = False
+    # The premise check run before a yes/no answer: status, claim, quote, chunk_id and stance.
+    premise_check: Optional[Dict[str, Any]] = None
 
 
 class RerankScore(BaseModel):

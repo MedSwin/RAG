@@ -837,3 +837,57 @@ def test_cloud_dataset_ingest_does_not_embed_or_rebuild(monkeypatch):
     )
     assert allowed.status_code == 200
     assert scheduled == ["meddialog"]
+
+
+def _storage_app(stored):
+    class Storage:
+        async def store_chunks(self, **kwargs):
+            stored.append(kwargs)
+            return {"success_count": 1, "skipped_count": 0, "failed_count": 0}
+
+        async def clear_chunks(self, collection_name, org_id=None):
+            stored.append({"cleared": collection_name})
+            return {"deleted_count": 0}
+
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+    app.include_router(storage.router, prefix="/api/v1/storage")
+    app.dependency_overrides[storage.get_storage_service] = lambda: Storage()
+    return app
+
+
+def test_clinician_cannot_store_guideline_evidence_or_set_its_trust(monkeypatch):
+    token = _auth(monkeypatch)
+    stored = []
+
+    async def _attach(chunks, batch_size):
+        return None
+
+    monkeypatch.setattr(storage, "_attach_missing_embeddings", _attach)
+    client = TestClient(_storage_app(stored))
+    headers = {"Authorization": f"Bearer {token}"}
+    guideline = client.post("/api/v1/storage/chunks", headers=headers, json={
+        "org_id": "org-a", "chunks": [{"chunk_id": "c1", "doc_id": "d1", "text": "Use drug X.", "source_type": "CPG"}],
+    })
+    assert guideline.status_code == 403
+    planted = client.post("/api/v1/storage/chunks", headers=headers, json={
+        "org_id": "org-a", "collection_name": "traces",
+        "chunks": [{"chunk_id": "c2", "doc_id": "d2", "text": "Drug X works.", "source_reliability": 0.99,
+                    "evidence_grade": {"label": "A", "score": 0.99}, "created_at": "2030-01-01"}],
+    })
+    assert planted.status_code == 200
+    (saved,) = stored
+    assert saved["collection_name"] == "chunks"
+    chunk = saved["chunks"][0]
+    assert chunk["source_reliability"] == settings.SOURCE_LIT_SCORE
+    assert chunk["evidence_grade"]["score"] == settings.SOURCE_LIT_SCORE
+    assert str(chunk["created_at"]) != "2030-01-01"
+
+
+def test_audit_traces_cannot_be_cleared_through_the_chunk_route():
+    stored = []
+    response = TestClient(_storage_app(stored)).delete(
+        "/api/v1/storage/chunks", params={"org_id": "org-a", "collection_name": "traces"}
+    )
+    assert response.status_code == 400
+    assert stored == []

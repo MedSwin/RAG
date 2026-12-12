@@ -572,7 +572,7 @@ class LLMClient:
             else:
                 payload["max_tokens"] = effective_max_tokens
 
-        if json_schema and local_budget and "answer" in (json_schema.get("properties") or {}):
+        if json_schema and local_budget and {"answer", "stance"} & set(json_schema.get("properties") or {}):
             # The local server restricts each token to ones that keep this schema valid, so the
             # 7B cannot answer in prose, echo the schema, or run past its token budget mid-answer.
             payload["response_format"] = {

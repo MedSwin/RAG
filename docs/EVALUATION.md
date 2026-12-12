@@ -48,7 +48,6 @@ Treatment and "in patients" literature questions no longer need guideline or saf
 3. The red-flag checklist in `app/safety/redflags.py` has not been clinically reviewed; responses carry `red_flags_reviewed: false`.
 4. Differential citation relevance is 51% on `fr-fast`; the 7B's differential is flagged low reliability (see above).
 5. Not run: a contract test of the API against a live schema, and any run against a physician-written gold set. BioASQ yes/no is a literature proxy, not a clinical outcome.
-6. The AXION SharePoint lookup returned nothing, so no result here is checked against internal knowledge.
 
 ## Run-to-run consistency (fr-fast, two-stage, 25 yes/no questions, 3 passes)
 
@@ -331,3 +330,27 @@ Run before the PHI-redaction, citation and clinical-scope fixes of 12 December. 
   questions: the 7B affirms the question's premise. The best evidence score is the same
   (median 0.99) for agreeing and contradicting answers, so evidence strength cannot screen
   these out.
+
+## Premise check on the local 7B: no information gained (12 December 2026)
+
+The premise check (`app/agents/premise.py`) has the model quote the passage that settles a yes/no
+question's claim and say whether the evidence supports or refutes it, before it answers. Probe:
+40 questions from m7b-yn200 (20 the 7B got wrong, 20 it got right), the step run alone on the
+evidence each answer was given.
+
+| Group | Quote verified, stance decisive | Stance right |
+|---|---|---|
+| 7B answer was wrong (16 of 20 gold "no") | 17 | 11 |
+| 7B answer was right (17 of 20 gold "yes") | 17 | 8 |
+| All | 34 | 19 (56%) |
+
+The stance moves the yes bias to a no bias; it does not add information. Agreement between stance
+and answer did not predict correctness either (right in 8 of 13 when they agreed, 10 of 20 when
+they did not). The step is therefore off by default (`PREMISE_CHECK_ENABLED=false`). Its code
+stays, hardened after the agentic audit (the quote must match in order and keep its negations), so
+a stronger generator can be measured with it.
+
+Building it found two defects that are fixed: the local server constrained only answer-shaped
+schemas, and the 7B copied a worked example's quote and stance verbatim. It also found why 15 of
+114 answers had no verdict: the benchmark `exact_answer` field accepted any phrase; for yes/no
+questions it is now constrained to "yes" or "no".

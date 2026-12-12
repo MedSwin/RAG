@@ -170,8 +170,10 @@ def verify_answer(
     """Drop sentences a claim verifier says the evidence does not support.
 
     ``scorer(evidence_texts, claims)`` returns one support probability per claim, or None when
-    the verifier is unavailable, in which case nothing is removed. Only the answer and the
-    risks are checked; next steps are advice.
+    the verifier is unavailable, in which case nothing is removed. The answer and the risks are
+    checked. Next steps and the uncertainty note are checked when they name a drug or a number,
+    and so is advice ("Consider ...", "Do not ..."): "Consider ibuprofen 400 mg" asserts that
+    the dose is appropriate, which the evidence must carry.
     """
     removed: List[Dict[str, Any]] = []
     if not isinstance(answer_data, dict) or not evidence_texts:
@@ -185,14 +187,24 @@ def verify_answer(
         fields.append(("contraindications_risks", [str(r or "") for r in risks]))
     elif isinstance(risks, str):
         fields.append(("contraindications_risks", split_sentences(risks)))
+    steps = answer_data.get("next_steps")
+    if isinstance(steps, list):
+        fields.append(("next_steps", [str(step or "") for step in steps]))
+    uncertainty = answer_data.get("uncertainty")
+    if isinstance(uncertainty, str) and uncertainty.strip():
+        fields.append(("uncertainty", split_sentences(uncertainty)))
+    shapes = {name: type(answer_data.get(name)) for name, _ in fields}
 
-    def _claim(sentence: str) -> Optional[str]:
+    def _claim(sentence: str, field: str) -> Optional[str]:
         body = _LIST_MARKER.sub("", _BRACKET.sub(" ", sentence or "")).strip()
-        if len(body.split()) < 4 or _ADVISORY.match(body):
+        if len(body.split()) < 4:
+            return None
+        specific = bool(_drugs(body) or _numbers(body))
+        if not specific and (field in ("next_steps", "uncertainty") or _ADVISORY.match(body)):
             return None
         return body
 
-    claims = [c for _, sents in fields for c in (_claim(x) for x in sents) if c]
+    claims = list(dict.fromkeys(c for name, sents in fields for c in (_claim(x, name) for x in sents) if c))
     scores = scorer(list(evidence_texts), claims) if claims else []
     if scores is None:
         return answer_data, removed
@@ -201,12 +213,16 @@ def verify_answer(
         # (scores, sources): the scorer also named the passage that best supports each claim.
         scores, found = scores
         sources = dict(zip(claims, found))
+    if len(scores) != len(claims):
+        # A short score list would leave the unscored claims in as if supported. This is a bug,
+        # not an outage, so the request fails and is withheld rather than answered unchecked.
+        raise RuntimeError(f"claim verifier returned {len(scores)} scores for {len(claims)} claims")
     support = dict(zip(claims, scores))
     result = dict(answer_data)
     for name, sents in fields:
         kept = []
         for sentence in sents:
-            claim = _claim(sentence)
+            claim = _claim(sentence, name)
             if claim is not None and support.get(claim, 1.0) < min_support:
                 removed.append({"field": name, "sentence": sentence, "support": round(support[claim], 3), "reason": "claim_verifier"})
                 continue
@@ -216,9 +232,7 @@ def verify_answer(
                 result.setdefault("_matched_sources", []).append(
                     {"index": source[0], "support": round(source[1], 3), "sentence": sentence}
                 )
-        if name == "answer":
-            result["answer"] = " ".join(kept)
-        elif isinstance(risks, list):
+        if shapes[name] is list:
             result[name] = kept
         else:
             result[name] = " ".join(kept)
