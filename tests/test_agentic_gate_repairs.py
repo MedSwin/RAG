@@ -3609,48 +3609,6 @@ def test_a_chart_replace_keeps_the_patient():
     assert len(batch.operations) == 1
 
 
-def test_a_trace_update_keeps_the_owner_and_the_identity_fields(monkeypatch):
-    import asyncio
-
-    from app.repositories.traces import TraceRepository
-
-    monkeypatch.setattr("app.repositories.traces.settings.LOG_REDACT_PHI", True)
-
-    class _Result:
-        matched_count = 1
-
-    class _Store:
-        def __init__(self):
-            self.calls = []
-
-        async def update_one(self, query, update):
-            self.calls.append((query, update))
-            return _Result()
-
-    store = _Store()
-    repo = TraceRepository()
-    repo._db = {"traces": store}
-    saved = asyncio.run(repo.update("trace-1", "org-a", {"final_answer": "held"}, "dr-chen"))
-    stolen = asyncio.run(repo.update("trace-1", "org-a", {"user_id": "dr-patel"}, "dr-chen"))
-    nested = asyncio.run(repo.update("trace-1", "org-a", {"a.b": "c"}, "dr-chen"))
-    assert saved is True
-    assert stolen is False
-    assert nested is False
-    assert store.calls == [
-        (
-            {"trace_id": "trace-1", "org_id": "org-a", "user_id": "dr-chen"},
-            {"$set": {"final_answer": "held"}},
-        )
-    ]
-    phone = asyncio.run(
-        repo.update("trace-1", "org-a", {"final_answer": "Call 555-234-5678. Continue metformin."}, "dr-chen")
-    )
-    assert phone is True
-    written = store.calls[-1][1]["$set"]["final_answer"]
-    assert "555-234-5678" not in written
-    assert "metformin" in written
-
-
 def test_session_metadata_merges_for_the_owner_only():
     import asyncio
 

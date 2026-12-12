@@ -107,6 +107,9 @@ async def create_collections_and_indexes():
     await traces_collection.create_index([("org_id", 1), ("trace_id", 1)])
     await traces_collection.create_index([("org_id", 1), ("session_id", 1)])
     await traces_collection.create_index([("org_id", 1), ("patient_id", 1)])
+    from app.medswin import trace_chain
+
+    await trace_chain.create_indexes(db)  # audit hash chain: one linear chain per organisation
 
     relationships_collection = db.chunk_relationships
     await relationships_collection.create_index("parent_chunk_id")

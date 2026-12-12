@@ -1,7 +1,12 @@
-"""Trace repository with org-aware partitioning."""
+"""Trace repository with org-aware partitioning.
+
+Audit traces are written once and never updated: each write also appends to the organisation's
+hash chain (app/medswin/trace_chain.py), so a later change to a stored trace shows.
+"""
 
 from typing import List, Optional, Dict, Any
 from app.core.config import settings
+from app.medswin import trace_chain
 from app.repositories.base import BaseRepository
 from app.models.medswin import AuditTrace
 from app.services.medswin.governance import redact_stored_trace
@@ -25,6 +30,7 @@ class TraceRepository(BaseRepository):
         await self.collection.create_index([("org_id", 1), ("user_id", 1)])
         await self.collection.create_index([("org_id", 1), ("created_at", -1)])
         await self.collection.create_index([("org_id", 1), ("patient_id", 1)])
+        await trace_chain.create_indexes(self.db)
         logger.info("Traces collection indexes created")
     
     async def create(self, trace: AuditTrace, org_id: str) -> Dict[str, Any]:
@@ -33,8 +39,16 @@ class TraceRepository(BaseRepository):
         data = self._ensure_org_id(data, org_id)
         if settings.LOG_REDACT_PHI:
             data = redact_stored_trace(data)
+        digest = trace_chain.record_digest(data)
         result = await self.collection.insert_one(data)
-        return {"trace_id": trace.trace_id, "inserted_id": str(result.inserted_id)}
+        chained = True
+        try:
+            await trace_chain.append(self.db, org_id, trace.trace_id, digest)
+        except Exception as exc:  # noqa: BLE001
+            # The trace is stored; verify_audit_chain.py will list it as unchained.
+            chained = False
+            logger.error("Audit chain append failed for trace %s: %s", trace.trace_id, type(exc).__name__)
+        return {"trace_id": trace.trace_id, "inserted_id": str(result.inserted_id), "chained": chained}
     
     async def get_by_id(self, trace_id: str, org_id: str) -> Optional[Dict[str, Any]]:
         """Get trace by ID."""
@@ -64,22 +78,6 @@ class TraceRepository(BaseRepository):
         if limit:
             cursor = cursor.limit(limit)
         return await cursor.to_list(length=None)
-    
-    async def update(self, trace_id: str, org_id: str, updates: Dict[str, Any], user_id: str) -> bool:
-        """Update a trace when this clinician owns it."""
-        if not user_id or not updates:
-            return False
-        if any(not isinstance(key, str) or "." in key or key.startswith("$") for key in updates):
-            return False
-        if {"trace_id", "org_id", "user_id", "session_id", "patient_id"} & set(updates):
-            return False
-        if settings.LOG_REDACT_PHI:
-            updates = redact_stored_trace(dict(updates))
-        result = await self.collection.update_one(
-            {"trace_id": trace_id, "org_id": org_id, "user_id": user_id},
-            {"$set": updates},
-        )
-        return result.matched_count > 0
     
     async def count_by_org(self, org_id: str) -> int:
         """Count traces for an organization."""

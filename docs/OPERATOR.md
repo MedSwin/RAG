@@ -18,3 +18,12 @@ Before merging a change to prompts, gates, retrieval or models, run the fixed fa
 2. On the change: `scripts/change_gate.sh`. It prints the absolute release gates for information, then compares each question with the baseline (`scripts/compare_runs.py`). Exit 2 fails the change: it shows clinicians more wrong verdicts on the same questions, or withholds fewer unanswerable ones. Movement in abstention or verdicts alone is listed for review, because a deliberate change is expected to move them.
 
 `CHANGE_GATE_BACKEND` and `CHANGE_GATE_MODEL` choose the generator (default FreeRouter `fr-fast`, about 15 minutes). It needs the GPU for retrieval, so do not run it beside another evaluation.
+
+## Checking the audit trail
+
+Stored traces are written once and never updated. Each is hashed as the database holds it and appended to its organisation's hash chain (`trace_chain` collection).
+
+    .venv/bin/python scripts/verify_audit_chain.py            # every organisation
+    .venv/bin/python scripts/verify_audit_chain.py --org clinic-7 --json
+
+It lists traces that were altered, deleted or stored without a chain entry, and chain entries that were edited, removed or inserted. Exit 0 means every chain is intact, 2 that one is not, 1 that the check could not run. Keep the printed head hash outside the database (for example in the change ticket): someone with database write access could rebuild the whole chain, and a recorded head shows that. Traces stored before this check existed are outside the chain and are not checked.
