@@ -262,6 +262,12 @@ Two of its effects were unsafe and are removed: a model facet could replace a re
 source policy (so any passage could satisfy the safety facet), and the model chose the clinical
 scope recorded in the audit trail. Both now come from policy and configuration.
 
+Decision (12 December 2026): keep the model call. Accuracy matters more than latency, and model
+steps are preferred over rigid rules. Feeding its terms into keyword search was considered and
+measured first: before reranking, the candidate pool already holds 1,199 of 1,237 gold abstracts
+(97%) for the 200 balanced questions, and reciprocal-rank fusion would add 2. Retrieval is not
+where answers are lost, so the expansion was not added.
+
 ## Answers now cite what the claim check matched; citation precision measures the answer (12 December 2026)
 
 Two related defects:
