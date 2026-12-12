@@ -47,6 +47,8 @@ _REASON_CLASSES = (
     ("every sentence", "ungrounded"),
     ("structured clinical answer", "no_structured_answer"),
     ("failed", "error"),
+    ("no evidence has been loaded", "no_evidence_loaded"),
+    ("did not finish within the time allowed", "deadline"),
 )
 
 

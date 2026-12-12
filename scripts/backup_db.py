@@ -6,10 +6,12 @@
   .venv/bin/python scripts/backup_db.py check backups/medswin-<time>
 
 A backup is a folder with one gzipped file of canonical extended JSON per collection (types and
-times survive exactly) and a manifest with each file's document count and SHA-256. It holds what
-was stored when it started: documents MongoDB stored after that are left out, so a backup taken
-while the API runs does not catch a trace without its chain entry. `restore`
-refuses to write into a collection that already holds documents unless --replace. `check` restores
+times survive exactly) and a manifest with each file's document count and SHA-256. The audit chain
+is read first; a trace stored in the minute before that whose chain entry was not yet written is
+left out (counted in the manifest) and goes in the next backup, so a backup taken while the API runs
+does not catch a trace between its two writes. `restore`
+refuses to write into a collection that already holds documents unless --replace; --replace
+empties each collection before filling it, so if it stops part-way run it again. `check` restores
 into a scratch database, compares the counts, runs the audit chain check
 (app/medswin/trace_chain.py) on the restored traces, then drops the scratch database: a backup
 that has not passed `check` has not been shown to restore.
@@ -28,7 +30,7 @@ import gzip
 import hashlib
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -54,31 +56,66 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _in_flight(document: Dict[str, Any], chain_read_at: datetime) -> bool:
+    """A trace stored in the minute before the chain was read may still be waiting for its entry."""
+    from app.medswin.trace_chain import SETTLE_S, stored_at
+
+    stored = stored_at(document)
+    return stored is not None and chain_read_at - timedelta(seconds=SETTLE_S) < stored <= datetime.now(timezone.utc)
+
+
 def backup(db: Any, out_root: Path, exclude: List[str], now: Optional[datetime] = None) -> Path:
     from bson import json_util
 
-    from app.medswin.trace_chain import stored_at
+    from app.medswin.trace_chain import COLLECTION as CHAIN
 
     now = now or datetime.now(timezone.utc)
     folder = out_root / f"{db.name}-{now.strftime('%Y%m%dT%H%M%SZ')}"
     folder.mkdir(parents=True, exist_ok=False)
     options = json_util.JSONOptions(json_mode=json_util.JSONMode.CANONICAL)
+    names = sorted(n for n in db.list_collection_names() if n not in exclude and not n.startswith("system."))
+    # The chain is read first and in sequence order (its unique index), so the traces read after it
+    # can be matched against it. A trace stored just before then whose entry was not written yet is
+    # left out: it belongs to the next backup. Every other trace is kept, chained or not, so an
+    # unchained one (a crash between the two writes, a record added outside the application or one
+    # dated in the future) is still reported by `check`.
+    if CHAIN in names:
+        names.remove(CHAIN)
+        names.insert(0, CHAIN)
+    chained: set = set()
+    chain_read_at: Optional[datetime] = None
+    in_flight = 0
     collections: Dict[str, Dict[str, Any]] = {}
-    for name in sorted(db.list_collection_names()):
-        if name in exclude or name.startswith("system."):
-            continue
+    for name in names:
         path = folder / f"{name}.jsonl.gz"
-        count = later = 0
+        count = 0
+        order = [("org_id", 1), ("seq", 1)] if name == CHAIN else [("_id", 1)]
         with gzip.open(path, "wt", encoding="utf-8") as handle:
-            for document in db[name].find({}, sort=[("_id", 1)]):
-                stored = stored_at(document)
-                if stored is not None and stored > now:
-                    later += 1
+            for document in db[name].find({}, sort=order):
+                if name == CHAIN:
+                    chained.add(document.get("trace_id"))
+                elif (
+                    name == "traces"
+                    and chain_read_at is not None
+                    and document.get("trace_id") not in chained
+                    and _in_flight(document, chain_read_at)
+                ):
+                    in_flight += 1
                     continue
                 handle.write(json_util.dumps(document, json_options=options) + "\n")
                 count += 1
-        collections[name] = {"file": path.name, "documents": count, "stored_after_start": later, "sha256": _sha256(path)}
-    manifest = {"format": FORMAT, "database": db.name, "created": now.isoformat(), "excluded": exclude, "collections": collections}
+        if name == CHAIN:
+            chain_read_at = datetime.now(timezone.utc)
+        collections[name] = {"file": path.name, "documents": count, "sha256": _sha256(path)}
+    manifest = {
+        "format": FORMAT,
+        "database": db.name,
+        "created": now.isoformat(),
+        "chain_read_at": chain_read_at.isoformat() if chain_read_at else None,
+        "traces_in_flight_left_out": in_flight,
+        "excluded": exclude,
+        "collections": collections,
+    }
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     return folder
 
@@ -138,12 +175,14 @@ def check(folder: Path, client: Any, url: Optional[str] = None) -> Dict[str, Any
     try:
         restored = restore(folder, client[scratch])
         expected = {name: entry["documents"] for name, entry in manifest["collections"].items()}
-        chains = asyncio.run(_chains(url, scratch, datetime.fromisoformat(manifest["created"])))
+        as_of = datetime.fromisoformat(manifest.get("chain_read_at") or manifest["created"])
+        chains = asyncio.run(_chains(url, scratch, as_of))
         return {
             "counts_match": restored == expected,
             "restored": restored,
             "expected": expected,
-            "chains": [{"org_id": c["org_id"], "entries": c["entries"], "intact": c["intact"], "pending": len(c["pending"])} for c in chains],
+            "chains": [{"org_id": c["org_id"], "entries": c["entries"], "intact": c["intact"], "pending": len(c["pending"]), "unchained": c["unchained"][:20]} for c in chains],
+            "traces_in_flight_left_out": manifest.get("traces_in_flight_left_out", 0),
             "intact": restored == expected and all(c["intact"] for c in chains),
         }
     finally:

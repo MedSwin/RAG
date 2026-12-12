@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -60,7 +61,17 @@ def _passage(chunk: Dict[str, Any], score: float, retrieved_by: str) -> Candidat
 class DenseRetriever:
     def __init__(self):
         self.index = HybridIndex()
-        self.last_error: Optional[str] = None
+        self._error: contextvars.ContextVar = contextvars.ContextVar(f"dense_error_{id(self)}", default=None)
+
+    # The retriever is shared by every request, so its error must not be: a ContextVar keeps one value
+    # per asyncio task, and callers await retrieve() directly, so they read their own call's error.
+    @property
+    def last_error(self) -> Optional[str]:
+        return self._error.get()
+
+    @last_error.setter
+    def last_error(self, value: Optional[str]) -> None:
+        self._error.set(value)
 
     async def _small_filtered_exact(
         self,

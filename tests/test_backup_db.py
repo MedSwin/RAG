@@ -62,7 +62,7 @@ def test_a_backup_restores_with_its_audit_chain_intact(mongo, tmp_path):
     folder = backup_db.backup(mongo[NAME], tmp_path, [])
     result = backup_db.check(folder, mongo)
     assert result["intact"] and result["restored"] == {"trace_chain": 4, "traces": 4}
-    assert result["chains"] == [{"org_id": "org-k", "entries": 4, "intact": True, "pending": 0}]
+    assert result["chains"] == [{"org_id": "org-k", "entries": 4, "intact": True, "pending": 0, "unchained": []}]
     assert backup_db.restore(folder, mongo[NAME + "_copy"]) == {"trace_chain": 4, "traces": 4}
     with pytest.raises(ValueError, match="already holds documents"):
         backup_db.restore(folder, mongo[NAME + "_copy"])
@@ -79,14 +79,31 @@ def test_a_damaged_backup_is_refused(mongo, tmp_path):
         backup_db.restore(folder, mongo[NAME + "_copy"])
 
 
-def test_a_backup_holds_what_was_stored_when_it_started(mongo, tmp_path):
-    """A trace stored after the backup began, before its chain entry, does not show as unchained."""
+def test_a_trace_caught_between_its_two_writes_is_left_for_the_next_backup(mongo, tmp_path):
+    """A trace stored moments before the chain is read, with no entry yet, is left out, not split off."""
     from bson import ObjectId
 
     _seed()
-    started = datetime.now(timezone.utc)
-    late = {"_id": ObjectId.from_datetime(started + timedelta(minutes=2)), "trace_id": "bk-late", "org_id": "org-k", "created_at": started}
-    mongo[NAME]["traces"].insert_one(late)
-    folder = backup_db.backup(mongo[NAME], tmp_path, [], now=started)
+    now = datetime.now(timezone.utc)
+    mongo[NAME]["traces"].insert_one({"_id": ObjectId.from_datetime(now), "trace_id": "bk-in-flight", "org_id": "org-k", "created_at": now})
+    folder = backup_db.backup(mongo[NAME], tmp_path, [])
+    manifest = backup_db.read_manifest(folder)
+    assert manifest["traces_in_flight_left_out"] == 1 and manifest["collections"]["traces"]["documents"] == 4
     result = backup_db.check(folder, mongo)
-    assert result["intact"] and result["restored"]["traces"] == 4
+    assert result["intact"] and result["chains"][0]["pending"] == 0
+    backup_db.restore(folder, mongo[NAME + "_copy"])
+    assert mongo[NAME + "_copy"]["traces"].count_documents({"trace_id": "bk-in-flight"}) == 0
+
+
+def test_an_unchained_trace_that_is_not_in_flight_is_kept_and_reported(mongo, tmp_path):
+    """An old trace with no entry, or one dated in the future, is evidence: the backup keeps it and check flags it."""
+    from bson import ObjectId
+
+    _seed()
+    now = datetime.now(timezone.utc)
+    for name, stored in (("bk-old", now - timedelta(minutes=10)), ("bk-future", datetime(2099, 1, 1, tzinfo=timezone.utc))):
+        mongo[NAME]["traces"].insert_one({"_id": ObjectId.from_datetime(stored), "trace_id": name, "org_id": "org-k", "created_at": now})
+    folder = backup_db.backup(mongo[NAME], tmp_path, [])
+    result = backup_db.check(folder, mongo)
+    assert not result["intact"] and result["restored"]["traces"] == 6
+    assert sorted(result["chains"][0]["unchained"]) == ["bk-future", "bk-old"]

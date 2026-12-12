@@ -159,9 +159,11 @@ async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatRespo
     abstained = bool(response.answer_artifact and response.answer_artifact.abstained) or bool(
         response.policy_decision and not response.policy_decision.passed
     )
+    # A pipeline failure the orchestrator caught (degraded error) is an error, not an abstention.
+    failed = bool((getattr(response, "degraded_mode", None) or {}).get("error"))
     telemetry.record(
         pipeline.value,
-        "abstained" if abstained else "answered",
+        "error" if failed else "abstained" if abstained else "answered",
         (response.policy_decision.reason if response.policy_decision else None) or response.answer,
         (time.perf_counter() - started) * 1000.0,
         degraded=getattr(response, "degraded_mode", None),

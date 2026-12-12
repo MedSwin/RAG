@@ -118,3 +118,11 @@ def test_uncommitted_changes_mark_the_sha_dirty(monkeypatch):
 
     monkeypatch.setattr(telemetry.subprocess, "run", fake_run)
     assert telemetry._git_sha() == "abc123def456-dirty"
+
+
+def test_a_system_failure_is_an_error_with_its_cause():
+    from app.core import telemetry
+
+    assert telemetry.reason_class("No evidence has been loaded for this organisation, so nothing was searched.") == "no_evidence_loaded"
+    assert telemetry.reason_class("The evidence search failed, so no evidence was read.") == "error"
+    assert telemetry.reason_class("The evidence check did not finish within the time allowed, so no answer is given.") == "deadline"

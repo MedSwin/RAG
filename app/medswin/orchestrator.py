@@ -618,9 +618,14 @@ class MedSwinOrchestrator:
                 trace.timing_ms["retrieve_gate"] = round((time.perf_counter() - retrieve_started) * 1000.0, 2)
 
                 decision = evidence_bundle.policy_decision
-                # A search that failed and found nothing read no evidence: that is a system failure,
-                # not a finding that the evidence is insufficient (for example, no index built yet).
-                search_failed = any(item.error for item in trace.retrieval_traces) and not evidence_bundle.passages
+                # When every search pass failed and nothing was found, no evidence was read: that is a
+                # system failure, not a finding that the evidence is insufficient. A pass that ran and
+                # found nothing usable keeps this an ordinary abstention, with the failure as a limitation.
+                search_failed = (
+                    bool(trace.retrieval_traces)
+                    and all(item.error for item in trace.retrieval_traces)
+                    and not evidence_bundle.passages
+                )
                 corpus_empty = not evidence_bundle.passages and not search_failed and await self._corpus_is_empty(org_id)
                 facet_matrix = FacetMatrix(
                     query=query,
@@ -717,7 +722,10 @@ class MedSwinOrchestrator:
                 # Model steps inside synthesis leave a record in the stored trace (agentic audit M3).
                 decided = answer_artifact.decision_check
                 if decided:
-                    trace.tool_calls.append(ToolCall(tool_name="decision.yes_no", parameters={}, result=decided))
+                    # decision.yes_no records a call to the hosted decider (ADR 0006); a verdict that was
+                    # never sent out (patient-specific, or the check off) is recorded under its own name.
+                    name = "decision.not_checked" if decided.get("status") == "not_checked" else "decision.yes_no"
+                    trace.tool_calls.append(ToolCall(tool_name=name, parameters={}, result=decided))
                     if decided.get("status") == "error":
                         degraded["decision"] = True
                 generation = answer_artifact.generation

@@ -91,9 +91,9 @@ async def append(db: Any, org_id: str, trace_id: str, record_sha256: str) -> Dic
 async def verify_chain(db: Any, org_id: str, as_of: Optional[datetime] = None) -> Dict[str, Any]:
     """Walk one organisation's chain and compare it with the stored traces.
 
-    as_of is the moment being checked: now for a live database, the backup's start for a restored
-    copy. Traces stored after it are not counted, and ones stored up to SETTLE_S before it are
-    pending rather than unchained.
+    as_of is the moment being checked: now for a live database, the moment a backup read the chain
+    for a restored copy. A trace with no entry stored up to SETTLE_S before it is pending rather
+    than unchained; one dated after it is unchained.
     """
     as_of = as_of or datetime.now(timezone.utc)
     settled = as_of - timedelta(seconds=SETTLE_S)
@@ -126,9 +126,9 @@ async def verify_chain(db: Any, org_id: str, as_of: Optional[datetime] = None) -
             if trace["trace_id"] in chained:
                 continue
             stored = stored_at(trace)
-            if stored is not None and stored > as_of:
-                continue
-            (pending if stored is not None and stored > settled else unchained).append(trace["trace_id"])
+            # Only a trace stored in the last SETTLE_S seconds may still be waiting for its entry; one
+            # dated after the moment checked is not in flight, it is suspect.
+            (pending if stored is not None and settled < stored <= as_of else unchained).append(trace["trace_id"])
     return {
         "org_id": org_id,
         "entries": len(entries),

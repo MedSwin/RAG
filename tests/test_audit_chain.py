@@ -200,3 +200,15 @@ def test_a_trace_stored_moments_ago_without_its_entry_is_pending_not_unchained()
     db["traces"].docs.pop()
     report = asyncio.run(trace_chain.verify_chain(db, "org-a", as_of=now))
     assert report["intact"] and report["pending"] == ["just-stored"]
+
+
+def test_a_trace_dated_after_the_check_is_unchained_not_skipped():
+    from bson import ObjectId
+
+    db = _db()
+    repo = TraceRepository()
+    repo._db = db
+    asyncio.run(repo.create(_trace(0), "org-a"))
+    db["traces"].docs.append({"_id": ObjectId.from_datetime(datetime(2099, 1, 1, tzinfo=timezone.utc)), "trace_id": "future", "org_id": "org-a", "created_at": datetime.now(timezone.utc).replace(tzinfo=None)})
+    report = asyncio.run(trace_chain.verify_chain(db, "org-a"))
+    assert report["unchained"] == ["future"] and not report["intact"]

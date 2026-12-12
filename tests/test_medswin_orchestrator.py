@@ -1047,7 +1047,8 @@ def test_a_cut_off_answer_is_recorded_on_the_trace():
 
     async def _abstain(*args, **kwargs):
         generation = {"finish_reason": "length", "schema_constrained": True, "response_format_dropped": False}
-        return "", AnswerProvenance(), AnswerArtifact(content="", rendered_text="", abstained=True, generation=generation)
+        unchecked = {"status": "not_checked", "reason": "patient_specific", "verdict": None}
+        return "", AnswerProvenance(), AnswerArtifact(content="", rendered_text="", abstained=True, generation=generation, decision_check=unchecked)
 
     orchestrator = MedSwinOrchestrator(
         embedding_client=FakeEmbeddingClient(), reranker_client=None, pipeline=PipelineId.TWO_STAGE
@@ -1061,6 +1062,9 @@ def test_a_cut_off_answer_is_recorded_on_the_trace():
     calls = [c for c in stored[-1].tool_calls if c.tool_name == "model.answer"]
     assert calls and calls[0].result["finish_reason"] == "length"
     assert response.degraded_mode.get("generation") is True
+    # A verdict never sent to the hosted decider is not recorded as a decision.yes_no call (ADR 0006).
+    names = [c.tool_name for c in stored[-1].tool_calls]
+    assert "decision.not_checked" in names and "decision.yes_no" not in names
 
 def test_a_saturated_queue_abstains_on_the_same_model():
     import asyncio
@@ -1739,7 +1743,9 @@ def _no_passage_orchestrator(stored, *, search_error=None, chunks_in_org=None):
     )
 
     async def _retrieve(**kwargs):
-        kwargs["trace"].retrieval_traces.append(RetrievalTrace(error=search_error))
+        errors = search_error if isinstance(search_error, list) else [search_error]
+        for error in errors:
+            kwargs["trace"].retrieval_traces.append(RetrievalTrace(error=error))
         return bundle, type("Check", (), {"iteration": 0})()
 
     async def _empty(org_id):
@@ -1785,3 +1791,40 @@ def test_no_matching_passage_in_a_loaded_corpus_is_still_insufficient_evidence()
     response = asyncio.run(_no_passage_orchestrator(stored, chunks_in_org=40).chat(query="q", user_id="u1", org_id="org1"))
     assert "The available evidence is insufficient" in response.answer
     assert not response.degraded_mode.get("error") and not response.degraded_mode.get("empty_corpus")
+
+
+def test_a_later_failed_pass_after_one_that_ran_is_not_called_a_failed_search():
+    """The first pass read evidence and found nothing usable; only the second failed."""
+    import asyncio
+
+    stored = []
+    orchestrator = _no_passage_orchestrator(stored, search_error=[None, "Lexical retrieval failed: OSError"], chunks_in_org=40)
+    response = asyncio.run(orchestrator.chat(query="q", user_id="u1", org_id="org1"))
+    assert "The available evidence is insufficient" in response.answer
+    assert response.degraded_mode["retrieval"] and not response.degraded_mode.get("error")
+
+
+def test_the_corpus_count_reads_the_organisation_only():
+    import asyncio
+
+    seen = []
+
+    class Chunks:
+        async def count_documents(self, query, limit=None):
+            seen.append((query, limit))
+            return 0 if query["org_id"] == "empty-org" else 1
+
+    class Db:
+        chunks = Chunks()
+
+    import app.core.database as database
+
+    original = database.get_database
+    database.get_database = lambda: Db()
+    try:
+        orchestrator = MedSwinOrchestrator.__new__(MedSwinOrchestrator)
+        assert asyncio.run(orchestrator._corpus_is_empty("empty-org")) is True
+        assert asyncio.run(orchestrator._corpus_is_empty("loaded-org")) is False
+    finally:
+        database.get_database = original
+    assert seen[0] == ({"org_id": "empty-org"}, 1)
