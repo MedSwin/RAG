@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timezone
 import asyncio
 
+from app.api.errors import documented
 from app.api.tenant import bind_body_org, bind_org, require_operator
 from app.core.config import settings
 from app.core.database import get_database
@@ -383,7 +384,7 @@ async def store_chunks(
         raise
     except Exception as exc:
         logger.error("Error storing chunks: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to store chunks: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to store chunks")
 
 
 @router.post("/index/build", response_model=BuildIndexResponse)
@@ -408,6 +409,10 @@ async def build_index(
             force_rebuild=request.force_rebuild,
             org_id=None,
         )
+        if not result["success"]:
+            # A failed build is an error response, not a 200 carrying success false (F-13).
+            logger.error("Index build failed: %s", result.get("message"))
+            raise HTTPException(status_code=500, detail="The index build failed; the server log has the reason")
         return BuildIndexResponse(
             success=result["success"],
             index_path=result["index_path"],
@@ -415,12 +420,14 @@ async def build_index(
             total_vectors=result["total_vectors"],
             message=result["message"],
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("Error building index: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to build index: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to build index")
 
 
-@router.post("/embeddings/refresh")
+@router.post("/embeddings/refresh", responses=documented(409, "A refresh is already running for this organisation."))
 async def refresh_cloud_embeddings(
     request: RefreshEmbeddingsRequest,
     background_tasks: BackgroundTasks,
@@ -449,7 +456,7 @@ async def refresh_cloud_embeddings(
         return result
     except Exception as exc:
         logger.error("Error refreshing cloud embeddings: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to refresh cloud embeddings: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to refresh cloud embeddings")
     finally:
         _REFRESHING.discard(request.org_id)
 
@@ -474,7 +481,7 @@ async def reset_benchmark_org(
         return {"success": True, **result}
     except Exception as exc:
         logger.error("Error resetting benchmark org: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to reset benchmark org: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to reset benchmark org")
 
 
 @router.get("/stats", response_model=StorageStats)
@@ -492,7 +499,7 @@ async def get_storage_stats(
         return StorageStats(**stats)
     except Exception as exc:
         logger.error("Error getting storage stats: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to get storage stats: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to get storage stats")
 
 
 @router.delete("/chunks")
@@ -517,7 +524,7 @@ async def clear_chunks(
         }
     except Exception as exc:
         logger.error("Error clearing chunks: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to clear chunks: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to clear chunks")
 
 
 @router.get("/chunks/{chunk_id}")
@@ -537,7 +544,7 @@ async def get_chunk(
         raise
     except Exception as exc:
         logger.error("Error getting chunk: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to get chunk: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to get chunk")
 
 
 @router.get("/chunks")
@@ -566,7 +573,7 @@ async def list_chunks(
         return {"chunks": public, "count": len(public), "has_more": has_more, "skip": skip, "limit": limit, "org_id": org_id}
     except Exception as exc:
         logger.error("Error listing chunks: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to list chunks: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to list chunks")
 
 
 @router.post("/validate")
@@ -588,4 +595,4 @@ async def validate_storage(
         }
     except Exception as exc:
         logger.error("Error validating storage: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to validate storage: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to validate storage")

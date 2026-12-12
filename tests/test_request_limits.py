@@ -67,7 +67,7 @@ def test_a_validation_error_does_not_repeat_the_input():
     resp = client.post("/ask", json={"query": phi})
     assert resp.status_code == 422
     assert "John Citizen" not in resp.text and "0412" not in resp.text
-    assert resp.json()["detail"][0]["loc"] == ["body", "query"]
+    assert resp.json()["errors"][0]["loc"] == ["body", "query"]
 
 
 def test_the_cds_clinical_question_has_the_same_limit():

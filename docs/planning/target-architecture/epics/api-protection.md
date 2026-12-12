@@ -19,5 +19,5 @@ Status: built
 Verify: post a 5 MB body and see 413; post an invalid query and see a 422 that does not repeat the submitted text.
 
 ## Story S-api-5: One error format and safe headers
-Status: draft
+Status: built
 Verify: every 4xx and 5xx response is application/problem+json with type, title, status and trace ID, and responses carry no-store and nosniff.

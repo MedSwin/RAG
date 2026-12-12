@@ -87,6 +87,23 @@ These are starting values, not clinical requirements. Change them in one place i
 - With `ENABLE_AUTH=true` the server refuses to start without `AUTH_JWT_AUDIENCE`, `AUTH_JWT_ISSUER` and a secret of at least 32 characters.
 - The review below predates these changes. Its API5 line was wrong: embedding refresh wrote without the operator role.
 
+## Errors
+
+Every 4xx and 5xx response is `application/problem+json` (RFC 9457):
+
+```json
+{"type": "about:blank", "title": "Unprocessable Content", "status": 422,
+ "detail": "The request was not valid: query: String should have at least 1 character",
+ "request_id": "3f9a1c0d2b7e4a55b1c2d3e4f5a6b7c8",
+ "errors": [{"type": "string_too_short", "loc": ["body", "query"], "msg": "String should have at least 1 character"}]}
+```
+
+- `errors` appears on 422 only. Neither `detail` nor `errors` repeats a submitted value.
+- Every response carries `x-request-id`. A caller may send its own (1 to 64 letters, digits, `.`, `_` or `-`); anything else is replaced. The clinician pages show the first 12 characters as "Reference" on an error.
+- 5xx details name the step that failed, not the exception or its text; the server log has both, under the request ID.
+- Status codes corrected in the same change: an over-long `GET /retrieval/search` query is 422 (was 500), an unknown dataset is 404 (was 500), a failed index build is 500 (was 200 with `success: false`), a failed ingest start is 500 (was 200 with `success: false`), and dataset statistics that fail or time out are 503 (were 200 with empty statistics).
+- `/openapi.json` is public, as `/docs` already was (it holds no data). The spec documents 401, 403, 404, 413, 422 and 500 as problem JSON on every route, 429 with `Retry-After` on `/differential` and 409 on embedding refresh.
+
 ## Request budget
 
 Each chat and CDS Hooks request ends within `CHAT_DEADLINE_S` (600 s by default). A request that runs over ends in an abstention with `degraded_mode.deadline` and `degraded_mode.error`, and its trace is stored. When the caller disconnects from a chat, compare, differential or CDS Hooks service call, its model work is cancelled; the local 7B server skips a queued request whose caller has gone and stops a running generation at the next token. A cancelled request stores no trace.

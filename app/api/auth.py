@@ -14,16 +14,19 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.api.errors import problem
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 _PUBLIC_PREFIXES = ("/health", "/docs", "/openapi", "/redoc", "/app")
+# The spec holds no data, and /docs cannot load without it (API audit F-15).
+_PUBLIC_EXACT = frozenset({"/openapi.json"})
 
 
 def _is_public_path(path: str) -> bool:
     """Match a public route on a full path segment."""
-    if path == "/":
+    if path == "/" or path in _PUBLIC_EXACT:
         return True
     return any(path == prefix or path.startswith(prefix + "/") for prefix in _PUBLIC_PREFIXES)
 
@@ -122,9 +125,9 @@ def verify_hs256(token: str, secret: str, *, now: float | None = None) -> Dict[s
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
 
-def _unauthorized(detail: str) -> JSONResponse:
+def _unauthorized(request: Request, detail: str) -> JSONResponse:
     """A 401 that names the scheme the client must use (API audit F-16)."""
-    return JSONResponse(status_code=401, content={"detail": detail}, headers={"WWW-Authenticate": "Bearer"})
+    return problem(request, 401, detail, headers={"WWW-Authenticate": "Bearer"})
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -137,36 +140,33 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.method == "GET" and request.url.path.rstrip("/") == "/cds-services":
             return await call_next(request)
         if settings.ENABLE_RBAC and not settings.ENABLE_AUTH:
-            return _unauthorized("Authentication is not configured")
+            return _unauthorized(request, "Authentication is not configured")
         if not settings.ENABLE_AUTH:
             # Auth off is for a single machine. Without this check any device on the clinic network
             # could read traces and charts, write evidence and delete audit records.
             host = request.client.host if request.client else ""
             if host not in _LOCAL_HOSTS:
-                return JSONResponse(
-                    status_code=403,
-                    content={"detail": "Authentication is off, so only this machine may call the API"},
-                )
+                return problem(request, 403, "Authentication is off, so only this machine may call the API")
             return await call_next(request)
         header = request.headers.get("Authorization") or ""
         if not header.startswith("Bearer "):
-            return _unauthorized("Missing Bearer token")
+            return _unauthorized(request, "Missing Bearer token")
         token = header[7:].strip()
         if not token:
-            return _unauthorized("Empty Bearer token")
+            return _unauthorized(request, "Empty Bearer token")
         secret = (settings.AUTH_JWT_SECRET or "").strip()
         if not secret:
-            return _unauthorized("Authentication is not configured")
+            return _unauthorized(request, "Authentication is not configured")
         algorithm = (settings.AUTH_JWT_ALGORITHM or "").strip().upper()
         if algorithm != "HS256":
-            return _unauthorized("Unsupported JWT algorithm")
+            return _unauthorized(request, "Unsupported JWT algorithm")
         try:
             claims = verify_hs256(token, secret)
         except (ValueError, OverflowError, TypeError):
-            return _unauthorized("Invalid Bearer token")
+            return _unauthorized(request, "Invalid Bearer token")
         subject = str(claims.get("sub") or "").strip()
         if not subject:
-            return _unauthorized("Invalid Bearer token")
+            return _unauthorized(request, "Invalid Bearer token")
         request.state.user_id = subject
         org = claims.get("org_id") if claims.get("org_id") is not None else claims.get("org")
         request.state.org_id = str(org).strip() if org else None
@@ -174,5 +174,5 @@ class AuthMiddleware(BaseHTTPMiddleware):
         request.state.roles = sorted(roles)
         clinical = bool(roles.intersection(_allowed_roles()))
         if settings.ENABLE_RBAC and not clinical and "operator" not in roles:
-            return JSONResponse(status_code=403, content={"detail": "Clinical role is required"})
+            return problem(request, 403, "Clinical role is required")
         return await call_next(request)

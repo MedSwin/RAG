@@ -215,13 +215,14 @@ async def search_documents(request: QueryRequest, http_request: Request):
         raise
     except Exception as exc:
         logger.error("Retrieval search failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Search failed: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Search failed")
 
 
 @router.get("/search", response_model=RetrievalResponse)
 async def search_documents_get(
     http_request: Request,
-    query: str = Query(..., min_length=1),
+    # The same 6,000-character limit as the POST body; before this an over-long query was a 500 (F-13).
+    query: str = Query(..., min_length=1, max_length=6000),
     org_id: str = Query(..., min_length=1),
     patient_id: Optional[str] = Query(None),
     top_k: int = Query(settings.DEFAULT_TOP_K, ge=1, le=settings.MAX_TOP_K),
@@ -273,7 +274,7 @@ async def get_index_info():
         raise
     except Exception as exc:
         logger.error("Failed to read index info: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to get index info: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to get index info")
     finally:
         if hasattr(builder.mapping, "close"):
             builder.mapping.close()

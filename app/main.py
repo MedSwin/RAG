@@ -17,7 +17,16 @@ from app.core.state import initialize_services, get_model_manager, get_model_dow
 from app.api.v1.router import api_router
 from app.api.cds import router as cds_router
 from app.api.auth import AuthMiddleware
-from app.api.limits import BodySizeLimitMiddleware, validation_error_handler
+from app.api.limits import BodySizeLimitMiddleware
+from app.api.errors import (
+    ERROR_RESPONSES,
+    PROBLEM_JSON,
+    RequestIdMiddleware,
+    http_exception_handler,
+    unhandled_exception_handler,
+    validation_error_handler,
+)
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.headers import NoStoreHeadersMiddleware
 from app.api.disconnect import CancelOnDisconnectMiddleware
 from app.services.dataset import HuggingFaceDatasetService
@@ -241,15 +250,21 @@ app.add_middleware(CancelOnDisconnectMiddleware)
 # Outside auth: an oversized body is refused before any auth work.
 app.add_middleware(BodySizeLimitMiddleware)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
+app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+app.add_exception_handler(Exception, unhandled_exception_handler)
+# Outside the size limit so a 413 carries the request ID too.
+app.add_middleware(RequestIdMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=cors_allow_credentials(list(settings.ALLOWED_ORIGINS)),
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["x-request-id"],
 )
-app.include_router(api_router, prefix="/api/v1")
-app.include_router(cds_router)
+app.include_router(api_router, prefix="/api/v1", responses=ERROR_RESPONSES)
+app.include_router(cds_router, responses=ERROR_RESPONSES)
+
 
 
 def _openapi_with_bearer() -> dict:
@@ -272,6 +287,12 @@ def _openapi_with_bearer() -> dict:
         for method, operation in operations.items():
             public = _is_public_path(path) or (method == "get" and path.rstrip("/") == "/cds-services")
             operation["security"] = [] if public else [{"bearerAuth": []}]
+            # Errors are sent as application/problem+json (API audit F-13, F-15).
+            for code, response in operation.get("responses", {}).items():
+                content = response.get("content", {})
+                if code[:1] in ("4", "5") and "application/json" in content:
+                    content.pop("application/json")
+                    content[PROBLEM_JSON] = {"schema": {"$ref": "#/components/schemas/Problem"}}
     app.openapi_schema = schema
     return schema
 
@@ -390,16 +411,6 @@ async def health_check():
     except Exception as e:
         logger.error("Health check failed: %s", e)
         raise HTTPException(status_code=503, detail="Service unavailable")
-
-
-@app.exception_handler(Exception)
-async def global_exception_handler(request, exc):
-    """Global exception handler."""
-    logger.error("Unhandled exception: %s", exc)
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "Internal server error"}
-    )
 
 
 if __name__ == "__main__":

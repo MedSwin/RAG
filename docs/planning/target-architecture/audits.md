@@ -38,9 +38,9 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-10 | Chart text returned to clinicians by retrieval search | Fixed: operators only, as on storage routes; no care-team check exists (decisions.md) |
 | F-11 | `/storage/stats` returns the shared index manifest | Fixed: operators only |
 | F-12 | Embedding refresh needs no operator role | Fixed: operator only, one per organisation at a time; still runs inside the request |
-| F-13 | Inconsistent error bodies and wrong status codes | Open: story S-api-5 |
+| F-13 | Inconsistent error bodies and wrong status codes | Fixed: RFC 9457 problem JSON with a request ID on every error; the five wrong codes corrected; no exception class names in details |
 | F-14 | docs/API.md security review contradicted by code | Fixed: dated changes section; the old API5 line marked wrong |
-| F-15 | Spec lists only 200 and 422 | Open |
+| F-15 | Spec lists only 200 and 422 | Fixed: errors documented as problem JSON, 429 with Retry-After, `/openapi.json` public. openapi_lint: 17 warnings to 7 (public routes, two legacy `success` fields) |
 | F-16 | JWT `aud`/`iss` unset, no secret strength check | Fixed: refused at start-up with auth on; 401 names Bearer. No revocation list |
 | F-17 | No `no-store` or `nosniff` on PHI responses | Fixed |
 | F-18 | Pagination misreports truncation | Fixed: bounded limit, `count` and `has_more` |

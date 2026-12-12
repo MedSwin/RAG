@@ -10,6 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.api.errors import documented
 from app.api.tenant import bind_tenant
 from app.core import telemetry
 from app.core.config import settings
@@ -39,7 +40,15 @@ class DifferentialRequest(BaseModel):
     patient_id: Optional[str] = None
 
 
-@router.post("", response_model=DifferentialResponse)
+@router.post(
+    "",
+    response_model=DifferentialResponse,
+    responses=documented(
+        429,
+        "Too many differentials are running; retry after the Retry-After seconds.",
+        headers={"Retry-After": {"schema": {"type": "integer"}, "description": "Seconds to wait"}},
+    ),
+)
 async def differential(request: DifferentialRequest, http_request: Request):
     user_id, org_id = bind_tenant(http_request, request.user_id, request.org_id)
     pool = _slot_pool()
@@ -57,7 +66,7 @@ async def differential(request: DifferentialRequest, http_request: Request):
     except Exception as exc:  # noqa: BLE001
         logger.error("differential failed: %s", exc, exc_info=True)
         telemetry.record("differential", "error", "failed", (time.perf_counter() - started) * 1000.0)
-        raise HTTPException(status_code=500, detail=f"differential failed: {type(exc).__name__}") from exc
+        raise HTTPException(status_code=500, detail="differential failed") from exc
     abstained = bool(getattr(result, "abstained", False))
     telemetry.record(
         "differential",

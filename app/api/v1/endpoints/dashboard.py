@@ -886,26 +886,13 @@ async def get_dashboard_stats(hf_service = Depends(get_hf_service)):
             datasets=datasets
         )
         
+    # A failure is an error, not "no datasets" (API audit F-13).
     except asyncio.TimeoutError:
         logger.error("Timeout getting dashboard stats")
-        # Return empty stats instead of error
-        return DashboardStats(
-            total_datasets=0,
-            total_rows=0,
-            total_size_gb=0.0,
-            status_counts={},
-            datasets=[]
-        )
+        raise HTTPException(status_code=503, detail="Dataset statistics did not load in time")
     except Exception as e:
         logger.error(f"Error getting dashboard stats: {e}")
-        # Return empty stats instead of error
-        return DashboardStats(
-            total_datasets=0,
-            total_rows=0,
-            total_size_gb=0.0,
-            status_counts={},
-            datasets=[]
-        )
+        raise HTTPException(status_code=503, detail="Dataset statistics could not be loaded")
 
 @router.post("/ingest/{dataset_name}", response_model=IngestionResponse)
 async def start_dataset_ingestion(
@@ -939,11 +926,7 @@ async def start_dataset_ingestion(
         
     except Exception as e:
         logger.error(f"Error starting ingestion for {dataset_name}: {e}")
-        return IngestionResponse(
-            success=False,
-            dataset_name=dataset_name,
-            error=type(e).__name__
-        )
+        raise HTTPException(status_code=500, detail="Ingestion could not be started")
 
 @router.get("/dataset/{dataset_name}")
 async def get_dataset_details(
@@ -954,10 +937,11 @@ async def get_dataset_details(
     try:
         dataset_info = await hf_service.get_dataset_info(dataset_name)
         return dataset_info
-        
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail="Unknown dataset") from e
     except Exception as e:
         logger.error(f"Error getting dataset details for {dataset_name}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get dataset details: {type(e).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to get dataset details")
 
 @router.get("/status")
 async def get_ingestion_statuses(ingestion_service = Depends(get_ingestion_service)):
@@ -968,7 +952,7 @@ async def get_ingestion_statuses(ingestion_service = Depends(get_ingestion_servi
         
     except Exception as e:
         logger.error(f"Error getting ingestion statuses: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get ingestion statuses: {type(e).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to get ingestion statuses")
 
 @router.get("/models")
 async def get_models_info(model_service = Depends(get_model_service)):
@@ -979,7 +963,7 @@ async def get_models_info(model_service = Depends(get_model_service)):
         
     except Exception as e:
         logger.error(f"Error getting models info: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get models info: {type(e).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to get models info")
 
 @router.post("/download-models")
 async def download_models(http_request: Request, model_service = Depends(get_model_service)):
@@ -991,4 +975,4 @@ async def download_models(http_request: Request, model_service = Depends(get_mod
         
     except Exception as e:
         logger.error(f"Error downloading models: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to download models: {type(e).__name__}")
+        raise HTTPException(status_code=500, detail="Failed to download models")

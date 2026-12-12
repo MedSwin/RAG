@@ -271,13 +271,13 @@ def test_a_service_error_hides_the_exception_text(monkeypatch):
     listed = client.get("/api/v1/dashboard/dataset/medqa")
     indexed = client.get("/api/v1/retrieval/index/info")
     assert embedded.status_code == 500
-    assert embedded.json()["detail"] == "Embedding failed: RuntimeError"
+    assert embedded.json()["detail"] == "Embedding failed"
     assert chunked.status_code == 500
-    assert chunked.json()["detail"] == "Chunking failed: RuntimeError"
+    assert chunked.json()["detail"] == "Chunking failed"
     assert listed.status_code == 500
-    assert listed.json()["detail"] == "Failed to get dataset details: RuntimeError"
+    assert listed.json()["detail"] == "Failed to get dataset details"
     assert indexed.status_code == 500
-    assert indexed.json()["detail"] == "Failed to get index info: RuntimeError"
+    assert indexed.json()["detail"] == "Failed to get index info"
     assert "555-234-5678" not in embedded.text + chunked.text + listed.text + indexed.text
 
 
@@ -318,7 +318,7 @@ def test_a_storage_error_hides_the_exception_text(monkeypatch):
     app.dependency_overrides[storage.get_storage_service] = lambda: Storage()
     response = TestClient(app).get("/api/v1/storage/chunks", params={"org_id": "org-a"})
     assert response.status_code == 500
-    assert response.json()["detail"] == "Failed to list chunks: RuntimeError"
+    assert response.json()["detail"] == "Failed to list chunks"
     assert "555-234-5678" not in response.text
 
 
@@ -383,10 +383,10 @@ def test_a_pipeline_error_hides_the_exception_text(monkeypatch):
         json={"query": "q", "org_id": "org-a"},
     )
     assert chat.status_code == 500
-    assert chat.json()["detail"] == "full pipeline failed: RuntimeError"
+    assert chat.json()["detail"] == "full pipeline failed"
     assert "555-234-5678" not in chat.text
     assert search.status_code == 500
-    assert search.json()["detail"] == "Search failed: RuntimeError"
+    assert search.json()["detail"] == "Search failed"
     assert "555-234-5678" not in search.text
 
 

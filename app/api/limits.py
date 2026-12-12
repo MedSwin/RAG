@@ -6,12 +6,9 @@ also runs the 7B, and a 422 for an over-long question repeated the question, PHI
 
 from __future__ import annotations
 
-from typing import Iterable, List, Tuple
+from typing import Tuple
 
-from fastapi import Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-
+from app.api.errors import PROBLEM_JSON, problem_bytes, validation_error_handler
 from app.core.config import settings
 
 
@@ -21,15 +18,13 @@ def _limit_for(path: str) -> int:
     return int(settings.MAX_REQUEST_BYTES)
 
 
-async def _reject(send, limit: int) -> None:
-    body = (
-        b'{"detail":"The request body is larger than this route accepts (' + str(limit).encode() + b' bytes)."}'
-    )
+async def _reject(scope, send, limit: int) -> None:
+    body = problem_bytes(scope, 413, f"The request body is larger than this route accepts ({limit} bytes).")
     await send(
         {
             "type": "http.response.start",
             "status": 413,
-            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+            "headers": [(b"content-type", PROBLEM_JSON.encode()), (b"content-length", str(len(body)).encode())],
         }
     )
     await send({"type": "http.response.body", "body": body})
@@ -56,10 +51,10 @@ class BodySizeLimitMiddleware:
         if declared is not None:
             try:
                 if int(declared) > limit:
-                    await _reject(send, limit)
+                    await _reject(scope, send, limit)
                     return
             except ValueError:
-                await _reject(send, limit)
+                await _reject(scope, send, limit)
                 return
             await self.app(scope, receive, send)
             return
@@ -72,7 +67,7 @@ class BodySizeLimitMiddleware:
                 break
             total += len(message.get("body", b""))
             if total > limit:
-                await _reject(send, limit)
+                await _reject(scope, send, limit)
                 return
             if not message.get("more_body", False):
                 break
@@ -85,18 +80,6 @@ class BodySizeLimitMiddleware:
                 return await receive()
 
         await self.app(scope, replayed, send)
-
-
-def _safe_errors(errors: Iterable[dict]) -> List[dict]:
-    """Keep where and why; drop `input` and `ctx`, which repeat what the caller sent."""
-    out = []
-    for error in errors:
-        out.append({"type": error.get("type"), "loc": list(error.get("loc") or ()), "msg": error.get("msg")})
-    return out
-
-
-async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"detail": _safe_errors(exc.errors())})
 
 
 __all__: Tuple[str, ...] = ("BodySizeLimitMiddleware", "validation_error_handler")
