@@ -699,6 +699,7 @@ def test_feedback_document_keeps_the_audit_fields():
 
     item = FeedbackItem(card="card-9", outcome="accepted")
     documents = feedback_documents("medswin-evidence", [item], "2026-11-24T00:00:00+00:00")
+    assert len(documents[0].pop("feedback_key")) == 64
     assert documents == [
         {
             "service_id": "medswin-evidence",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Any, Dict, List, Sequence
 
@@ -202,6 +203,15 @@ def feedback_documents(
             document["user_id"] = user_id
         if org_id is not None:
             document["org_id"] = org_id
+        # One clinician's outcome on one card at one time is one fact: an EHR retry of the same
+        # body must not add a row or count another override (API audit F-09).
+        document["feedback_key"] = hashlib.sha256(
+            "\x1f".join(
+                str(part or "") for part in (org_id, user_id, item.card, item.outcome, item.outcomeTimestamp)
+            ).encode("utf-8")
+        ).hexdigest()
+        if any(existing["feedback_key"] == document["feedback_key"] for existing in documents):
+            continue
         documents.append(document)
     return documents
 

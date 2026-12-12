@@ -79,18 +79,29 @@ class FeedbackItem(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    feedback: List[FeedbackItem] = Field(min_length=1)
+    # A card answer is one clinician action; 100 items covers a batch without an unbounded body.
+    feedback: List[FeedbackItem] = Field(min_length=1, max_length=100)
 
 
-FeedbackFunc = Callable[[str, List[Dict[str, Any]]], Awaitable[None]]
+# Returns, per document, whether it was new; None means every document was new.
+FeedbackFunc = Callable[[str, List[Dict[str, Any]]], Awaitable[Optional[List[bool]]]]
 CardLookup = Callable[[str], Awaitable[Optional[Dict[str, Any]]]]
 
 
-async def default_record_feedback(service_id: str, documents: List[Dict[str, Any]]) -> None:
-    """Store CDS feedback. This path does not call a model."""
+async def default_record_feedback(service_id: str, documents: List[Dict[str, Any]]) -> List[bool]:
+    """Store CDS feedback once per feedback_key. This path does not call a model."""
     from app.core.database import get_database
 
-    await get_database().cds_feedback.insert_many(documents)
+    collection = get_database().cds_feedback
+    inserted: List[bool] = []
+    for document in documents:
+        result = await collection.update_one(
+            {"org_id": document.get("org_id"), "feedback_key": document["feedback_key"]},
+            {"$setOnInsert": document},
+            upsert=True,
+        )
+        inserted.append(result.upserted_id is not None)
+    return inserted
 
 
 def get_feedback_recorder() -> FeedbackFunc:
@@ -204,7 +215,11 @@ async def cds_feedback(
         user_id=user_id,
         org_id=org_id,
     )
-    await record(service_id, documents)
-    for document in documents:
-        telemetry.record_feedback(document.get("outcome"), document.get("override_code"))
+    inserted = await record(service_id, documents)
+    if not isinstance(inserted, list) or len(inserted) != len(documents):
+        inserted = [True] * len(documents)
+    for document, new in zip(documents, inserted):
+        if new:
+            # The override rate is the post-market signal; a replay must not raise it.
+            telemetry.record_feedback(document.get("outcome"), document.get("override_code"))
     return {}

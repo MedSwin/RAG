@@ -128,3 +128,42 @@ def test_auth_on_needs_a_strong_secret_an_issuer_and_an_audience(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_AUTH", False)
     monkeypatch.setattr(settings, "AUTH_JWT_SECRET", None)
     settings.enforce_auth_settings()
+
+
+def test_a_replayed_cds_feedback_is_stored_and_counted_once(monkeypatch):
+    """F-09: an EHR retry added a row and counted another override."""
+    from app.api import cds
+    from app.core import telemetry
+
+    stored = {}
+
+    async def record(service_id, documents):
+        new = []
+        for document in documents:
+            key = (document["org_id"], document["feedback_key"])
+            new.append(key not in stored)
+            stored.setdefault(key, document)
+        return new
+
+    async def lookup(card_id):
+        return {"user_id": "clinician-1", "org_id": "org-a"}
+
+    counted = []
+    monkeypatch.setattr(telemetry, "record_feedback", lambda outcome, code: counted.append(outcome))
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+    app.include_router(cds.router)
+    app.dependency_overrides[cds.get_feedback_recorder] = lambda: record
+    app.dependency_overrides[cds.get_card_lookup] = lambda: lookup
+    client = TestClient(app)
+    headers = _auth(monkeypatch, "clinician")
+    item = {"card": "trace-1", "outcome": "overridden", "outcomeTimestamp": "2026-12-12T01:00:00Z"}
+    body = {"feedback": [item, item]}
+    for _ in range(2):
+        assert client.post("/cds-services/medswin-evidence/feedback", json=body, headers=headers).status_code == 200
+    assert len(stored) == 1 and counted == ["overridden"]
+    later = {**item, "outcomeTimestamp": "2026-12-12T02:00:00Z"}
+    client.post("/cds-services/medswin-evidence/feedback", json={"feedback": [later]}, headers=headers)
+    assert len(stored) == 2
+    too_many = {"feedback": [item] * 101}
+    assert client.post("/cds-services/medswin-evidence/feedback", json=too_many, headers=headers).status_code == 422

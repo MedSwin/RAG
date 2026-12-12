@@ -88,6 +88,13 @@ async def create_collections_and_indexes():
     await documents_collection.create_index([("org_id", 1), ("patient_id", 1)])
     await documents_collection.create_index([("org_id", 1), ("effective_date", -1)])
 
+    # One row per clinician outcome on a card (API audit F-09). Older rows have no key.
+    await db.cds_feedback.create_index(
+        [("org_id", 1), ("feedback_key", 1)],
+        unique=True,
+        partialFilterExpression={"feedback_key": {"$exists": True}},
+    )
+
     # Session/trace IDs are generated UUID identities and intentionally remain
     # globally unique, while compound org indexes support scoped reads.
     sessions_collection = db.sessions
