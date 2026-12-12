@@ -332,7 +332,17 @@ async def pipeline_trace_export(trace_id: str, org_id: str, http_request: Reques
     if not trace:
         raise HTTPException(status_code=404, detail="Trace not found")
     exported_by = str(getattr(http_request.state, "user_id", "") or "local operator")
-    bundle = export_trace(trace, exported_by=exported_by)
+    chain_entry = None
+    try:
+        from app.core.database import get_database
+        from app.medswin import trace_chain
+
+        chain_entry = await get_database()[trace_chain.COLLECTION].find_one({"trace_id": trace_id, "org_id": org_id}, {"_id": 0})
+    except Exception as exc:  # noqa: BLE001 - the export still serves; it says it has no chain entry
+        logger.warning("Audit chain entry for trace export unavailable: %s", type(exc).__name__)
+    bundle = export_trace(
+        trace, exported_by=exported_by, chain_entry=chain_entry, signing_key=(settings.TRACE_EXPORT_SIGNING_KEY or "").strip() or None
+    )
     return JSONResponse(
         bundle,
         headers={"Content-Disposition": f'attachment; filename="medswin-trace-{fhir_id(trace_id)}.json"'},

@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     GENERATOR_QUALIFICATION_FILE: str = "docs/generator_qualification.json"
     # Story S-canary-1: scripts/canary.py writes its latest report here; /metrics reads it.
     CANARY_REPORT_FILE: str = "artifacts/canary/latest.json"
+    # Trace exports (story S-record-3) are sealed with HMAC-SHA256 when this is set; a reviewer
+    # checks the seal with scripts/review_trace.py --key-env. Keep it out of the repository.
+    TRACE_EXPORT_SIGNING_KEY: Optional[str] = None
     CLOUD_PROVIDER: str = "bedrock"
     AWS_BEDROCK_REGION: str = "ap-southeast-2"
     AWS_BEDROCK_RERANK_REGION: str = "us-east-1"

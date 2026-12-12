@@ -80,3 +80,47 @@ def test_the_export_route_is_for_operators_and_names_the_file(monkeypatch):
 
     monkeypatch.setattr(pipelines, "require_operator", not_operator)
     assert client.get("/api/v1/pipelines/traces/t-42/export", params={"org_id": "o"}).status_code == 403
+
+
+def test_identifiers_survive_and_the_whole_file_is_sealed():
+    """Review findings: the broad redaction scrambled IDs, and the digest covered only the trace."""
+    trace = dict(TRACE, trace_id="0f8e2a91-1234-5678-9abc-def012345678", user_id="dr-0412345678")
+    bundle = export_trace(trace, exported_by="operator-1")
+    assert bundle["trace"]["trace_id"] == trace["trace_id"] == bundle["audit_event"]["id"]
+    assert bundle["trace"]["user_id"] == "dr-0412345678"
+    assert "555-234-5678" not in json.dumps(bundle)
+    for field, value in (("exported_by", "someone-else"), ("audit_event", {})):
+        edited = dict(bundle, **{field: value})
+        assert not verify_export(edited), field
+
+
+def test_a_signed_export_is_checked_with_the_key(tmp_path):
+    key = "export-key-held-by-the-server-only"
+    bundle = export_trace(TRACE, exported_by="operator-1", signing_key=key)
+    assert verify_export(bundle) and verify_export(bundle, key)
+    assert "Signature: valid" in summarise_export(bundle, key)
+    forged = json.loads(json.dumps(bundle))
+    forged["trace"]["final_answer"] = "No."
+    import hashlib
+
+    from app.medswin.trace_export import _sealed
+
+    forged["sha256"] = hashlib.sha256(_sealed(forged)).hexdigest()  # the forger recomputes the digest
+    assert verify_export(forged) and not verify_export(forged, key)
+    path = tmp_path / "forged.json"
+    path.write_text(json.dumps(forged), encoding="utf-8")
+    env = {"PATH": "/usr/bin:/bin", "MEDSWIN_EXPORT_KEY": key}
+    run = subprocess.run([sys.executable, str(ROOT / "scripts/review_trace.py"), str(path), "--key-env", "MEDSWIN_EXPORT_KEY"],
+                         capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert run.returncode == 1 and "Signature: DOES NOT MATCH" in run.stdout
+
+
+def test_the_export_carries_the_audit_chain_entry():
+    from app.medswin.trace_chain import record_digest
+
+    entry = {"seq": 7, "record_sha256": record_digest(TRACE), "entry_sha256": "e" * 64}
+    bundle = export_trace(TRACE, exported_by="operator-1", chain_entry=entry)
+    assert bundle["chain"]["matches_stored_trace"] is True
+    assert "the stored trace matched the record chained" in summarise_export(bundle)
+    altered = export_trace(dict(TRACE, final_answer="edited in the database"), exported_by="operator-1", chain_entry=entry)
+    assert altered["chain"]["matches_stored_trace"] is False and "DID NOT MATCH" in summarise_export(altered)

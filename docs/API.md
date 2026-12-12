@@ -54,7 +54,7 @@ Every pipeline response carries two extra fields.
 
 ## Trace export
 
-`GET /api/v1/pipelines/traces/{trace_id}/export?org_id=...` (operators only) returns one answer's record as a file, `medswin-trace-<id>.json`: the question, the passages with their text, every model step and check, the decisions, the answer and its provenance, the model and the release stamp, plus the FHIR AuditEvent. Strings pass through the API's PHI redaction. `sha256` covers the canonical JSON of `trace`. `python scripts/review_trace.py <file>` prints a reviewer's reading of the file without the database and exits 1 if the digest no longer matches.
+`GET /api/v1/pipelines/traces/{trace_id}/export?org_id=...` (operators only) returns one answer's record as a file, `medswin-trace-<id>.json`: the question, the passages with their text, every model step and check, the decisions, the answer and its provenance, the model and the release stamp, plus the FHIR AuditEvent. Free text passes through the stored-trace PHI redaction; identifiers and timestamps are kept. `chain` is the trace's audit hash-chain entry and whether the stored trace still matched it at export. `sha256` covers the whole file except itself and `signature`; anyone who edits the file can recompute it, so it shows consistency, not authorship. When the server has `TRACE_EXPORT_SIGNING_KEY`, `signature` is an HMAC-SHA256 over the same content, which only the key holder can produce. `python scripts/review_trace.py <file> [--key-env NAME]` prints a reviewer's reading of the file without the database and exits 1 if the digest, or a checked signature, no longer matches. Files in the earlier format (`medswin-trace-export/1`, digest over `trace` only) still read.
 
 ## Audit event
 
