@@ -1,0 +1,76 @@
+# Audit findings of 12 December 2026 and their status
+
+Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, RFC 9457, versioning), the agentic code (model steps, gates, trace), and the clinician web UI with a QA test plan. The full reports were working files; this table keeps every finding, its status and where it is tracked. "Fixed" means changed in code with a test or a recorded browser check, and committed.
+
+## Agentic code
+
+| ID | Finding | Status |
+|---|---|---|
+| H1 | A critic saying "not outdated" resolved a conflict and could open the gate | Fixed (c949834): negated stale terms do not count |
+| H2 | The premise check accepted a quote that dropped "not" | Fixed (c949834): in-order match with equal negations; the step is off by default |
+| H3 | Advice, next steps and uncertainty naming a drug or dose skipped the claim checks | Fixed (c949834) |
+| H4 | Nothing in code enforced local-only generation; Compose defaulted to Bedrock | Fixed (2e602ac) |
+| H5 | A failed chart read ran the medication rules on an empty chart with no flag | Fixed (cf75772): answer leads with "MEDICATION CHECK INCOMPLETE", degraded flags set |
+| M1 | Passage and chart text can pose as instructions to the 7B | Open: neutralise instruction markers in untrusted text; state that passages are data |
+| M2 | The 7B's self-reported confidence and a default "supports" polarity fed the gate | Fixed (cf75772): MiniCheck support caps each specialist claim; unknown polarity dropped |
+| M3 | The premise step was missing from the trace; the stamp missed app/prompts and uncommitted changes | Fixed (163b1a6) |
+| M4 | Schema-constrained decoding can silently fall back to free decoding | Open: story S-record-2 |
+| M5 | No overall request deadline or cancellation | Open: epic request-budget (CAP-13) |
+| L1 | MiniCheck inference was not serialised | Fixed (c949834) |
+| L2 | The verifier failed open on partial results | Fixed (c949834) |
+| L3 | Normaliser keywords and weights can widen facet matching | Open |
+| L4 | The yes/no detector matches some list questions | Accepted: BioASQ yes/no questions use "Are there any..."; "Can you list" is excluded |
+| L5 | Prompt capture directory and unauthenticated 7B server on 127.0.0.1 | Accepted: environment-gated and local only |
+
+## API
+
+| ID | Finding | Status |
+|---|---|---|
+| F-01 | Auth off, 0.0.0.0 bind, CORS `*` | Fixed (c949834): auth off admits only this machine; local defaults; repo .env set to 127.0.0.1 and no origins |
+| F-02 | `collection_name` let a clinician write to any collection | Fixed (c949834) |
+| F-03 | Mass assignment of source type, grade, reliability, date and vector | Fixed (c949834) |
+| F-04 | Operator delete and benchmark reset can remove audit data and the shared index | Partly fixed: chunk delete is limited to the chunks collection; benchmark reset open |
+| F-05 | No request body size limit | Open: story S-api-4 |
+| F-06 | CDS Hooks `clinicalQuestion` bypasses the 6,000-character limit | Open |
+| F-07 | 422 bodies echo the full input, including PHI | Open: story S-api-4 |
+| F-08 | No admission control or deadline on chat and CDS calls | Open: epic request-budget |
+| F-09 | CDS feedback is not idempotent | Open |
+| F-10 | Chart text returned to clinicians by retrieval search | Open |
+| F-11 | `/storage/stats` returns the shared index manifest | Open |
+| F-12 | Embedding refresh needs no operator role | Open |
+| F-13 | Inconsistent error bodies and wrong status codes | Open: story S-api-5 |
+| F-14 | docs/API.md security review contradicted by code | Open |
+| F-15 | Spec lists only 200 and 422 | Open |
+| F-16 | JWT `aud`/`iss` unset, no secret strength check | Open |
+| F-17 | No `no-store` or `nosniff` on PHI responses | Open: story S-api-5 |
+| F-18 | Pagination misreports truncation | Open |
+| F-19 | Versioning signals disagree | Open |
+| F-20 | Small contract defects | Open |
+
+## Web UI
+
+| ID | Finding | Status |
+|---|---|---|
+| F1 | Answer shown under a question it was not computed for | Fixed (1fdc791), checked in the browser on both pages |
+| F2 | System failure shown as "insufficient evidence" | Fixed (1fdc791) |
+| F3 | Naive RAG marked "accept"; ungated defaults | Fixed (1fdc791): "ungated", Full default, Full first |
+| F4 | Withheld sentences, abstention reason and degraded checks invisible | Fixed (1fdc791): count and reasons; text stays in the trace |
+| F5 | "Citations" lists every retrieved passage | Open: story S-basis-3 |
+| F6 | No progress, elapsed time or cancel on long runs | Partly fixed: working message and aria-busy; cancel open (CAP-13) |
+| F7 | Patient context use not shown | Partly fixed: the submitted patient is restated; use is not |
+| F8 | Two different UIs at /app/ | Partly fixed: both pages now behave the same; still two files |
+| F9 | Free-text identity, no authentication | Open |
+| F10 | No feedback step in the UI | Open |
+| F11 | "Next steps" read as orders | Open |
+| F12 | Raw error bodies | Fixed (1fdc791): plain messages, Try again, role="alert" |
+| F13 | Results not announced to screen readers | Partly fixed: live region added; pipeline group legend open |
+| F14 | Developer vocabulary (LCB, π, p̂) | Open |
+| F15 | Contradictions below the fold; medication alerts look like body text | Open |
+| F16 | Fonts load from Google at runtime | Open |
+| F17 | Garbled header sentence | Open |
+| F18 | No reduced-motion branch | Fixed (1fdc791) |
+| F19 | Wait cursor on an empty-form button | Open |
+| F20 | Chip contrast; no require_clarification chip | Partly fixed: chip added in the React app |
+| F21 | Small tap targets | Open |
+| F22 | Ops links in the clinician header; no submit shortcut | Open |
+| F23 | Unescaped class attribute in the fallback page | Fixed (1fdc791) |

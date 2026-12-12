@@ -1,0 +1,11 @@
+# Decisions
+
+- 2026-12-10: No cloud fallback for local generation; degrade to abstention (ADR 0001).
+- 2026-12-11: The claim verifier is on by default and fails open with an unverified flag.
+- 2026-12-12: Accuracy over latency; prefer model steps over rigid rules.
+- 2026-12-12: The local .env binds 127.0.0.1 with no CORS origins; with authentication off only this machine may call the API.
+- 2026-12-12: The premise check is off by default: on the 7B its stance was right in 19 of 34 probe questions.
+- 2026-12-12: Local-only generation is enforced in code; ALLOW_HOSTED_MODELS is set only by evaluation runs.
+- 2026-12-12: General yes/no verdicts come from FreeRouter's fr-decider in production at probability 0.8 or more, else withheld; the local 7B writes the answer; no chart text leaves the machine (ADR 0006).
+- 2026-12-12: The web UI keeps Naive, Two-stage and Compare for clinicians, with Naive labelled ungated and Full the default.
+- 2026-12-12: A specialist claim's ceiling is MiniCheck support for it on its own passage, or the passage's text score when MiniCheck is off.
