@@ -679,6 +679,11 @@ class MedSwinOrchestrator:
             )
             trace.timing_ms["synthesis"] = round((time.perf_counter() - synthesis_started) * 1000.0, 2)
             # Model steps inside synthesis leave a record in the stored trace (agentic audit M3).
+            decided = answer_artifact.decision_check
+            if decided:
+                trace.tool_calls.append(ToolCall(tool_name="decision.yes_no", parameters={}, result=decided))
+                if decided.get("status") == "error":
+                    degraded["decision"] = True
             premise = answer_artifact.premise_check
             if premise:
                 trace.tool_calls.append(ToolCall(tool_name="agent.premise", parameters={}, result=premise))

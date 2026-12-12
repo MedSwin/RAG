@@ -227,8 +227,12 @@ def release_stamp() -> Dict[str, str]:
             "CLAIM_VERIFIER_ENABLED",
             "CLAIM_VERIFIER_MIN_SUPPORT",
             "PREMISE_CHECK_ENABLED",
+            "DECISION_MODEL_ENABLED",
+            "DECISION_MODEL",
+            "DECISION_MIN_PROBABILITY",
         )
     )
+    from app.agents.decision import decision_available
     from app.scoring.calibrate import get_calibration_store
 
     backend = settings.resolved_generation_backend()
@@ -246,6 +250,8 @@ def release_stamp() -> Dict[str, str]:
         ).hexdigest()[:12],
         "calibration": get_calibration_store().version,
         "index": _index_fingerprint((settings.HNSW_INDEX_PATH, settings.HNSW_MAPPING_PATH)),
+        # The hosted yes/no decision model (ADR 0006), or "off".
+        "decision": settings.DECISION_MODEL if decision_available() else "off",
     }
 
 

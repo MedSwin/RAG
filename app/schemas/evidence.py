@@ -172,6 +172,9 @@ class AnswerArtifact(BaseModel):
     abstained: bool = False
     # The premise check run before a yes/no answer: status, claim, quote, chunk_id and stance.
     premise_check: Optional[Dict[str, Any]] = None
+    # The hosted yes/no decision (ADR 0006): verdict, probability, model, and whether the written
+    # answer follows it.
+    decision_check: Optional[Dict[str, Any]] = None
 
 
 class RerankScore(BaseModel):

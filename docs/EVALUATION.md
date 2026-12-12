@@ -354,3 +354,28 @@ Building it found two defects that are fixed: the local server constrained only 
 schemas, and the 7B copied a worked example's quote and stance verbatim. It also found why 15 of
 114 answers had no verdict: the benchmark `exact_answer` field accepted any phrase; for yes/no
 questions it is now constrained to "yes" or "no".
+
+## Hosted yes/no decision: fr-decider on the balanced 200 evidence (12 December 2026)
+
+FreeRouter's Decisions API was asked, for each m7b-yn200 two-stage answer with evidence (173
+questions), whether the evidence supports or refutes the question's claim, given the question and the
+top six passages (600 characters each, PHI-redacted). Script: the probe in the session scratchpad,
+same prompt as `app/services/prompts/decision.py`.
+
+| | n | Right |
+|---|---|---|
+| fr-decider decisive (supports or refutes) | 122 | 112 (0.918) |
+| of which chosen probability 0.8 or more | 110 | 104 (0.945) |
+| of which below 0.8 | 12 | 8 |
+| Gold yes | 76 | 74 |
+| Gold no | 46 | 38 |
+| Not decisive (not addressed 48, mixed 3) | 51 | its lean 24, the 7B 12 of 26 answered |
+| The 7B on the same 73 decisive questions it answered | 73 | 55 (0.753), fr-decider 69 |
+
+`fr-decider` routed to Gemini 3.5 Flash-Lite (88) and gpt-oss-120b (85); median 11.3 s; no errors.
+Several of the ten misses look like out-of-date BioASQ labels (an anti-amyloid antibody approved for
+Alzheimer's disease: gold "no").
+
+Adopted as ADR 0006: general yes/no verdicts come from `fr-decider` at probability 0.8 or more, and
+are withheld below that; the 7B writes the answer. The end-to-end effect on the balanced 200 is to be
+measured with the decision step in the pipeline.

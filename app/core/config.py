@@ -174,6 +174,15 @@ class Settings(BaseSettings):
     # Off by default: on the local 7B its stance was right in 19 of 32 probe questions (59%), so it
     # moved the yes bias to a no bias without adding information (EVALUATION.md, 12 December).
     PREMISE_CHECK_ENABLED: bool = False
+    # Yes/no verdicts on general (non-patient) questions come from FreeRouter's Decisions API; the
+    # local 7B still writes the answer (ADR 0006, approved for production 12 December 2026). On the
+    # balanced 200, fr-decider was right in 112 of 122 decisive answers; the 7B in 59% when answered.
+    # Below DECISION_MIN_PROBABILITY the verdict is withheld (104 of 110 right at 0.8 or more).
+    # Off when FREE_ROUTER_API_URL or FREE_ROUTER_API_KEY is missing.
+    DECISION_MODEL_ENABLED: bool = True
+    DECISION_MODEL: str = "fr-decider"
+    DECISION_MIN_PROBABILITY: float = 0.8
+    DECISION_TIMEOUT_S: float = 60.0
     SUFF_TOPICAL_THRESHOLD: float = 0.40
     DEFAULT_CLINICAL_SCOPE: str = "clinician_cds"
     RERANK_CALIBRATION_PATH: str = "./data/calibration/rerank.json"

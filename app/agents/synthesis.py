@@ -7,6 +7,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from app.agents import decision as yes_no_decision
 from app.agents.premise import check_premise, guidance_line, is_yes_no_question
 from app.agents.base import (
     _caution_head,
@@ -152,6 +153,14 @@ def _inline_chunk_ids(answer: str, allowed: set[str]) -> List[str]:
     return ordered
 
 
+def _exact_verdict(exact: Any, query: str, premise: Optional[Dict[str, Any]], decision: Optional[Dict[str, Any]]) -> Any:
+    """The benchmark yes/no verdict: the hosted decision's when it ran (None when it found the
+    question not settled), else the model's own, completed by the premise check."""
+    if decision and decision.get("status") in ("decided", "not_settled"):
+        return decision.get("verdict")
+    return _exact_with_premise(exact, query, premise)
+
+
 def _exact_with_premise(exact: Any, query: str, premise: Optional[Dict[str, Any]]) -> Any:
     """The benchmark yes/no verdict. When the model's own verdict field is not a yes or no (a noun
     such as "lithium", or a sentence), the verified premise check's stance gives it instead."""
@@ -281,7 +290,11 @@ class SynthesisAgent:
                 "Do not present autonomous diagnosis or treatment orders."
             )
         premise: Optional[Dict[str, Any]] = None
-        if settings.PREMISE_CHECK_ENABLED and is_yes_no_question(query) and premise_passages:
+        decision: Optional[Dict[str, Any]] = None
+        if yes_no_decision.applies(query, evidence_bundle.passages):
+            decision = await yes_no_decision.decide_yes_no(query, evidence_bundle.passages)
+            user_content += yes_no_decision.guidance(decision)
+        elif settings.PREMISE_CHECK_ENABLED and is_yes_no_question(query) and premise_passages:
             premise = await check_premise(self.client, query, evidence_text, premise_passages)
             user_content += guidance_line(premise)
         messages = [
@@ -355,10 +368,15 @@ class SynthesisAgent:
         artifact = AnswerArtifact(
             content=str(answer_data.get("answer") or ""),
             rendered_text=rendered,
-            exact_answer=_exact_with_premise(answer_data.get("exact_answer"), query, premise) if benchmark else None,
+            exact_answer=_exact_verdict(answer_data.get("exact_answer"), query, premise, decision) if benchmark else None,
             ideal_answer=ideal,
             cited_chunk_ids=provenance.cited_chunk_ids,
             abstained=bool(answer_data.get("insufficient_evidence", False)),
             premise_check=premise,
+            decision_check=(
+                {**decision, "text_agrees": yes_no_decision.text_agreement(decision, str(answer_data.get("answer") or ""))}
+                if decision
+                else None
+            ),
         )
         return rendered, provenance, artifact

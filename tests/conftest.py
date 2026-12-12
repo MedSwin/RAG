@@ -17,3 +17,11 @@ def _no_claim_verifier_by_default(monkeypatch):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "CLAIM_VERIFIER_ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_hosted_decision_by_default(monkeypatch):
+    """Unit tests must not call FreeRouter. A test that needs the decision step fakes the transport."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "DECISION_MODEL_ENABLED", False)

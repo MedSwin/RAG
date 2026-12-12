@@ -176,3 +176,25 @@ def test_summary_measures_the_premise_check_on_its_own():
     assert s["premise_verified"] == 2
     assert s["premise_stance_accuracy"] == 1.0
     assert s["premise_verdict_overrides"] == 1
+
+
+def test_a_withheld_verdict_counts_as_declining_the_yes_no_question():
+    """ADR 0006: when the hosted decision does not settle a question, the verdict is withheld."""
+    from scripts.eval_quality import predicted_verdict, summarise
+
+    base = {"abstained": False, "wall_s": 1.0, "removed_sentences": 0, "n_citations": 1, "answer_cited": ["1"], "cited_in_gold": 1}
+    withheld = {**base, "query": "a", "answer": "The evidence shown does not settle this; no trial tested it.", "exact_answer": None, "truth": "no",
+                "decision": {"status": "not_settled", "verdict": None, "text_agrees": True}}
+    decided = {**base, "query": "b", "answer": "No. It did not.", "exact_answer": "no", "truth": "no",
+               "decision": {"status": "decided", "verdict": "no", "text_agrees": True}}
+    wrong = {**base, "query": "c", "answer": "Yes.", "exact_answer": "yes", "truth": "no",
+             "decision": {"status": "decided", "verdict": "yes", "text_agrees": True}}
+    rows = [withheld, decided, wrong]
+    for row in rows:
+        row["pred"] = predicted_verdict(row)
+    assert withheld["pred"] is None and withheld["verdict_withheld"] is True
+    s = summarise(rows, "answerable")
+    assert s["yesno_accuracy_when_answered"] == 0.5
+    assert s["yesno_accuracy_overall"] == round(1 / 3, 3)
+    assert s["verdicts_withheld"] == 1 and s["decision_checked"] == 3
+    assert s["decision_accuracy"] == 0.5 and s["decision_text_agreement"] == 1.0

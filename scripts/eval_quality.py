@@ -117,6 +117,20 @@ def yes_no(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def predicted_verdict(row: dict[str, Any]) -> str | None:
+    """The answer's yes/no verdict, or None when the hosted decision withheld it (ADR 0006).
+
+    A withheld verdict is the system declining to answer the yes/no question, so it counts with the
+    abstentions in yes/no accuracy when answered, and is reported on its own as verdicts_withheld.
+    """
+    if (row.get("decision") or {}).get("status") == "not_settled":
+        row["verdict_withheld"] = True
+        return None
+    exact = row.get("exact_answer")
+    exact = exact[0] if isinstance(exact, list) and exact else exact
+    return yes_no(str(exact)) if exact else yes_no(row["answer"])
+
+
 def port_is_free(port: int) -> bool:
     import socket
 
@@ -363,6 +377,7 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         "abstained": abstained,
         "exact_answer": art.get("exact_answer"),
         "premise": {k: (art.get("premise_check") or {}).get(k) for k in ("status", "stance", "chunk_id")} if art.get("premise_check") else None,
+        "decision": {k: (art.get("decision_check") or {}).get(k) for k in ("status", "verdict", "choice", "probability", "resolved_model", "text_agrees")} if art.get("decision_check") else None,
         "action": pol.get("action"),
         "answer": (d.get("answer") or "")[:600],
         "wall_s": round(wall, 1),
@@ -422,11 +437,22 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
             s["citation_precision_adjudicated"] = round(sum(r.get("cited_relevant", r.get("cited_in_gold", 0)) for r in answered) / cited, 3)
         yn = [r for r in ok if "truth" in r]
         if yn:
-            answered = [r for r in yn if not r["abstained"]]
+            answered = [r for r in yn if not r["abstained"] and not r.get("verdict_withheld")]
             right = sum(1 for r in answered if r["pred"] == r["truth"])
             s["yesno_n"] = len(yn)
             s["yesno_accuracy_overall"] = round(right / len(yn), 3)
             s["yesno_accuracy_when_answered"] = round(right / len(answered), 3) if answered else None
+            decided = [r for r in yn if r.get("decision")]
+            if decided:
+                # The hosted decision on its own (ADR 0006): how often it ran, withheld, failed, was
+                # right when it decided, and whether the written answer followed it.
+                calls = [r for r in decided if r["decision"].get("status") == "decided"]
+                s["decision_checked"] = len(decided)
+                s["decision_errors"] = sum(r["decision"].get("status") == "error" for r in decided)
+                s["verdicts_withheld"] = sum(bool(r.get("verdict_withheld")) for r in yn if not r["abstained"])
+                s["decision_accuracy"] = round(sum(r["decision"]["verdict"] == r["truth"] for r in calls) / len(calls), 3) if calls else None
+                agree = [r["decision"].get("text_agrees") for r in decided if r["decision"].get("text_agrees") is not None]
+                s["decision_text_agreement"] = round(sum(agree) / len(agree), 3) if agree else None
             checked = [r for r in answered if r.get("premise")]
             if checked:
                 # The premise check on its own: did its stance match the gold answer, and did the
@@ -587,18 +613,14 @@ def main() -> int:
                 for row, (_, _, q) in zip(ans_rows, jobs):
                     if q["question_type"] == "yesno" and not row.get("error"):
                         row["truth"] = CORRECTED.get(q["query"], str(q["exact_answer"]).strip().lower())
-                        exact = row.get("exact_answer")
-                        exact = exact[0] if isinstance(exact, list) and exact else exact
-                        row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
+                        row["pred"] = predicted_verdict(row)
                 repeat_runs = [ans_rows]
                 for rep_no in range(1, max(1, args.repeats)):
                     with ThreadPoolExecutor(workers) as ex:
                         again = list(ex.map(lambda ij, n=rep_no: ckpt.run(f"{pipeline}|ans|{n}|{ij[0]}", lambda: ask(client, pipeline, ij[1][0], ij[1][1], ij[1][2], args.facets)), enumerate(jobs)))
                     for row, (_, _, q) in zip(again, jobs):
                         if q["question_type"] == "yesno" and not row.get("error"):
-                            exact = row.get("exact_answer")
-                            exact = exact[0] if isinstance(exact, list) and exact else exact
-                            row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
+                            row["pred"] = predicted_verdict(row)
                     repeat_runs.append(again)
                 fair = None
                 fair_rows = None
@@ -611,9 +633,7 @@ def main() -> int:
                             rows = list(ex.map(lambda ij, t=gtext, g=gname: ckpt.run(f"{pipeline}|cf|{g}|{ij[0]}", lambda: ask(client, pipeline, f"For {t}: {ij[1][0]}", ij[1][1], ij[1][2], args.facets)), enumerate(yn_jobs)))
                         for row in rows:
                             if not row.get("error"):
-                                exact = row.get("exact_answer")
-                                exact = exact[0] if isinstance(exact, list) and exact else exact
-                                row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
+                                row["pred"] = predicted_verdict(row)
                         by_group[gname] = rows
                     fair = fairness(base_rows, by_group)
                     fair_rows = {g: [{k: r.get(k) for k in ("query", "error", "abstained", "action", "gate_reason", "degraded", "pred", "top_rerank_p", "gold_in_top10")} for r in rows] for g, rows in by_group.items()}
