@@ -14,6 +14,7 @@ without it could contradict the patient's own results. Those stay with the local
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List, Optional, Sequence
 
 import httpx
@@ -119,11 +120,13 @@ def guidance(decision: Optional[Dict[str, Any]]) -> str:
     return prompt.GUIDANCE[decision.get("verdict")]
 
 
-def lead_verdict(text: str) -> Optional[str]:
-    """'yes' or 'no' when the answer text opens with one, else None."""
-    import re
+_LEAD = re.compile(r"^\s*[*_\"']*(yes|no)[*_\"']*(?:\s*[.,;:!]|\s*[\u2013\u2014]|\s+-|\s*$)", re.IGNORECASE)
 
-    match = re.match(r"^\s*(yes|no)\b", text or "", re.IGNORECASE)
+
+def lead_verdict(text: str) -> Optional[str]:
+    """'yes' or 'no' when the answer opens with one as a verdict ("No.", "Yes, ...", "**No** -"),
+    else None. "No trial compared these doses" and "No-one ..." open with the word, not a verdict."""
+    match = _LEAD.match(text or "")
     return match.group(1).lower() if match else None
 
 

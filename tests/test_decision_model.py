@@ -191,3 +191,15 @@ def test_an_agreeing_answer_is_not_asked_twice(decision_on, monkeypatch):
     client = Replies(_reply("No. Lithium did not slow ALS progression [lit-1]."))
     _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
     assert len(client.messages) == 1 and "repair" not in artifact.decision_check
+
+
+def test_a_sentence_that_merely_starts_with_no_is_not_a_verdict():
+    """Review finding: "No trial compared these doses." counted as a "no" and could get the answer withheld."""
+    undecided = {"status": "not_settled", "verdict": None}
+    yes = {"status": "decided", "verdict": "yes"}
+    assert decision.text_agreement(undecided, "No trial in the passages compared these doses.") is True
+    assert decision.text_agreement(yes, "No contraindication prevents use in this group.") is None
+    assert decision.text_agreement(yes, "No-one has studied it.") is None
+    assert decision.text_agreement(yes, "**No.** The trial found no benefit.") is False
+    assert decision.text_agreement(yes, "No — the trial found no benefit.") is False
+    assert decision.text_agreement(yes, "Yes") is True
