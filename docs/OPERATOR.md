@@ -14,10 +14,12 @@ A generator and decision model serve clinicians after an evaluation run of that 
 
 Before merging a change to prompts, gates, retrieval or models, run the fixed fast set (story S-gate-1): the first 40 balanced BioASQ yes/no questions and 8 unanswerable ones, through the two-stage pipeline.
 
-1. On main, once per baseline: `scripts/change_gate.sh --record`.
-2. On the change: `scripts/change_gate.sh`. It prints the absolute release gates for information, then compares each question with the baseline (`scripts/compare_runs.py`). Exit 2 fails the change: it shows clinicians more wrong verdicts on the same questions, or withholds fewer unanswerable ones. Movement in abstention or verdicts alone is listed for review, because a deliberate change is expected to move them.
+1. On main, once per baseline: `scripts/change_gate.sh --record`. It runs the set three times (`CHANGE_GATE_BASELINE_RUNS`), because the hosted generator varies from run to run even at temperature 0.
+2. On the change: `scripts/change_gate.sh`. It prints the absolute release gates for information, then compares each question with the baseline (`scripts/compare_runs.py`). Exit 2 fails the change: it shows clinicians wrong verdicts that no baseline run showed, more of them than the wrong verdicts it removed, or it withholds fewer unanswerable questions. Movement in abstention or verdicts alone is listed for review, because a deliberate change is expected to move them.
 
-`CHANGE_GATE_BACKEND` and `CHANGE_GATE_MODEL` choose the generator (default FreeRouter `fr-fast`, about 15 minutes). It needs the GPU for retrieval, so do not run it beside another evaluation.
+`CHANGE_GATE_BACKEND` and `CHANGE_GATE_MODEL` choose the generator (default FreeRouter `fr-fast`, about 15 minutes a run). It needs the GPU for retrieval, so do not run it beside another evaluation.
+
+The pre-push hook runs it for you. Enable it once per clone with `git config core.hooksPath .githooks`. A push whose commits touch prompts, agents, `app/medswin` (except the audit, export and card modules), retrieval, indexes, scoring, safety, models, `app/core/config.py`, the model server or `docs/eval_gates.json` runs the gate and is blocked when it fails (`scripts/pre_push_gate.py`); other pushes pass at once. The commit being pushed must be checked out with no uncommitted changes. When the first run fails, the hook runs it again and blocks only if that fails too, since a real regression shows in both. A tree that passed is remembered, so pushing it again does not rerun the gate. `CHANGE_GATE=off git push` (or `--no-verify`) skips it, with a warning; use that only for a push that cannot change answers, such as reverting a gated commit. Re-record the baseline on main after a gated change lands, or later changes are compared with older code.
 
 ## When every answer is a system error
 

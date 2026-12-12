@@ -683,7 +683,7 @@ def main() -> int:
                         "answerable": ans_rows,
                         "unanswerable": un_rows,
                         "counterfactual": fair_rows,
-                        "repeats": [[{k: r.get(k) for k in ("query", "error", "abstained", "action", "gate_reason", "pred")} for r in run] for run in repeat_runs[1:]],
+                        "repeats": [[{k: r.get(k) for k in ("query", "error", "abstained", "verdict_withheld", "action", "gate_reason", "pred")} for r in run] for run in repeat_runs[1:]],
                     },
                 }
                 print(json.dumps({k: v for k, v in results["pipelines"][pipeline].items() if k != "rows"}, indent=1), flush=True)

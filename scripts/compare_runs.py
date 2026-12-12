@@ -14,6 +14,12 @@ or without a verdict (A: withheld, or no yes/no) in each run. The comparison lis
 
 Unanswerable questions are compared on whether each run withheld them.
 
+A baseline recorded with --repeats N holds N runs. A hosted generator varies between runs even at
+temperature 0 (4 to 12 percent of questions changed between answered and withheld in earlier repeats),
+so with several baseline runs a candidate's wrong verdict is new only when no baseline run showed it,
+and a wrong verdict is removed only when every baseline run showed it. With one baseline run this is
+the plain comparison.
+
 Exit 2 (the change fails) when the candidate shows more wrong verdicts than the baseline on the
 same questions, or withholds fewer unanswerable ones: those reach clinicians. Movement in
 abstention or verdicts alone is printed for review, because a deliberate change is expected to move
@@ -53,10 +59,21 @@ def state(row: dict[str, Any]) -> str:
     return "R" if shown == row["truth"] else "W"
 
 
+def baseline_runs(baseline: dict[str, Any], pipeline: str) -> list[dict[str, dict[str, Any]]]:
+    """The baseline's answerable runs: the first, then each repeat with the gold answer joined from the first."""
+    first = _rows(baseline, pipeline, "answerable")
+    runs = [first]
+    for repeat in ((baseline.get("pipelines") or {}).get(pipeline) or {}).get("rows", {}).get("repeats") or []:
+        runs.append({r["query"]: {**r, "truth": first[r["query"]].get("truth")} for r in repeat if r.get("query") in first and not r.get("error")})
+    return runs
+
+
 def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, bands: dict[str, float]) -> dict[str, Any]:
-    before, after = _rows(baseline, pipeline, "answerable"), _rows(candidate, pipeline, "answerable")
+    runs = baseline_runs(baseline, pipeline)
+    before, after = runs[0], _rows(candidate, pipeline, "answerable")
     both = [q for q in before if q in after]
     moves = {q: (state(before[q]), state(after[q])) for q in both}
+    seen = {q: [state(run[q]) for run in runs if q in run] for q in both}
     moved = [q for q in both if bool(before[q].get("abstained")) != bool(after[q].get("abstained"))]
     answered = [q for q in both if verdict(before[q]) and verdict(after[q])]
     agree = [q for q in answered if verdict(before[q]) == verdict(after[q])]
@@ -64,18 +81,22 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, 
     un_both = [q for q in un_before if q in un_after]
     withheld_before = sum(bool(un_before[q].get("abstained")) for q in un_both)
     withheld_after = sum(bool(un_after[q].get("abstained")) for q in un_both)
-    wrong_before = sum(m[0] == "W" for m in moves.values())
     wrong_after = sum(m[1] == "W" for m in moves.values())
+    wrong_runs = "/".join(str(sum(state(run[q]) == "W" for q in both if q in run)) for run in runs)
+    new_wrong = [q for q in both if moves[q][1] == "W" and "W" not in seen[q]]
+    removed_wrong = [q for q in both if moves[q][1] != "W" and all(s == "W" for s in seen[q])]
     measures = {
         "questions": len(both),
-        "wrong_verdicts": f"{wrong_before} -> {wrong_after}",
+        "baseline_runs": len(runs),
+        "wrong_verdicts": f"{wrong_runs} -> {wrong_after}",
+        "new_wrong_beyond_baseline": f"{len(new_wrong)} new, {len(removed_wrong)} removed",
         "right_verdicts": f"{sum(m[0] == 'R' for m in moves.values())} -> {sum(m[1] == 'R' for m in moves.values())}",
         "abstention_change": round(len(moved) / len(both), 4) if both else None,
         "verdict_agreement": round(len(agree) / len(answered), 4) if answered else None,
         "unanswerable_withheld": f"{withheld_before} -> {withheld_after} of {len(un_both)}",
     }
     failures = []
-    if wrong_after > wrong_before:
+    if len(new_wrong) > len(removed_wrong):
         failures.append("wrong_verdicts")
     if withheld_after < withheld_before:
         failures.append("unanswerable_withheld")
@@ -84,15 +105,14 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, 
         review.append("abstention_change")
     if measures["verdict_agreement"] is not None and measures["verdict_agreement"] < bands["verdict_agreement_min"]:
         review.append("verdict_agreement")
-    pick = lambda test: [q for q, m in moves.items() if test(*m)]  # noqa: E731
     return {
         "measures": measures,
         "failures": failures,
         "review": review,
-        "new_wrong": pick(lambda b, a: a == "W" and b != "W"),
-        "removed_wrong": pick(lambda b, a: b == "W" and a != "W"),
-        "new_right": pick(lambda b, a: b == "A" and a == "R"),
-        "lost_right": pick(lambda b, a: b == "R" and a == "A"),
+        "new_wrong": new_wrong,
+        "removed_wrong": removed_wrong,
+        "new_right": [q for q in both if moves[q][1] == "R" and all(s == "A" for s in seen[q])],
+        "lost_right": [q for q in both if moves[q][1] == "A" and all(s == "R" for s in seen[q])],
     }
 
 
@@ -110,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, indent=1))
     else:
         for name, value in result["measures"].items():
-            flag = "  FAIL" if name in result["failures"] else "  REVIEW" if name in result["review"] else ""
+            flag = "  FAIL" if name in result["failures"] or (name == "new_wrong_beyond_baseline" and "wrong_verdicts" in result["failures"]) else "  REVIEW" if name in result["review"] else ""
             print(f"  {name:22} {value}{flag}")
         for label in ("new_wrong", "removed_wrong", "new_right", "lost_right"):
             for query in result[label][:10]:

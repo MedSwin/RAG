@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Runs the change gate when a push changes prompts, gates, retrieval, scoring or model settings
+# (scripts/pre_push_gate.py). Enable once per clone: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/.venv/bin/python" "$(git rev-parse --show-toplevel)/scripts/pre_push_gate.py"

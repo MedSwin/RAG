@@ -46,3 +46,27 @@ def test_movement_alone_is_for_review_not_a_failure(tmp_path):
     b.write_text(json.dumps(run({**BASE, "q3": ("no", "yes")})))
     assert cr.main([str(a), str(a)]) == 0
     assert cr.main([str(a), str(b)]) == 2
+
+
+def with_repeats(first, *repeats):
+    artefact = run(first)
+    artefact["pipelines"]["two-stage"]["rows"]["repeats"] = [
+        [{"query": q, "pred": p, "abstained": p is None} for q, (_, p) in answers.items()] for answers in repeats
+    ]
+    return artefact
+
+
+def test_with_several_baseline_runs_a_wrong_verdict_the_baseline_already_showed_is_not_new():
+    """q3 was withheld in the first baseline run and answered wrongly in the second: run-to-run variation."""
+    noisy = {**BASE, "q3": ("no", "yes")}
+    baseline = with_repeats(BASE, noisy)
+    result = cr.compare(baseline, run(noisy), "two-stage", BANDS)
+    assert result["failures"] == [] and result["new_wrong"] == []
+    assert result["measures"]["wrong_verdicts"] == "1/2 -> 2" and result["measures"]["baseline_runs"] == 2
+    # A wrong verdict no baseline run showed still fails the change.
+    worse = {**BASE, "q1": ("yes", "no")}
+    assert cr.compare(baseline, run(worse), "two-stage", BANDS)["failures"] == ["wrong_verdicts"]
+    # A wrong verdict is removed only when every baseline run showed it.
+    fixed = {**BASE, "q2": ("no", "no")}
+    assert cr.compare(with_repeats(BASE, fixed), run(fixed), "two-stage", BANDS)["removed_wrong"] == []
+    assert cr.compare(with_repeats(BASE, BASE), run(fixed), "two-stage", BANDS)["removed_wrong"] == ["q2"]
