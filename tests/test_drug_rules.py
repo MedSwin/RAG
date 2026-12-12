@@ -104,3 +104,12 @@ def test_check_medications_combines_both_checks():
     assert result.highest() == "contraindicated"
     kinds = sorted(alert.kind for alert in result.alerts)
     assert kinds == ["allergy", "interaction"]
+
+
+def test_cards_come_most_severe_first_with_minor_pairs_last():
+    """Hazard H16: a critical card is never below a warning or the shared info card."""
+    from app.safety.cards import cards_from_check
+    from app.safety.drug_rules import check_medications
+
+    check = check_medications(["lisinopril", "sertraline", "simvastatin"], ["aspirin", "ibuprofen", "clarithromycin"], [])
+    assert [card["indicator"] for card in cards_from_check(check)] == ["critical", "warning", "warning", "info"]
