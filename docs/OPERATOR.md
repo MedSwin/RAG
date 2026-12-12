@@ -27,3 +27,15 @@ Stored traces are written once and never updated. Each is hashed as the database
     .venv/bin/python scripts/verify_audit_chain.py --org clinic-7 --json
 
 It lists traces that were altered, deleted or stored without a chain entry, and chain entries that were edited, removed or inserted. Exit 0 means every chain is intact, 2 that one is not, 1 that the check could not run. Keep the printed head hash outside the database (for example in the change ticket): someone with database write access could rebuild the whole chain, and a recorded head shows that. Traces stored before this check existed are outside the chain and are not checked.
+
+## Backing up the database
+
+The database holds the audit trail (traces and their hash chain), token revocations and clinician feedback. Back it up with `scripts/backup_db.py`; it needs no MongoDB tools.
+
+    .venv/bin/python scripts/backup_db.py backup                      # to backups/<db>-<time>/
+    .venv/bin/python scripts/backup_db.py check backups/<db>-<time>   # prove it restores
+    .venv/bin/python scripts/backup_db.py restore backups/<db>-<time> --db <name> [--replace]
+
+A backup is one gzipped file of canonical extended JSON per collection and a manifest with each file's count and SHA-256; a changed or damaged file is refused. `check` restores into a scratch database, compares the counts, runs the audit chain check on the restored traces and drops the scratch copy. Only a backup that has passed `check` has been shown to restore. `--exclude chunks` leaves out the evidence chunks, which can be re-ingested.
+
+Backups hold clinical text: keep them under the same controls as the database. `backups/` is ignored by git. How often to back up, where copies go and how long they are kept are the operator's decisions; nothing is scheduled.
