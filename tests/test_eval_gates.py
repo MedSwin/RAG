@@ -201,3 +201,12 @@ def test_a_withheld_verdict_counts_as_declining_the_yes_no_question():
     assert s["yesno_accuracy_overall"] == round(1 / 3, 3)
     assert s["verdicts_withheld"] == 1 and s["decision_checked"] == 3
     assert s["decision_accuracy"] == 0.5 and s["decision_text_agreement"] == 1.0
+
+
+def test_yes_no_accuracy_is_sized_by_the_answers_that_carry_a_verdict():
+    """A withheld verdict is not in the accuracy, so it must not count towards its sample (m7b-yn200d: 88, not 124)."""
+    result = {"answerable": {"n": 200, "yesno_n": 200, "abstain_rate": 0.38, "yesno_answered": 88}}
+    sizes = g.sample_sizes(result)
+    assert sizes["yesno_accuracy_when_answered"] == 88 and sizes["citation_precision"] == 124
+    del result["answerable"]["yesno_answered"]
+    assert g.sample_sizes(result)["yesno_accuracy_when_answered"] == 124

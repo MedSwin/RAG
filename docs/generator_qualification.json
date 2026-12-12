@@ -1,4 +1,112 @@
 {
  "_note": "Gate records per generator and decision model (story S-qualify-1). Written by scripts/qualify_generator.py; the newest record for a configuration decides. Read at API startup (GENERATOR_QUALIFICATION).",
- "records": []
+ "records": [
+  {
+   "generator": "medswin_local:MedSwin-DaRE-TIES-KD-0.7@d0106dbaaa",
+   "decision": "fr-decider",
+   "verdict": "fail",
+   "recorded": "2026-12-12T11:45:44+00:00",
+   "stamp": {
+    "git_sha": "5143bf99cfe6-dirty",
+    "prompt_hash": "7bf9ae96e5e2",
+    "gate_hash": "fce451278e85",
+    "generator": "medswin_local:MedSwin-DaRE-TIES-KD-0.7@d0106dbaaa",
+    "models_hash": "c91bc15d848c",
+    "calibration": "identity:measured:bioasq_yesno_balanced:2026-12-12",
+    "index": "none",
+    "decision": "fr-decider"
+   },
+   "stamp_source": "recording environment",
+   "pipelines": {
+    "two-stage": {
+     "verdict": "fail",
+     "gates": [
+      {
+       "metric": "error_rate",
+       "bound": "max",
+       "limit": 0.02,
+       "value": 0.0,
+       "n": 224,
+       "status": "pass",
+       "settled": true,
+       "artefact": "m7b-yn200d.json"
+      },
+      {
+       "metric": "unanswerable_withheld",
+       "bound": "min",
+       "limit": 0.95,
+       "value": 1.0,
+       "n": 24,
+       "status": "too_few",
+       "settled": false,
+       "artefact": "m7b-yn200d.json"
+      },
+      {
+       "metric": "citation_precision",
+       "bound": "min",
+       "limit": 0.95,
+       "value": 0.928,
+       "n": 124,
+       "status": "fail",
+       "settled": false,
+       "artefact": "m7b-yn200d.json"
+      },
+      {
+       "metric": "yesno_accuracy_when_answered",
+       "bound": "min",
+       "limit": 0.85,
+       "value": 0.966,
+       "n": 88,
+       "status": "pass",
+       "settled": true,
+       "artefact": "m7b-yn200d.json"
+      },
+      {
+       "metric": "decision_agreement",
+       "bound": "min",
+       "limit": 0.9,
+       "value": null,
+       "n": 0,
+       "status": "missing",
+       "artefact": "m7b-yn200d.json"
+      },
+      {
+       "metric": "verdict_agreement",
+       "bound": "min",
+       "limit": 0.85,
+       "value": null,
+       "n": 0,
+       "status": "missing",
+       "artefact": "m7b-yn200d.json"
+      },
+      {
+       "metric": "max_abstain_gap",
+       "bound": "max",
+       "limit": 0.15,
+       "value": null,
+       "n": 0,
+       "status": "missing",
+       "artefact": "m7b-yn200d.json"
+      },
+      {
+       "metric": "max_verdict_flip_rate",
+       "bound": "max",
+       "limit": 0.2,
+       "value": null,
+       "n": 0,
+       "status": "missing",
+       "artefact": "m7b-yn200d.json"
+      }
+     ]
+    }
+   },
+   "artefacts": [
+    {
+     "path": "artifacts/quality-eval/m7b-yn200d.json",
+     "sha256": "aebad8b01712aa39e8c99f70ecab32e8317c6ac450196fd73a8a4e98a7946d0b"
+    }
+   ],
+   "gates_sha256": "e81ee3eb44189769cf9232f157250fd428e6e98d8c1ef42f8898438803feb352"
+  }
+ ]
 }

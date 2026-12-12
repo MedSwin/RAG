@@ -102,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         "stamp": stamp,
         "stamp_source": source,
         "pipelines": pipelines,
-        "artefacts": [{"path": str(path.relative_to(ROOT) if path.resolve().is_relative_to(ROOT) else path), "sha256": digest} for path, _, digest in loaded],
+        "artefacts": [{"path": str(path.resolve().relative_to(ROOT) if path.resolve().is_relative_to(ROOT) else path), "sha256": digest} for path, _, digest in loaded],
         "gates_sha256": hashlib.sha256(gates_path.read_bytes()).hexdigest(),
     }
     out = Path(args.record_file) if args.record_file else record_path()

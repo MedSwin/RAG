@@ -459,6 +459,8 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
             answered = [r for r in yn if not r["abstained"] and not r.get("verdict_withheld")]
             right = sum(1 for r in answered if r["pred"] == r["truth"])
             s["yesno_n"] = len(yn)
+            # The accuracy's own sample: answers that carry a verdict (a withheld verdict is not one).
+            s["yesno_answered"] = len(answered)
             s["yesno_accuracy_overall"] = round(right / len(yn), 3)
             s["yesno_accuracy_when_answered"] = round(right / len(answered), 3) if answered else None
             decided = [r for r in yn if r.get("decision") and r["decision"].get("status") != "not_checked"]

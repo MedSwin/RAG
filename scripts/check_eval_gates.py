@@ -35,7 +35,8 @@ def sample_sizes(result: dict[str, Any]) -> dict[str, int]:
         "error_rate": int(ans.get("n") or 0) + int(un.get("n") or 0),
         "unanswerable_withheld": int(un.get("n") or 0),
         "citation_precision": answered,  # citations cluster within answers, so the answers are the sample
-        "yesno_accuracy_when_answered": answered,
+        # Answers that carry a verdict; older artefacts without the count fall back to all answers.
+        "yesno_accuracy_when_answered": int(ans.get("yesno_answered", answered)),
         "decision_agreement": int(cons.get("questions") or 0),
         "verdict_agreement": int(cons.get("verdict_questions") or 0),
         "max_abstain_gap": min((g.get("n", 0) for g in fair.values()), default=0),

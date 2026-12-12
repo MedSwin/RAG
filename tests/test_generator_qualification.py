@@ -72,6 +72,18 @@ def test_the_script_combines_runs_of_one_configuration_and_records_any_verdict(t
     common = ["--gates", str(gates), "--record-file", str(book)]
 
     assert qg.main([str(accuracy), *common]) == 1  # decision agreement was not measured: missing
+    # A path relative to the working directory inside the repository is recorded relative to it.
+    import os
+
+    qg.ROOT = tmp_path
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    relative_book = tmp_path / "relative-book.json"
+    try:
+        assert qg.main(["acc.json", "--gates", str(gates), "--record-file", str(relative_book)]) == 1
+    finally:
+        os.chdir(cwd)
+    assert json.loads(relative_book.read_text())["records"][-1]["artefacts"][0]["path"] == "acc.json"
     assert qg.main([str(accuracy), str(repeats), *common]) == 0
     records = json.loads(book.read_text())["records"]
     assert [r["verdict"] for r in records] == ["fail", "pass"]
