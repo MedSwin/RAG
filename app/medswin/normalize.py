@@ -176,7 +176,10 @@ class QueryNormalizer:
                     "threshold": max(current.threshold, QueryNormalizer._bounded_threshold(facet.threshold)) if facet.threshold else current.threshold,
                     "weight": max(current.weight, facet.weight),
                     "keywords": list(dict.fromkeys(list(current.keywords) + list(facet.keywords))),
-                    "source_policy": facet.source_policy or current.source_policy,
+                    # Which sources can satisfy a facet is policy, not something the model may
+                    # change: a model facet named safety_contraindications with source_policy ANY
+                    # would have let any passage satisfy the safety facet.
+                    "source_policy": current.source_policy,
                 }
             )
         return list(merged.values())

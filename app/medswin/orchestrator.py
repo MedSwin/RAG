@@ -572,11 +572,14 @@ class MedSwinOrchestrator:
             trace.timing_ms["normalize"] = round((time.perf_counter() - normalize_started) * 1000.0, 2)
             facets = self.normalizer.build_facets(query, query_spec, constraints, patient_id)
             query_spec.facets = facets
-            if constraints and constraints.get("clinical_scope"):
-                try:
-                    query_spec.clinical_scope = ClinicalScope(constraints["clinical_scope"])
-                except ValueError:
-                    query_spec.clinical_scope = ClinicalScope.CLINICIAN_CDS
+            # The output boundary comes from the caller or configuration, never from the
+            # normalising model, which could otherwise label a clinician answer patient advice.
+            try:
+                query_spec.clinical_scope = ClinicalScope(
+                    (constraints or {}).get("clinical_scope") or settings.DEFAULT_CLINICAL_SCOPE
+                )
+            except ValueError:
+                query_spec.clinical_scope = ClinicalScope.CLINICIAN_CDS
 
             retrieve_started = time.perf_counter()
             evidence_bundle, final_check = await self._retrieve_with_sufficiency(

@@ -137,3 +137,15 @@ def test_the_gate_terms_ignore_a_patient_frame_but_keep_a_clinical_sex_term():
     framed = topical_facet("For a 34-year-old woman: Is metformin effective for type 2 diabetes?", 0.5).keywords
     assert "woman" not in framed and "metformin" in framed
     assert "women" in topical_facet("Is hormone therapy effective for osteoporosis in women?", 0.5).keywords
+
+
+def test_a_model_facet_cannot_change_which_sources_satisfy_a_required_facet(monkeypatch):
+    from app.core.config import settings
+    from app.schemas.evidence import QuerySpec
+    from app.schemas.facets import ClinicalFacet
+
+    monkeypatch.setattr(settings, "TOPICAL_GATE_ENABLED", False)
+    spec = QuerySpec(facets=[ClinicalFacet(name="safety_contraindications", source_policy="ANY", threshold=0.9)])
+    facets = {f.name: f for f in QueryNormalizer.build_facets("What dose of apixaban?", spec)}
+    assert facets["safety_contraindications"].source_policy == "SAFETY"
+    assert facets["safety_contraindications"].required is True
