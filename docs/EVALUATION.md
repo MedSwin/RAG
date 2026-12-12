@@ -284,3 +284,24 @@ Two related defects:
   passages, labelled as matched by the claim check. No extra model call is made.
 
 The 7B gate run started before these changes, so its artefact still uses the old metric.
+
+## Answer text judged against the reference answers (12 December 2026)
+
+The yes/no verdict exists only in benchmark mode; clinicians read the answer text.
+`scripts/judge_answer_text.py` has `fr-quality` judge each answered row's text against the BioASQ
+reference answer: agrees, partly, contradicts, or no answer. MiniCheck was tried first and could
+not do this (open gap G8). The corrected anti-amyloid question is left out.
+
+| Run | Answers | Agrees | Partly | Contradicts | No answer |
+|---|---|---|---|---|---|
+| frfast-yn200 (fr-fast) | 66 | 50 (76%) | 8 | 4 (6%) | 4 |
+| m7b-conflict28 (local 7B) | 14 | 8 (57%) | 1 | 4 (29%) | 1 |
+
+- For fr-fast, text and verdict mostly fail together: 3 of the 4 contradicting texts also had a
+  wrong verdict, and only one wrong verdict sat under agreeing text.
+- The 7B's contradictions are the patterns in open gap G17: the question restated as a fact
+  (Cri-du-chat), and bare "No" answers that the reference rejects (PRDM9, long QT syndrome). The
+  SSPE answer's text was right ("caused by persistent defective measles virus") while its verdict
+  was wrong.
+- One judged contradiction is arguable: the judge rejected "Integrins are part of the
+  extracellular matrix" (integrins are transmembrane receptors) although BioASQ's answer is yes.
