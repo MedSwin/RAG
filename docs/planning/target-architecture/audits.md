@@ -80,3 +80,22 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | ID | Finding | Status |
 |---|---|---|
 | N1 | torch, faiss and scikit-learn each bundle an OpenMP runtime. Loading faiss before torch's first operation segfaulted the process; torch first aborted with "OMP Error #15" unless scikit-learn had set `KMP_DUPLICATE_LIB_OK`. The app's own import order happened to work | Fixed: faiss loads on first use; the served index is HNSW. A FAISS-backed process still holds two runtimes |
+
+## Review of the 12 December 2026 commits
+
+A read-only review of the day's nine commits (feedback, trace export, qualification, canary, verdict repair, refresh job, revocation, sign-in) found eleven defects. All are fixed.
+
+| ID | Finding | Status |
+|---|---|---|
+| R1 | Revocations lost when MongoDB was down at startup | Fixed (649debc): the list fails closed with 503 until read, and is re-read at most every 10 s |
+| R2 | An operator could revoke a same-named user in another organisation | Fixed (649debc): entries carry and match the operator's organisation |
+| R3 | A measured gate failure on a small sample counted as inconclusive and qualified | Fixed (8e7c4b4): a measured miss fails; at least 30 questions per gate |
+| R4 | A failed index rebuild ended the refresh job as done | Fixed (a792c68) |
+| R5 | An answer opening "No trial ..." was read as a "no" verdict | Fixed (71a776f) |
+| R6 | The trace export scrambled identifiers with the broad redaction | Fixed (55881e6) |
+| R7 | The export digest covered only the trace and proved nothing about authorship | Fixed (55881e6): whole-file digest, optional HMAC seal, audit chain entry |
+| R8 | A truncated qualification file stopped startup even in off mode; a mode typo acted as warn | Fixed (8e7c4b4) |
+| R9 | The canary's answer mode was refused whenever auth was on | Fixed (491df03) |
+| R10 | Opposite canary changes cancelled out | Fixed (491df03): measured per question |
+| R11 | CLI re-run advice started a new refresh; a naive canary timestamp failed /metrics; sign-out left the answer on screen; React feedback used the current fields | Fixed (a792c68, acb6133) |
+
