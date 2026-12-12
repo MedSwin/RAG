@@ -385,10 +385,14 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
     if gold is not None:
         out["gold_in_top10"] = bool(gold & set(ranked[:10]))
         out["gold_recall_at10"] = len(gold & set(ranked[:10])) / max(len(gold), 1)
-        out["cited_in_gold"] = sum(1 for c in cited if c in gold)
-        out["cited"] = cited
         extra = ADJUDICATED.get(query, set())
-        out["cited_relevant"] = sum(1 for c in cited if c in gold or c in extra)
+        # `citations` in the response lists every passage in the evidence bundle. What the answer
+        # itself cites is in answer_provenance.cited_chunk_ids; measure both.
+        out["shown_in_gold"] = sum(1 for c in cited if c in gold)
+        answer_cited = [str(c).split("#")[0].replace("bioasq-", "") for c in prov.get("cited_chunk_ids") or []]
+        out["answer_cited"] = answer_cited
+        out["cited_in_gold"] = sum(1 for c in answer_cited if c in gold)
+        out["cited_relevant"] = sum(1 for c in answer_cited if c in gold or c in extra)
     return out
 
 
@@ -403,12 +407,16 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
     if kind == "answerable":
         s["gold_in_top10"] = round(sum(r.get("gold_in_top10", False) for r in ok) / len(ok), 3)
         s["mean_recall_at10"] = round(statistics.mean(r.get("gold_recall_at10", 0) for r in ok), 3)
-        cited = sum(r["n_citations"] for r in ok)
-        s["citation_precision"] = round(sum(r.get("cited_in_gold", 0) for r in ok) / cited, 3) if cited else None
+        shown = sum(r["n_citations"] for r in ok)
+        s["evidence_precision"] = round(sum(r.get("shown_in_gold", 0) for r in ok) / shown, 3) if shown else None
+        answered = [r for r in ok if not r["abstained"]]
+        cited = sum(len(r.get("answer_cited") or []) for r in answered)
+        s["answers_with_citation"] = round(sum(bool(r.get("answer_cited")) for r in answered) / len(answered), 3) if answered else None
+        s["citation_precision"] = round(sum(r.get("cited_in_gold", 0) for r in answered) / cited, 3) if cited else None
         if ADJUDICATED and cited:
             # BioASQ gold lists are incomplete: a cited abstract the curators did not list counts
             # as wrong above. Adjudicated passages, judged directly relevant by a reviewer, also count here.
-            s["citation_precision_adjudicated"] = round(sum(r.get("cited_relevant", r.get("cited_in_gold", 0)) for r in ok) / cited, 3)
+            s["citation_precision_adjudicated"] = round(sum(r.get("cited_relevant", r.get("cited_in_gold", 0)) for r in answered) / cited, 3)
         yn = [r for r in ok if "truth" in r]
         if yn:
             answered = [r for r in yn if not r["abstained"]]

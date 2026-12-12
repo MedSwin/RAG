@@ -230,8 +230,10 @@ relevance is a lower bound.
 
 ## Citation precision is limited by BioASQ's gold lists (12 December 2026)
 
-frfast-yn200 failed the citation-precision gate at 0.928: 277 of 294 citations were BioASQ gold
-documents. All 17 others were reviewed (by Claude, from the first 700 characters of each abstract):
+frfast-yn200 failed the citation-precision gate at 0.928: 277 of 294 listed passages were BioASQ
+gold documents. (That metric turned out to measure the evidence bundle, not the answer's own
+citations; see the next section.) All 17 others were reviewed (by Claude, from the first 700
+characters of each abstract):
 
 | Judgement | Count | Example |
 |---|---|---|
@@ -259,3 +261,20 @@ evidence-quality threshold in 42. Yet it is the slowest stage (open gap G13).
 Two of its effects were unsafe and are removed: a model facet could replace a required facet's
 source policy (so any passage could satisfy the safety facet), and the model chose the clinical
 scope recorded in the audit trail. Both now come from policy and configuration.
+
+## Answers now cite what the claim check matched; citation precision measures the answer (12 December 2026)
+
+Two related defects:
+
+- **The response's `citations` field lists every passage in the evidence bundle**, whatever the
+  answer cites. The eval's "citation precision" was computed from it, so it measured the bundle.
+  The eval now reports `evidence_precision` (the bundle), `citation_precision` (the answer's own
+  citations, from `answer_provenance.cited_chunk_ids`) and `answers_with_citation`.
+- **Many answers cited nothing valid**, so the clinician read "No valid retrieved chunk citations
+  were provided by the model" under an answer that had passed every check: 27 of 67 fr-fast
+  answers in frfast-yn200, 6 of 14 on the 7B in m7b-conflict28. The claim verifier already scores
+  every sentence against every shown passage, so it now also returns the single passage that best
+  supports each sentence it keeps. When the model cites nothing valid, the answer cites those
+  passages, labelled as matched by the claim check. No extra model call is made.
+
+The 7B gate run started before these changes, so its artefact still uses the old metric.

@@ -33,6 +33,7 @@ UNGROUNDED_ANSWER = (
 
 _LOCAL_BACKENDS = {"medswin_local", "local_http"}
 _INLINE_CITATION_USE = "inline cited supporting evidence"
+_MATCHED_CITATION_USE = "supports the answer (matched by the claim check; the model cited no passage)"
 _CHUNK_TOKEN = re.compile(r"[A-Za-z0-9_.:\-]+")
 
 
@@ -187,6 +188,13 @@ class SynthesisAgent:
             for chunk_id in _inline_chunk_ids(answer, allowed):
                 cited.append(chunk_id)
                 statements.append({"chunk_id": chunk_id, "use": _INLINE_CITATION_USE})
+        if not cited:
+            # The model cited nothing valid, but the claim check found the passage that supports
+            # each sentence it kept. Cite those, saying how they were found.
+            for chunk_id in answer_data.get("_matched_chunk_ids") or []:
+                if chunk_id in allowed and chunk_id not in cited:
+                    cited.append(chunk_id)
+                    statements.append({"chunk_id": chunk_id, "use": _MATCHED_CITATION_USE})
         sections = [str(answer_data.get("answer", "")).strip()]
         if statements:
             sections.append("Evidence used:\n" + "\n".join(f"- {s['chunk_id']}: {s['use']}" for s in statements))
@@ -298,11 +306,12 @@ class SynthesisAgent:
             }
         removed: List[Dict[str, Any]] = []
         if isinstance(answer_data, dict) and not answer_data.get("insufficient_evidence"):
-            shown_texts = [
-                passage.text or ""
+            shown = [
+                passage
                 for passage in evidence_bundle.passages
                 if shown_ids is None or passage.chunk_id in shown_ids
             ]
+            shown_texts = [passage.text or "" for passage in shown]
             original_answer = str(answer_data.get("answer") or "").strip()
             answer_data, questions = drop_questions(answer_data)
             answer_data, report = ground_answer(answer_data, shown_texts, [query])
@@ -310,9 +319,14 @@ class SynthesisAgent:
             if settings.CLAIM_VERIFIER_ENABLED and str(answer_data.get("answer") or "").strip():
                 verifier = get_verifier()
                 answer_data, unsupported = await asyncio.to_thread(
-                    verify_answer, answer_data, shown_texts, verifier.support, settings.CLAIM_VERIFIER_MIN_SUPPORT
+                    verify_answer, answer_data, shown_texts, verifier.support_and_sources, settings.CLAIM_VERIFIER_MIN_SUPPORT
                 )
                 removed = removed + unsupported
+            matched = answer_data.pop("_matched_sources", None) if isinstance(answer_data, dict) else None
+            if matched:
+                answer_data["_matched_chunk_ids"] = list(
+                    dict.fromkeys(shown[m["index"]].chunk_id for m in matched if 0 <= m["index"] < len(shown))
+                )
             if original_answer and not str(answer_data.get("answer") or "").strip():
                 answer_data = {"answer": UNGROUNDED_ANSWER, "insufficient_evidence": True}
         rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids)

@@ -22,7 +22,7 @@ import logging
 import re
 import threading
 from pathlib import Path
-from typing import Any, List, Optional, Sequence
+from typing import Any, List, Optional, Sequence, Tuple
 
 from app.core.config import settings
 
@@ -99,15 +99,32 @@ class ClaimVerifier:
 
     def support(self, evidence_texts: Sequence[str], claims: Sequence[str]) -> Optional[List[float]]:
         """Best-chunk support probability for each claim, or None when the model is unavailable."""
+        result = self.support_and_sources(evidence_texts, claims)
+        return None if result is None else result[0]
+
+    def support_and_sources(
+        self, evidence_texts: Sequence[str], claims: Sequence[str]
+    ) -> Optional[Tuple[List[float], List[Optional[Tuple[int, float]]]]]:
+        """Support per claim, and the single passage (index into evidence_texts, score) that best
+        supports it. The source lets an answer cite what the claim check matched when the model
+        cited nothing valid, which it did in 27 of 67 fr-fast answers."""
         if not claims:
-            return []
+            return [], []
         # Each passage on its own as well as the packed chunks; the best wins. MiniCheck under-scores
         # a claim when its passage is packed with unrelated ones ("OCA is autosomal recessive":
         # 0.23 packed, 0.61 alone), which removed correct answers. Packed chunks still cover a claim
         # that needs two passages together.
         chunks = chunk_passages(evidence_texts)
-        singles = [" ".join(t.split()) for t in evidence_texts if t and t.strip()]
-        chunks += [t for t in singles if t not in chunks]
+        single_of: dict[int, int] = {}  # position in chunks -> index in evidence_texts
+        for index, text in enumerate(evidence_texts):
+            single = " ".join((text or "").split())
+            if not single:
+                continue
+            if single in chunks:
+                single_of.setdefault(chunks.index(single), index)
+            else:
+                chunks.append(single)
+                single_of[len(chunks) - 1] = index
         if not chunks or not self._load():
             return None
         import torch
@@ -131,7 +148,15 @@ class ClaimVerifier:
                 probs = torch.softmax(logits[:, list(_LABEL_IDS)].float(), dim=-1)[:, 1]
                 scores.extend(probs.cpu().tolist())
         per_claim = len(chunks)
-        return [max(scores[k * per_claim : (k + 1) * per_claim]) for k in range(len(claims))]
+        best: List[float] = []
+        sources: List[Optional[Tuple[int, float]]] = []
+        for k in range(len(claims)):
+            row = scores[k * per_claim : (k + 1) * per_claim]
+            best.append(max(row))
+            singles = [(row[pos], idx) for pos, idx in single_of.items()]
+            top = max(singles) if singles else None
+            sources.append((top[1], top[0]) if top else None)
+        return best, sources
 
 
 _VERIFIER: Optional[ClaimVerifier] = None

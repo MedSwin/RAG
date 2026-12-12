@@ -154,9 +154,10 @@ def test_checkpoint_counts_errored_rows_so_the_partial_file_is_kept(tmp_path):
 def test_adjudicated_citations_count_only_in_the_adjudicated_precision(monkeypatch):
     eq = _eval_module()
     monkeypatch.setattr(eq, "ADJUDICATED", {"q": {"2"}})
-    rows = [{"query": "q", "abstained": False, "wall_s": 1, "removed_sentences": 0, "n_citations": 3,
-             "cited_in_gold": 1, "cited_relevant": 2, "gold_in_top10": True, "gold_recall_at10": 1}]
+    rows = [{"query": "q", "abstained": False, "wall_s": 1, "removed_sentences": 0, "n_citations": 8, "shown_in_gold": 4,
+             "answer_cited": ["1", "2", "3"], "cited_in_gold": 1, "cited_relevant": 2, "gold_in_top10": True, "gold_recall_at10": 1}]
     s = eq.summarise(rows, "answerable")
     assert s["citation_precision"] == 0.333 and s["citation_precision_adjudicated"] == 0.667
+    assert s["evidence_precision"] == 0.5 and s["answers_with_citation"] == 1.0
     result = {"answerable": s}
     assert g.metrics(result)["citation_precision"] == 0.667

@@ -56,3 +56,71 @@ def test_the_local_verdict_may_not_be_empty():
     exact = local_answer_schema(benchmark.SCHEMA)["properties"]["exact_answer"]["anyOf"]
     assert exact[0]["minLength"] == 1 and exact[1]["minItems"] == 1
     JsonSchemaParser(local_answer_schema(benchmark.SCHEMA))
+
+
+def _fake_verifier(monkeypatch, score_of):
+    """A verifier whose model scores each (passage, claim) pair with score_of(passage, claim)."""
+    import torch
+
+    import app.safety.verifier as V
+
+    v = V.ClaimVerifier()
+    monkeypatch.setattr(v, "_load", lambda: True)
+    v._device = "cpu"
+    batch = {}
+
+    class Enc(dict):
+        def to(self, _device):
+            return self
+
+    class Tok:
+        eos_token = "</s>"
+
+        def __call__(self, texts, **_k):
+            batch["texts"] = [t[len("predict: "):].split("</s>") for t in texts]
+            return Enc(input_ids=torch.zeros((len(texts), 1), dtype=torch.long))
+
+    class Model:
+        def __call__(self, **_k):
+            vocab = max(V._LABEL_IDS) + 1
+            logits = torch.full((len(batch["texts"]), 1, vocab), -20.0)
+            for i, (doc, claim) in enumerate(batch["texts"]):
+                p = min(max(score_of(doc, claim), 1e-6), 1 - 1e-6)
+                logits[i, 0, V._LABEL_IDS[1]] = torch.log(torch.tensor(p / (1 - p)))
+                logits[i, 0, V._LABEL_IDS[0]] = 0.0
+            return type("Out", (), {"logits": logits})()
+
+    v._tokenizer = Tok()
+    v._model = Model()
+    return v
+
+
+def test_support_names_the_single_passage_that_best_supports_each_claim(monkeypatch):
+    texts = ["Tofacitinib inhibits JAK1 and JAK3.", "Ulcerative colitis is a chronic disease."]
+    v = _fake_verifier(monkeypatch, lambda doc, claim: 0.9 if doc == texts[0] else 0.1)
+    scores, sources = v.support_and_sources(texts, ["Tofacitinib is a JAK inhibitor."])
+    assert abs(scores[0] - 0.9) < 1e-3
+    assert sources[0][0] == 0 and abs(sources[0][1] - 0.9) < 1e-3
+    assert abs(v.support(texts, ["Tofacitinib is a JAK inhibitor."])[0] - 0.9) < 1e-3
+
+
+def test_an_uncited_answer_cites_the_passage_the_claim_check_matched():
+    from app.agents.synthesis import _MATCHED_CITATION_USE, SynthesisAgent
+    from app.safety.grounding import verify_answer
+    from app.schemas.enums import SourceType
+    from app.schemas.evidence import CandidatePassage, EvidenceBundle
+
+    passages = [
+        CandidatePassage(chunk_id="a#0", doc_id="a", source_type=SourceType.LIT, text="Tofacitinib inhibits JAK1 and JAK3."),
+        CandidatePassage(chunk_id="b#0", doc_id="b", source_type=SourceType.LIT, text="Colitis is chronic."),
+    ]
+    scorer = lambda texts, claims: ([0.9 for _ in claims], [(0, 0.9) for _ in claims])
+    data, removed = verify_answer({"answer": "Tofacitinib is a JAK inhibitor of JAK1 and JAK3."}, [p.text for p in passages], scorer, 0.3)
+    assert removed == [] and data["_matched_sources"][0]["index"] == 0
+
+    bundle = EvidenceBundle(passages=passages, total_tokens=0, cpg_count=0, emr_count=0, lit_count=2)
+    rendered, provenance = SynthesisAgent(client=None)._render(
+        {"answer": "Tofacitinib is a JAK inhibitor.", "_matched_chunk_ids": ["a#0"]}, bundle
+    )
+    assert provenance.cited_chunk_ids == ["a#0"]
+    assert _MATCHED_CITATION_USE in rendered and "No valid retrieved chunk citations" not in rendered

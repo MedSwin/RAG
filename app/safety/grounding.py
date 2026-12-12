@@ -196,6 +196,11 @@ def verify_answer(
     scores = scorer(list(evidence_texts), claims) if claims else []
     if scores is None:
         return answer_data, removed
+    sources: Dict[str, Any] = {}
+    if isinstance(scores, tuple):
+        # (scores, sources): the scorer also named the passage that best supports each claim.
+        scores, found = scores
+        sources = dict(zip(claims, found))
     support = dict(zip(claims, scores))
     result = dict(answer_data)
     for name, sents in fields:
@@ -206,6 +211,11 @@ def verify_answer(
                 removed.append({"field": name, "sentence": sentence, "support": round(support[claim], 3), "reason": "claim_verifier"})
                 continue
             kept.append(sentence)
+            source = sources.get(claim) if claim is not None else None
+            if name == "answer" and source and source[1] >= min_support:
+                result.setdefault("_matched_sources", []).append(
+                    {"index": source[0], "support": round(source[1], 3), "sentence": sentence}
+                )
         if name == "answer":
             result["answer"] = " ".join(kept)
         elif isinstance(risks, list):
