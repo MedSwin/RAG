@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 import { getTrace, portalUrls, runChat, type Pipeline } from "./api";
 
 type FacetRow = {
@@ -33,17 +33,67 @@ function evidenceLabel(id: string): string {
   return id;
 }
 
+type Asked = { query: string; patientId: string; pipeline: Pipeline };
+
+const PIPELINE_NAMES: Record<string, string> = {
+  full: "Full MedSwin",
+  "two-stage": "Two-stage",
+  naive: "Naive RAG",
+  all: "Compare all",
+};
+
+// Plain words for the checks that remove answer sentences (app/safety/grounding.py).
+const REMOVAL_TEXT: Record<string, string> = {
+  claim_verifier: "the claim check found no support for it in the evidence",
+  question_not_claim: "it repeated the question instead of answering it",
+};
+const removalText = (reason?: string) =>
+  REMOVAL_TEXT[String(reason || "")] || "it named a number or drug that is not in the evidence";
+
+const INTENDED_USE =
+  "Clinician decision support. It summarises retrieved evidence for a clinician to review. " +
+  "It is not a diagnosis, an order or a replacement for clinical judgement.";
+
+function AskedLine({ asked, pipeline }: { asked?: Asked; pipeline?: string }) {
+  if (!asked) return null;
+  return (
+    <p className="asked">
+      <strong>Answer to:</strong> {asked.query}
+      <br />
+      <span className="meta">
+        Patient: {asked.patientId ? asked.patientId : "none (general answer)"} · Pipeline:{" "}
+        {PIPELINE_NAMES[pipeline || asked.pipeline] || pipeline || asked.pipeline}
+      </span>
+    </p>
+  );
+}
+
 function ResultPanel({
   title,
   response,
   trace,
+  asked,
+  onRetry,
 }: {
   title?: string;
   response: any;
   trace?: any;
+  asked?: Asked;
+  onRetry?: () => void;
 }) {
   const decision = response?.policy_decision || response?.sufficiency_decision;
-  const action = decision?.action || "pending";
+  // A pipeline failure is not a verdict about the evidence: show it as a system error.
+  const failed = Boolean(response?.degraded_mode?.error);
+  // Naive RAG has no sufficiency gate, so its "accept" means only that passages were found.
+  const ungated = response?.pipeline === "naive";
+  const action = failed ? "failed" : ungated ? "ungated" : decision?.action || "pending";
+  const chipText = failed ? "system error" : ungated ? "ungated" : String(action).replaceAll("_", " ");
+  const basis = response?.basis || {};
+  const withheld = basis.decision === "withheld" || action === "insufficient_evidence";
+  const reason = basis.reason || (withheld ? decision?.reason : null);
+  const limitations: string[] = basis.limitations || [];
+  const removed: any[] = response?.answer_provenance?.unsupported_claims || [];
+  const removedReasons = Array.from(new Set(removed.map((r) => removalText(r.reason))));
   const facets: FacetRow[] = response?.facet_coverage || response?.facet_matrix?.rows || [];
   const passages: Passage[] = response?.evidence_bundle?.passages || [];
   const contradictions: Contradiction[] =
@@ -52,10 +102,61 @@ function ResultPanel({
   const artifact = response?.answer_artifact || {};
   const rankingDepth = (response?.ranked_evidence || []).length;
 
+  if (failed) {
+    return (
+      <div className="result">
+        {title ? <h2>{title}</h2> : null}
+        <div className="chip failed">system error</div>
+        <AskedLine asked={asked} pipeline={response?.pipeline} />
+        <p className="answer" style={{ marginTop: 12 }}>
+          No answer was produced because part of the system failed. This is not a finding about the
+          evidence. Trace {response?.trace_id || "not available"}.
+        </p>
+        {onRetry ? (
+          <button type="button" className="secondary" onClick={onRetry}>
+            Try again
+          </button>
+        ) : null}
+        <p className="meta intended">{basis.intended_use || INTENDED_USE}</p>
+        <div className="drawer">
+          <h2>Audit trace</h2>
+          <details>
+            <summary>Full JSON</summary>
+            <pre>{JSON.stringify(trace || response, null, 2)}</pre>
+          </details>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="result">
       {title ? <h2>{title}</h2> : null}
-      <div className={`chip ${action}`}>{String(action).replaceAll("_", " ")}</div>
+      <div className={`chip ${action}`}>{chipText}</div>
+      <AskedLine asked={asked} pipeline={response?.pipeline} />
+      {ungated ? (
+        <p className="meta">
+          Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.
+        </p>
+      ) : null}
+      {reason ? (
+        <p className="notice">
+          <strong>Why the answer was withheld:</strong> {reason}
+        </p>
+      ) : null}
+      {limitations.length ? (
+        <ul className="notice">
+          {limitations.map((text) => (
+            <li key={text}>{text}</li>
+          ))}
+        </ul>
+      ) : null}
+      {removed.length ? (
+        <p className="notice">
+          {removed.length} sentence{removed.length === 1 ? " was" : "s were"} withheld from this answer: {removedReasons.join("; ")}.
+          The withheld text is in the audit trace.
+        </p>
+      ) : null}
       <p className="meta" style={{ marginTop: 10 }}>
         {response.pipeline || "-"} · generator {response.generator_profile || "-"} · {response.retrieval_backend || "n/a"} · trace{" "}
         {response.trace_id} · {citations.length} citations · rank depth {rankingDepth} · abstained {String(Boolean(artifact.abstained))} · uncertainty{" "}
@@ -65,11 +166,13 @@ function ResultPanel({
         {artifact.rendered_text || response.answer}
       </p>
 
+      <p className="meta intended">{basis.intended_use || INTENDED_USE}</p>
+
       <div style={{ marginTop: 22 }}>
         <h2>Facet coverage</h2>
         <div className="matrix">
           {facets.length === 0 ? (
-            <div className="meta">No facet rows — expected for naive-RAG.</div>
+            <div className="meta">{ungated ? "Naive RAG does not score facets." : "No facet rows."}</div>
           ) : (
             facets.map((row) => (
               <div className="row" key={row.facet}>
@@ -172,52 +275,65 @@ export function App() {
   const [patientId, setPatientId] = useState("");
   const [orgId, setOrgId] = useState("demo-org");
   const [userId, setUserId] = useState("clinician-1");
-  const [pipeline, setPipeline] = useState<Pipeline>("all");
+  const [pipeline, setPipeline] = useState<Pipeline>("full");
   const [topK, setTopK] = useState(5);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<any>(null);
   const [compare, setCompare] = useState<any>(null);
   const [trace, setTrace] = useState<any>(null);
+  const [asked, setAsked] = useState<Asked | undefined>(undefined);
+  // Each submit gets a ticket; a response for an older ticket is dropped, never shown under a newer question.
+  const ticket = useRef(0);
   const portals = portalUrls();
 
   const buttonLabel =
     pipeline === "naive" ? "Ask naive-RAG" : pipeline === "two-stage" ? "Ask two-stage" : pipeline === "all" ? "Compare all" : "Ask full MedSwin";
 
-  async function onSubmit(event: FormEvent) {
-    event.preventDefault();
+  async function run(request: Asked) {
+    const mine = ++ticket.current;
     setLoading(true);
     setError(null);
     setTrace(null);
     setCompare(null);
     setResponse(null);
+    setAsked(request);
     try {
       const payload = {
-        query,
+        query: request.query,
         user_id: userId,
         org_id: orgId,
-        patient_id: patientId || undefined,
-        top_k: pipeline === "naive" ? topK : undefined,
+        patient_id: request.patientId || undefined,
+        top_k: request.pipeline === "naive" ? topK : undefined,
       };
-      const data = await runChat(pipeline, payload);
-      if (pipeline === "all") {
+      const data = await runChat(request.pipeline, payload);
+      if (mine !== ticket.current) return;
+      if (request.pipeline === "all") {
         setCompare(data);
       } else {
         setResponse(data);
         if (data.trace_id) {
           try {
-            setTrace(await getTrace(data.trace_id, orgId));
+            const fetched = await getTrace(data.trace_id, orgId);
+            if (mine === ticket.current) setTrace(fetched);
           } catch {
             /* chat succeeded; trace optional */
           }
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mine === ticket.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
   }
+
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    void run({ query: query.trim(), patientId: patientId.trim(), pipeline });
+  }
+
+  const retry = asked ? () => void run(asked) : undefined;
 
   return (
     <div className="shell">
@@ -237,6 +353,7 @@ export function App() {
       <div className="workspace">
         <form className="panel" onSubmit={onSubmit}>
           <h2>Clinical query</h2>
+          <fieldset disabled={loading} className="fields">
           <label>Pipeline</label>
           <div className="pipeline">
             {(
@@ -291,20 +408,34 @@ export function App() {
               />
             </>
           ) : null}
+          </fieldset>
           <button type="submit" disabled={loading || !query.trim()}>
             {loading ? "Running…" : buttonLabel}
           </button>
-          {error ? <div className="error">{error}</div> : null}
+          {error ? (
+            <div className="error" role="alert">
+              {error}
+              {retry ? (
+                <button type="button" className="secondary" onClick={retry}>
+                  Try again
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </form>
 
-        <section className="panel">
+        <section className="panel" aria-live="polite" aria-busy={loading}>
           <h2>Decision support</h2>
-          {compare ? (
+          {loading ? (
+            <p className="meta">
+              Working on: {asked?.query}. The local model can take a few minutes.
+            </p>
+          ) : compare ? (
             <>
               <div className="compare-grid">
-                <ResultPanel title="Naive RAG" response={(compare.results || {}).naive || {}} />
-                <ResultPanel title="Two-stage" response={(compare.results || {})["two-stage"] || {}} />
-                <ResultPanel title="Full MedSwin" response={(compare.results || {}).full || {}} />
+                <ResultPanel title="Full MedSwin" response={(compare.results || {}).full || {}} asked={asked} />
+                <ResultPanel title="Two-stage" response={(compare.results || {})["two-stage"] || {}} asked={asked} />
+                <ResultPanel title="Naive RAG (ungated)" response={(compare.results || {}).naive || {}} asked={asked} />
               </div>
               <div className="drawer">
                 <h2>Diff</h2>
@@ -312,12 +443,12 @@ export function App() {
               </div>
             </>
           ) : response ? (
-            <ResultPanel response={response} trace={trace} />
+            <ResultPanel response={response} trace={trace} asked={asked} onRetry={retry} />
           ) : (
             <p className="meta">
-              Submit a clinical question to see the answer, evidence, and
-              sufficiency decision. Use Compare all to inspect every pipeline on
-              the same query.
+              Submit a clinical question to see the answer, the evidence it rests
+              on and whether the evidence was sufficient. Compare all runs every
+              pipeline on the same question.
             </p>
           )}
         </section>

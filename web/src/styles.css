@@ -192,6 +192,20 @@ button:disabled { opacity: 0.55; cursor: wait; transform: none; }
 .chip.retrieve_more { background: rgba(154, 107, 18, 0.14); color: var(--warn); }
 .chip.insufficient_evidence { background: rgba(155, 44, 44, 0.12); color: var(--bad); }
 .chip.pending, .chip.ungated { background: rgba(20, 32, 28, 0.08); color: var(--ink); }
+.chip.failed { background: rgba(20, 32, 28, 0.85); color: #fff; }
+.chip.require_clarification { background: rgba(154, 107, 18, 0.14); color: var(--warn); }
+
+.asked { margin: 10px 0 0; line-height: 1.45; }
+.notice { margin: 10px 0 0; padding: 8px 12px; border-left: 3px solid var(--warn); background: rgba(154, 107, 18, 0.08); line-height: 1.45; }
+ul.notice { padding-left: 28px; }
+.intended { margin-top: 12px; }
+.fields { border: 0; margin: 0; padding: 0; display: grid; gap: inherit; min-width: 0; }
+button.secondary { margin-top: 10px; background: transparent; color: var(--sea-deep); border: 1px solid var(--sea); }
+button.secondary:hover { background: rgba(31, 106, 90, 0.08); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
 
 .answer {
   white-space: pre-wrap;

@@ -37,6 +37,13 @@
     .error{color:var(--bad);font-weight:600;margin-top:12px}
     .compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
     @media(max-width:1100px){.compare{grid-template-columns:1fr}}
+    .chip.ungated,.chip.pending{background:rgba(20,32,28,.08);color:#14201c}
+    .chip.failed{background:rgba(20,32,28,.85);color:#fff}
+    .asked{margin:10px 0 0;line-height:1.45}
+    .notice{margin:10px 0 0;padding:8px 12px;border-left:3px solid #9a6b12;background:rgba(154,107,18,.08);line-height:1.45}
+    ul.notice{padding-left:28px}
+    button.secondary{margin-top:10px;background:transparent;color:#12483d;border:1px solid #1f6a5a}
+    @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
   </style>
 </head>
 <body>
@@ -55,9 +62,9 @@
         <h2>Clinical query</h2>
         <label>Pipeline</label>
         <select id="pipeline">
-          <option value="naive">Naive RAG</option>
+          <option value="full" selected>Full MedSwin</option>
           <option value="two-stage">Two-stage</option>
-          <option value="full">Full MedSwin</option>
+          <option value="naive">Naive RAG (ungated)</option>
           <option value="all">Compare all</option>
         </select>
         <label>Question</label>
@@ -70,12 +77,12 @@
         <input id="user" value="clinician-1" />
         <label>Naive top-K</label>
         <input id="topk" type="number" min="1" max="20" value="5" />
-        <button id="btn" type="submit">Ask MedSwin</button>
-        <div class="error" id="error"></div>
+        <button id="btn" type="submit">Ask full MedSwin</button>
+        <div class="error" id="error" role="alert"></div>
       </form>
       <section class="panel">
         <h2>Decision support</h2>
-        <div id="out"><p class="meta">Submit a clinical question to see answer, facets, evidence, contradictions, and sufficiency.</p></div>
+        <div id="out" aria-live="polite"><p class="meta">Submit a clinical question to see the answer, the evidence it rests on and whether the evidence was sufficient.</p></div>
       </section>
     </div>
   </div>
@@ -97,18 +104,51 @@
     }
     pipelineEl.onchange = () => { btn.textContent = buttonLabel(pipelineEl.value); };
 
-    function renderOne(data, title) {
-      const action = (data.policy_decision || data.sufficiency_decision || {}).action || 'pending';
+    const NAMES = {full: 'Full MedSwin', 'two-stage': 'Two-stage', naive: 'Naive RAG', all: 'Compare all'};
+    const INTENDED_USE = 'Clinician decision support. It summarises retrieved evidence for a clinician to review. It is not a diagnosis, an order or a replacement for clinical judgement.';
+    // Plain words for the checks that remove answer sentences (app/safety/grounding.py).
+    const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it'};
+    const removalText = (reason) => REMOVAL_TEXT[String(reason || '')] || 'it named a number or drug that is not in the evidence';
+    let ticket = 0;
+    let lastAsked = null;
+
+    function askedLine(asked, pipeline) {
+      if (!asked) return '';
+      return `<p class="asked"><strong>Answer to:</strong> ${escapeHtml(asked.query)}<br><span class="meta">Patient: ${escapeHtml(asked.patient || 'none (general answer)')} · Pipeline: ${escapeHtml(NAMES[pipeline || asked.pipeline] || pipeline || asked.pipeline)}</span></p>`;
+    }
+
+    function renderOne(data, title, asked) {
+      const decision = data.policy_decision || data.sufficiency_decision || {};
+      // A pipeline failure is not a verdict about the evidence; Naive RAG has no sufficiency gate.
+      const failed = Boolean((data.degraded_mode || {}).error);
+      const ungated = data.pipeline === 'naive';
+      const action = failed ? 'failed' : ungated ? 'ungated' : (decision.action || 'pending');
+      const chip = failed ? 'system error' : String(action).replaceAll('_', ' ');
+      const basis = data.basis || {};
+      const head = `${title ? `<h2>${escapeHtml(title)}</h2>` : ''}<div class="chip ${escapeHtml(action)}">${escapeHtml(chip)}</div>${askedLine(asked, data.pipeline)}`;
+      const intended = `<p class="meta">${escapeHtml(basis.intended_use || INTENDED_USE)}</p>`;
+      if (failed) {
+        return head + `<p class="answer">No answer was produced because part of the system failed. This is not a finding about the evidence. Trace ${escapeHtml(data.trace_id || 'not available')}.</p>` +
+          (title ? '' : '<button type="button" class="secondary" data-retry>Try again</button>') + intended;
+      }
+      const withheld = basis.decision === 'withheld' || action === 'insufficient_evidence';
+      const reason = basis.reason || (withheld ? decision.reason : null);
+      const limitations = basis.limitations || [];
+      const removed = (data.answer_provenance || {}).unsupported_claims || [];
+      const reasons = [...new Set(removed.map(r => removalText(r.reason)))];
       const facets = data.facet_coverage || [];
       const passages = (data.evidence_bundle || {}).passages || [];
       const contradictions = data.contradictions || [];
-      return `
-        ${title ? `<h2>${title}</h2>` : ''}
-        <div class="chip ${action}">${escapeHtml(String(action).replaceAll('_',' '))}</div>
+      return head + `
+        ${ungated ? '<p class="meta">Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.</p>' : ''}
+        ${reason ? `<p class="notice"><strong>Why the answer was withheld:</strong> ${escapeHtml(reason)}</p>` : ''}
+        ${limitations.length ? `<ul class="notice">${limitations.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : ''}
+        ${removed.length ? `<p class="notice">${removed.length} sentence${removed.length === 1 ? ' was' : 's were'} withheld from this answer: ${escapeHtml(reasons.join('; '))}. The withheld text is in the audit trace.</p>` : ''}
         <p class="meta">${escapeHtml(data.pipeline || '-')} · generator ${escapeHtml(data.generator_profile || '-')} · ${escapeHtml(data.retrieval_backend || 'n/a')} · trace ${escapeHtml(data.trace_id || '')} · ${(data.citations||[]).length} citations · rank depth ${(data.ranked_evidence||[]).length} · abstained ${Boolean((data.answer_artifact||{}).abstained)}</p>
         <p class="answer">${escapeHtml((data.answer_artifact||{}).rendered_text || data.answer || '')}</p>
+        ${intended}
         <h2 style="margin-top:22px">Facet coverage</h2>
-        ${facets.map(r => `<div class="row"><strong>${escapeHtml(r.facet)} · ${escapeHtml(r.status)}</strong><div class="meta">LCB ${(r.lower_confidence_bound||0).toFixed(2)}</div></div>`).join('') || '<p class="meta">None — expected for naive-RAG.</p>'}
+        ${facets.map(r => `<div class="row"><strong>${escapeHtml(r.facet)} · ${escapeHtml(r.status)}</strong><div class="meta">LCB ${(r.lower_confidence_bound||0).toFixed(2)}</div></div>`).join('') || `<p class="meta">${ungated ? 'Naive RAG does not score facets.' : 'No facet rows.'}</p>`}
         <h2 style="margin-top:22px">Citations</h2>
         ${(data.citations||[]).map(c => `<div class="row"><strong>${escapeHtml(c.source_type||'')} · ${escapeHtml(c.chunk_id||'')}</strong><div class="meta">doc ${escapeHtml(c.doc_id||'')}</div></div>`).join('') || '<p class="meta">None</p>'}
         <h2 style="margin-top:22px">Evidence bundle</h2>
@@ -118,31 +158,56 @@
       `;
     }
 
-    form.onsubmit = async (e) => {
-      e.preventDefault();
+    async function errorMessage(res) {
+      let detail = '';
+      try {
+        const body = await res.clone().json();
+        const raw = body.detail ?? (body.error || {}).message ?? body.message;
+        if (typeof raw === 'string') detail = raw;
+        else if (Array.isArray(raw)) detail = 'The request was not valid. Check the question and patient ID.';
+      } catch (_) {}
+      if (res.status === 401 || res.status === 403) return detail || 'You are not allowed to make this request.';
+      if (res.status >= 500 || !detail) return `MedSwin could not answer (HTTP ${res.status}). Your question is kept; try again.`;
+      return detail.slice(0, 300);
+    }
+
+    function setBusy(busy) {
+      for (const el of form.querySelectorAll('input, select, textarea')) el.disabled = busy;
+      btn.disabled = busy;
+      btn.textContent = busy ? 'Running…' : buttonLabel(pipelineEl.value);
+      out.setAttribute('aria-busy', String(busy));
+    }
+
+    async function run(asked) {
+      // Each submit gets a ticket; a response for an older ticket is dropped, never shown under a newer question.
+      const mine = ++ticket;
+      lastAsked = asked;
       err.textContent = '';
-      const pipeline = pipelineEl.value;
-      btn.disabled = true;
-      btn.textContent = 'Running…';
+      setBusy(true);
+      out.innerHTML = `<p class="meta">Working on: ${escapeHtml(asked.query)}. The local model can take a few minutes.</p>`;
       try {
         const payload = {
-          query: document.getElementById('query').value,
-          patient_id: document.getElementById('patient').value || undefined,
+          query: asked.query,
+          patient_id: asked.patient || undefined,
           org_id: document.getElementById('org').value,
           user_id: document.getElementById('user').value,
         };
-        if (pipeline === 'naive') payload.constraints = {top_k: Number(document.getElementById('topk').value) || 5};
-        const res = await fetch(pathFor(pipeline), {
-          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
-        });
-        if (!res.ok) throw new Error(await res.text());
+        if (asked.pipeline === 'naive') payload.constraints = {top_k: Number(document.getElementById('topk').value) || 5};
+        let res;
+        try {
+          res = await fetch(pathFor(asked.pipeline), {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+        } catch (_) {
+          throw new Error('Could not reach MedSwin. Your question is kept; try again.');
+        }
+        if (!res.ok) throw new Error(await errorMessage(res));
         const data = await res.json();
-        if (pipeline === 'all') {
+        if (mine !== ticket) return;
+        if (asked.pipeline === 'all') {
           out.innerHTML = `
             <div class="compare">
-              <div>${renderOne((data.results||{}).naive || {}, 'Naive RAG')}</div>
-              <div>${renderOne((data.results||{})['two-stage'] || {}, 'Two-stage')}</div>
-              <div>${renderOne((data.results||{}).full || {}, 'Full MedSwin')}</div>
+              <div>${renderOne((data.results||{}).full || {}, 'Full MedSwin', asked)}</div>
+              <div>${renderOne((data.results||{})['two-stage'] || {}, 'Two-stage', asked)}</div>
+              <div>${renderOne((data.results||{}).naive || {}, 'Naive RAG (ungated)', asked)}</div>
             </div>
             <h2 style="margin-top:22px">Diff</h2>
             <pre>${escapeHtml(JSON.stringify(data.adjacent_diffs || {}, null, 2))}</pre>
@@ -150,21 +215,31 @@
         } else {
           let trace = null;
           try {
-            const tr = await fetch(`/api/v1/pipelines/traces/${data.trace_id}?org_id=${encodeURIComponent(payload.org_id)}&include_details=true`);
+            const tr = await fetch(`/api/v1/pipelines/traces/${encodeURIComponent(data.trace_id)}?org_id=${encodeURIComponent(payload.org_id)}&include_details=true`);
             if (tr.ok) trace = await tr.json();
           } catch (_) {}
-          out.innerHTML = renderOne(data) + `
+          if (mine !== ticket) return;
+          out.innerHTML = renderOne(data, '', asked) + `
             <h2 style="margin-top:22px">Audit trace</h2>
             <pre>${escapeHtml(JSON.stringify(trace || data, null, 2))}</pre>
           `;
         }
       } catch (ex) {
-        err.textContent = ex.message || String(ex);
+        if (mine !== ticket) return;
+        out.innerHTML = '';
+        err.innerHTML = `${escapeHtml(ex.message || String(ex))} <button type="button" class="secondary" data-retry>Try again</button>`;
       } finally {
-        btn.disabled = false;
-        btn.textContent = buttonLabel(pipelineEl.value);
+        if (mine === ticket) setBusy(false);
       }
+    }
+
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      run({query: document.getElementById('query').value.trim(), patient: document.getElementById('patient').value.trim(), pipeline: pipelineEl.value});
     };
+    document.addEventListener('click', (e) => {
+      if (e.target.closest && e.target.closest('[data-retry]') && lastAsked) run(lastAsked);
+    });
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }

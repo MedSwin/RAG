@@ -18,11 +18,24 @@ async function post(path: string, payload: ChatPayload) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    const detail = await res.text();
-    throw new Error(detail || `Request failed (${res.status})`);
-  }
+  if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
+}
+
+/** A plain sentence for a failed request: never raw HTML or a JSON dump. */
+async function errorMessage(res: Response): Promise<string> {
+  let detail = "";
+  try {
+    const body = await res.clone().json();
+    const raw = body?.detail ?? body?.error?.message ?? body?.message;
+    if (typeof raw === "string") detail = raw;
+    else if (Array.isArray(raw)) detail = "The request was not valid. Check the question and patient ID.";
+  } catch {
+    /* not JSON: HTML from a proxy, or empty */
+  }
+  if (res.status === 401 || res.status === 403) return detail || "You are not allowed to make this request.";
+  if (res.status >= 500 || !detail) return `MedSwin could not answer (HTTP ${res.status}). Your question is kept; try again.`;
+  return detail.slice(0, 300);
 }
 
 export async function runChat(pipeline: Pipeline, payload: ChatPayload) {
