@@ -60,7 +60,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F7 | Patient context use not shown | Fixed: `basis.inputs.patient_chart_used` is true only when chart text was found; the result says "(chart found)" or "(no chart found: general answer)" |
 | F8 | Two different UIs at /app/ | Partly fixed: both pages now behave the same; still two files |
 | F9 | Free-text identity, no authentication | Open |
-| F10 | No feedback step in the UI | Open |
+| F10 | No feedback step in the UI | Fixed: Agree, or Disagree with a coded reason and optional comment, under each answer; `POST /api/v1/pipelines/traces/{trace_id}/feedback` stores it in the CDS feedback collection, once per decision, and counts it in the override rate |
 | F11 | "Next steps" read as orders | Fixed: "For the clinician to consider" |
 | F12 | Raw error bodies | Fixed (1fdc791): plain messages, Try again, role="alert" |
 | F13 | Results not announced to screen readers | Fixed: live region; pipeline group has a legend; fallback labels tied to fields |

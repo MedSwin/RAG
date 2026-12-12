@@ -1,0 +1,68 @@
+"""UI audit F10: a clinician can accept or override an answer from the web page."""
+
+import re
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.api.cds import get_feedback_recorder
+from app.api.v1.endpoints import feedback as fb
+from app.main import app
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _client(stored, trace):
+    async def record(service_id, documents):
+        new = []
+        for d in documents:
+            fresh = d["feedback_key"] not in {x["feedback_key"] for x in stored}
+            if fresh:
+                stored.append(d)
+            new.append(fresh)
+        return new
+
+    async def lookup(trace_id, org_id):
+        return trace if trace and trace["trace_id"] == trace_id and trace["org_id"] == org_id else None
+
+    app.dependency_overrides[get_feedback_recorder] = lambda: record
+    app.dependency_overrides[fb.get_trace_lookup] = lambda: lookup
+    return TestClient(app)
+
+
+def test_an_override_is_stored_once_with_its_coded_reason():
+    stored = []
+    client = _client(stored, {"trace_id": "t1", "org_id": "o", "user_id": "clinician-1"})
+    body = {"user_id": "clinician-1", "org_id": "o", "outcome": "overridden", "reason_code": "outdated",
+            "comment": "Superseded by the 2026 guideline", "outcome_timestamp": "2026-12-12T09:00:00Z"}
+    try:
+        first = client.post("/api/v1/pipelines/traces/t1/feedback", json=body)
+        again = client.post("/api/v1/pipelines/traces/t1/feedback", json=body)
+    finally:
+        app.dependency_overrides.clear()
+    assert first.status_code == 200 and first.json() == {"recorded": True, "duplicate": False}
+    assert again.json()["duplicate"] is True and len(stored) == 1
+    assert stored[0]["service_id"] == "medswin-web" and stored[0]["override_code"] == "outdated"
+    assert stored[0]["card"] == "t1" and stored[0]["user_id"] == "clinician-1"
+
+
+def test_an_override_needs_a_reason_and_another_users_trace_is_not_found():
+    client = _client([], {"trace_id": "t1", "org_id": "o", "user_id": "someone-else"})
+    try:
+        no_reason = client.post("/api/v1/pipelines/traces/t1/feedback", json={"user_id": "clinician-1", "org_id": "o", "outcome": "overridden"})
+        foreign = client.post("/api/v1/pipelines/traces/t1/feedback", json={"user_id": "clinician-1", "org_id": "o", "outcome": "accepted"})
+        bad_code = client.post("/api/v1/pipelines/traces/t1/feedback", json={"user_id": "clinician-1", "org_id": "o", "outcome": "overridden", "reason_code": "because"})
+    finally:
+        app.dependency_overrides.clear()
+    assert no_reason.status_code == 422
+    assert foreign.status_code == 404
+    assert bad_code.status_code == 422
+
+
+def test_both_pages_offer_exactly_the_server_reason_codes():
+    for page in ("web/src/App.tsx", "web/public/index.html"):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        block = text[text.index("const OVERRIDE_REASONS") :]
+        block = block[: block.index("];")]
+        offered = set(re.findall(r"""\[\s*["']([a-z-]+)["'],\s*["']""", block))
+        assert offered == set(fb.OVERRIDE_REASONS), page

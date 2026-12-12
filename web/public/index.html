@@ -50,6 +50,11 @@
     details.uncited { margin-top:12px; }
     details.uncited > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; }
     .card:target { outline:2px solid var(--sea); outline-offset:2px; }
+    .feedback { margin-top:14px; padding:10px 14px; border:1px solid var(--line); border-radius:12px; }
+    .feedback-actions { display:flex; gap:10px; margin-top:8px; flex-wrap:wrap; }
+    .feedback-actions button { margin-top:0; }
+    .feedback-form { display:grid; gap:6px; margin-top:8px; }
+    .feedback-form textarea { min-height:60px; }
   </style>
 </head>
 <body>
@@ -198,14 +203,14 @@
       `;
     }
 
-    async function errorMessage(res) {
-      const text = await plainError(res);
+    async function errorMessage(res, failed) {
+      const text = await plainError(res, failed || 'MedSwin could not answer (HTTP {status}). Your question is kept; try again.');
       // Errors carry a request ID (x-request-id) so a reported problem can be found in the server log.
       const id = res.headers.get('x-request-id');
       return id ? `${text} Reference: ${id.slice(0, 12)}.` : text;
     }
 
-    async function plainError(res) {
+    async function plainError(res, failed) {
       let detail = '';
       try {
         const body = await res.clone().json();
@@ -214,7 +219,7 @@
         else if (Array.isArray(raw)) detail = 'The request was not valid. Check the question and patient ID.';
       } catch (_) {}
       if (res.status === 401 || res.status === 403) return detail || 'You are not allowed to make this request.';
-      if (res.status >= 500 || !detail) return `MedSwin could not answer (HTTP ${res.status}). Your question is kept; try again.`;
+      if (res.status >= 500 || !detail) return failed.replace('{status}', String(res.status));
       return detail.slice(0, 300);
     }
 
@@ -271,7 +276,8 @@
             if (tr.ok) trace = await tr.json();
           } catch (_) {}
           if (mine !== ticket) return;
-          out.innerHTML = renderOne(data, '', asked) + `
+          const answered = data.trace_id && (data.basis || {}).decision !== 'withheld' && !(data.answer_artifact || {}).abstained && !(data.degraded_mode || {}).error;
+          out.innerHTML = renderOne(data, '', asked) + (answered ? feedbackBlock(data.trace_id, payload.user_id, payload.org_id) : '') + `
             <h2 style="margin-top:22px">Audit trace</h2>
             <p class="meta">Pipeline ${escapeHtml(data.pipeline || '-')} · generator ${escapeHtml(data.generator_profile || '-')} · retrieval ${escapeHtml(data.retrieval_backend || 'n/a')} · ${(data.answer_artifact||{}).abstained ? 0 : ((data.answer_artifact||{}).cited_chunk_ids||[]).length} cited of ${((data.evidence_bundle||{}).passages||[]).length} retrieved · ranked ${(data.ranked_evidence||[]).length}</p>
             <pre>${escapeHtml(JSON.stringify(trace || data, null, 2))}</pre>
@@ -285,6 +291,69 @@
         if (mine === ticket) setBusy(false);
       }
     }
+
+    // UI audit F10. Codes match OVERRIDE_REASONS in app/api/v1/endpoints/feedback.py.
+    const OVERRIDE_REASONS = [
+      ['not-relevant', 'Not relevant to this patient'],
+      ['evidence-misread', 'The evidence was misread or is wrong'],
+      ['outdated', 'Out of date or superseded guidance'],
+      ['already-addressed', 'Already addressed'],
+      ['patient-preference', 'Patient preference or circumstances'],
+      ['other', 'Other'],
+    ];
+    function feedbackBlock(traceId, user, org) {
+      return `<div class="feedback" data-trace="${escapeHtml(traceId)}" data-user="${escapeHtml(user)}" data-org="${escapeHtml(org)}">
+        <span class="meta">Is this answer right for your patient?</span>
+        <div class="feedback-actions"><button type="button" class="secondary" data-fb="accepted">Agree</button><button type="button" class="secondary" data-fb="override">Disagree</button></div>
+        <form class="feedback-form" hidden>
+          <label for="fb-reason">Reason</label>
+          <select id="fb-reason" required><option value="">Choose a reason</option>${OVERRIDE_REASONS.map(([c, t]) => `<option value="${c}">${escapeHtml(t)}</option>`).join('')}</select>
+          <label for="fb-comment">Comment (optional; do not include patient details)</label>
+          <textarea id="fb-comment" maxlength="500"></textarea>
+          <div class="feedback-actions"><button type="submit">Record disagreement</button><button type="button" class="secondary" data-fb="back">Back</button></div>
+        </form>
+        <p class="error" role="alert" hidden></p>
+      </div>`;
+    }
+    async function sendFeedback(box, outcome) {
+      // One timestamp per decision, so a retry is stored once.
+      box.dataset['ts' + outcome] = box.dataset['ts' + outcome] || new Date().toISOString();
+      const form = box.querySelector('.feedback-form');
+      const body = {user_id: box.dataset.user, org_id: box.dataset.org, outcome, outcome_timestamp: box.dataset['ts' + outcome]};
+      if (outcome === 'overridden') {
+        body.reason_code = form.querySelector('select').value;
+        const comment = form.querySelector('textarea').value.trim();
+        if (comment) body.comment = comment;
+      }
+      const errEl = box.querySelector('.error');
+      errEl.hidden = true;
+      for (const b of box.querySelectorAll('button')) b.disabled = true;
+      try {
+        const res = await fetch(`/api/v1/pipelines/traces/${encodeURIComponent(box.dataset.trace)}/feedback`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+        if (!res.ok) throw new Error(await errorMessage(res, 'Your feedback was not recorded (HTTP {status}). Try again.'));
+        box.outerHTML = '<p class="feedback meta" role="status">Your feedback is recorded against this answer.</p>';
+      } catch (ex) {
+        errEl.textContent = ex.message || String(ex);
+        errEl.hidden = false;
+        for (const b of box.querySelectorAll('button')) b.disabled = false;
+      }
+    }
+    out.addEventListener('click', (e) => {
+      const btn = e.target.closest && e.target.closest('[data-fb]');
+      if (!btn) return;
+      const box = btn.closest('.feedback');
+      const form = box.querySelector('.feedback-form');
+      const actions = box.querySelector(':scope > .feedback-actions');
+      if (btn.dataset.fb === 'accepted') sendFeedback(box, 'accepted');
+      else if (btn.dataset.fb === 'override') { form.hidden = false; actions.hidden = true; }
+      else if (btn.dataset.fb === 'back') { form.hidden = true; actions.hidden = false; }
+    });
+    out.addEventListener('submit', (e) => {
+      const form = e.target.closest('.feedback-form');
+      if (!form) return;
+      e.preventDefault();
+      sendFeedback(form.closest('.feedback'), 'overridden');
+    });
 
     document.getElementById('query').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); }

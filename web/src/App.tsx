@@ -1,5 +1,5 @@
 import { FormEvent, useRef, useState } from "react";
-import { getTrace, portalUrls, runChat, type Pipeline } from "./api";
+import { getTrace, portalUrls, runChat, sendFeedback, type Pipeline } from "./api";
 
 type FacetRow = {
   facet: string;
@@ -54,6 +54,101 @@ function evidenceLabel(id: string): string {
 }
 
 type Asked = { query: string; patientId: string; pipeline: Pipeline };
+
+// UI audit F10. Codes match OVERRIDE_REASONS in app/api/v1/endpoints/feedback.py.
+const OVERRIDE_REASONS: [string, string][] = [
+  ["not-relevant", "Not relevant to this patient"],
+  ["evidence-misread", "The evidence was misread or is wrong"],
+  ["outdated", "Out of date or superseded guidance"],
+  ["already-addressed", "Already addressed"],
+  ["patient-preference", "Patient preference or circumstances"],
+  ["other", "Other"],
+];
+
+function FeedbackBar({ traceId, identity }: { traceId: string; identity: { userId: string; orgId: string } }) {
+  const [mode, setMode] = useState<"idle" | "override" | "sending" | "done">("idle");
+  const [reason, setReason] = useState("");
+  const [comment, setComment] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  // One timestamp per decision, so a retry is stored once.
+  const stamp = useRef<Record<string, string>>({});
+
+  async function submit(outcome: "accepted" | "overridden") {
+    stamp.current[outcome] ||= new Date().toISOString();
+    setMode("sending");
+    setError(null);
+    try {
+      await sendFeedback(traceId, {
+        user_id: identity.userId,
+        org_id: identity.orgId,
+        outcome,
+        reason_code: outcome === "overridden" ? reason : undefined,
+        comment: outcome === "overridden" && comment.trim() ? comment.trim() : undefined,
+        outcome_timestamp: stamp.current[outcome],
+      });
+      setMode("done");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setMode(outcome === "overridden" ? "override" : "idle");
+    }
+  }
+
+  if (mode === "done") {
+    return (
+      <p className="feedback meta" role="status">
+        Your feedback is recorded against this answer.
+      </p>
+    );
+  }
+  return (
+    <div className="feedback">
+      <span className="meta">Is this answer right for your patient?</span>
+      {mode !== "override" ? (
+        <div className="feedback-actions">
+          <button type="button" className="secondary" disabled={mode === "sending"} onClick={() => void submit("accepted")}>
+            Agree
+          </button>
+          <button type="button" className="secondary" disabled={mode === "sending"} onClick={() => setMode("override")}>
+            Disagree
+          </button>
+        </div>
+      ) : (
+        <form
+          className="feedback-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit("overridden");
+          }}
+        >
+          <label htmlFor={`reason-${traceId}`}>Reason</label>
+          <select id={`reason-${traceId}`} value={reason} required onChange={(e) => setReason(e.target.value)}>
+            <option value="">Choose a reason</option>
+            {OVERRIDE_REASONS.map(([code, text]) => (
+              <option key={code} value={code}>
+                {text}
+              </option>
+            ))}
+          </select>
+          <label htmlFor={`comment-${traceId}`}>Comment (optional; do not include patient details)</label>
+          <textarea id={`comment-${traceId}`} maxLength={500} value={comment} onChange={(e) => setComment(e.target.value)} />
+          <div className="feedback-actions">
+            <button type="submit" disabled={!reason}>
+              Record disagreement
+            </button>
+            <button type="button" className="secondary" onClick={() => setMode("idle")}>
+              Back
+            </button>
+          </div>
+        </form>
+      )}
+      {error ? (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 function PassageCard({ passage: p, citation, full = false }: { passage: Passage; citation?: any; full?: boolean }) {
   const score = p.calibrated_score;
@@ -118,6 +213,7 @@ function AskedLine({ asked, pipeline, chartUsed }: { asked?: Asked; pipeline?: s
 function ResultPanel({
   title,
   response,
+  identity,
   trace,
   asked,
   onRetry,
@@ -127,6 +223,7 @@ function ResultPanel({
   trace?: any;
   asked?: Asked;
   onRetry?: () => void;
+  identity?: { userId: string; orgId: string };
 }) {
   const decision = response?.policy_decision || response?.sufficiency_decision;
   // A pipeline failure is not a verdict about the evidence: show it as a system error.
@@ -256,6 +353,9 @@ function ResultPanel({
       ) : null}
 
       <p className="meta intended">{basis.intended_use || INTENDED_USE}</p>
+      {identity && response?.trace_id && !withheld ? (
+        <FeedbackBar key={response.trace_id} traceId={response.trace_id} identity={identity} />
+      ) : null}
 
       <div style={{ marginTop: 22 }}>
         <h2>Facet coverage</h2>
@@ -535,7 +635,13 @@ export function App() {
               </div>
             </>
           ) : response ? (
-            <ResultPanel response={response} trace={trace} asked={asked} onRetry={retry} />
+            <ResultPanel
+              response={response}
+              trace={trace}
+              asked={asked}
+              onRetry={retry}
+              identity={{ userId, orgId }}
+            />
           ) : (
             <p className="meta">
               Submit a clinical question to see the answer, the evidence it rests

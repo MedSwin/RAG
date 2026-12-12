@@ -12,26 +12,28 @@ export type ChatPayload = {
   top_k?: number;
 };
 
-async function post(path: string, payload: ChatPayload, signal?: AbortSignal) {
+const ANSWER_FAILED = "MedSwin could not answer (HTTP {status}). Your question is kept; try again.";
+
+async function post(path: string, payload: ChatPayload | FeedbackPayload, signal?: AbortSignal, failed = ANSWER_FAILED) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
     signal,
   });
-  if (!res.ok) throw new Error(await errorMessage(res));
+  if (!res.ok) throw new Error(await errorMessage(res, failed));
   return res.json();
 }
 
 /** A plain sentence for a failed request: never raw HTML or a JSON dump. */
-async function errorMessage(res: Response): Promise<string> {
-  const text = await plainError(res);
+async function errorMessage(res: Response, failed = ANSWER_FAILED): Promise<string> {
+  const text = await plainError(res, failed);
   // Errors carry a request ID (x-request-id) so a reported problem can be found in the server log.
   const id = res.headers.get("x-request-id");
   return id ? `${text} Reference: ${id.slice(0, 12)}.` : text;
 }
 
-async function plainError(res: Response): Promise<string> {
+async function plainError(res: Response, failed: string): Promise<string> {
   let detail = "";
   try {
     const body = await res.clone().json();
@@ -42,7 +44,7 @@ async function plainError(res: Response): Promise<string> {
     /* not JSON: HTML from a proxy, or empty */
   }
   if (res.status === 401 || res.status === 403) return detail || "You are not allowed to make this request.";
-  if (res.status >= 500 || !detail) return `MedSwin could not answer (HTTP ${res.status}). Your question is kept; try again.`;
+  if (res.status >= 500 || !detail) return failed.replace("{status}", String(res.status));
   return detail.slice(0, 300);
 }
 
@@ -52,6 +54,25 @@ export async function runChat(pipeline: Pipeline, payload: ChatPayload, signal?:
   const body = top_k ? { ...rest, constraints: { ...(payload.constraints || {}), top_k } } : rest;
   if (pipeline === "all") return post("/pipelines/compare", body, signal);
   return post(`/pipelines/${pipeline}/chat`, body, signal);
+}
+
+export type FeedbackPayload = {
+  user_id: string;
+  org_id: string;
+  outcome: "accepted" | "overridden";
+  reason_code?: string;
+  comment?: string;
+  outcome_timestamp: string;
+};
+
+/** UI audit F10: record the clinician's agreement or override for one answer. */
+export async function sendFeedback(traceId: string, payload: FeedbackPayload) {
+  return post(
+    `/pipelines/traces/${encodeURIComponent(traceId)}/feedback`,
+    payload,
+    undefined,
+    "Your feedback was not recorded (HTTP {status}). Try again.",
+  );
 }
 
 export async function getTrace(traceId: string, orgId: string) {
