@@ -7,9 +7,11 @@ scraper sums them, which is how Prometheus counters are meant to work. No new de
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import threading
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -172,7 +174,28 @@ def render() -> str:
         for (pipeline, reason), count in sorted(_REMOVED.items()):
             lines.append(f'medswin_removed_sentences_total{{pipeline="{pipeline}",reason="{reason}"}} {count}')
     lines += _qualification_lines()
+    lines += _canary_lines()
     return "\n".join(lines) + "\n"
+
+
+def _canary_lines() -> List[str]:
+    """Story S-canary-1: the latest canary report. Alert when in_band is 0 or the report is stale."""
+    path = Path(settings.CANARY_REPORT_FILE)
+    path = path if path.is_absolute() else Path(__file__).resolve().parents[2] / path
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        checked = datetime.fromisoformat(report["at"])
+    except Exception:  # noqa: BLE001 - no canary has run, or the file is unreadable: no series
+        return []
+    age = max(0.0, (datetime.now(timezone.utc) - checked).total_seconds())
+    return [
+        "# HELP medswin_canary_in_band 1 when the latest drift canary was within its bands, 0 when out of band or it could not run.",
+        "# TYPE medswin_canary_in_band gauge",
+        f"medswin_canary_in_band {1 if report.get('in_band') else 0}",
+        "# HELP medswin_canary_age_seconds Seconds since the latest drift canary ran.",
+        "# TYPE medswin_canary_age_seconds gauge",
+        f"medswin_canary_age_seconds {age:.0f}",
+    ]
 
 
 def _qualification_lines() -> List[str]:

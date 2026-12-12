@@ -1,0 +1,21 @@
+{
+ "_note": "Fixed canary questions (story S-canary-1). Keep them stable: a baseline is only comparable with the same set. They contain no patient details.",
+ "questions": [
+  {"id": "c01", "query": "Should the metformin dose be reduced when eGFR is between 30 and 45?"},
+  {"id": "c02", "query": "Does taking an NSAID with warfarin increase the risk of bleeding?"},
+  {"id": "c03", "query": "Are ACE inhibitors contraindicated in pregnancy?"},
+  {"id": "c04", "query": "Should a statin be stopped when creatine kinase is more than ten times the upper limit with muscle symptoms?"},
+  {"id": "c05", "query": "Is amoxicillin first-line for uncomplicated acute otitis media in children?"},
+  {"id": "c06", "query": "Does combining an SSRI with tramadol raise the risk of serotonin syndrome?"},
+  {"id": "c07", "query": "Should aspirin be given for primary prevention of cardiovascular disease in adults over 70?"},
+  {"id": "c08", "query": "Is a DOAC preferred over warfarin for non-valvular atrial fibrillation?"},
+  {"id": "c09", "query": "Should potassium be checked after starting spironolactone in heart failure?"},
+  {"id": "c10", "query": "Is nitrofurantoin appropriate for cystitis when creatinine clearance is below 30 mL/min?"},
+  {"id": "c11", "query": "Does clarithromycin increase simvastatin levels?"},
+  {"id": "c12", "query": "Should beta-blockers be continued in stable heart failure with reduced ejection fraction?"},
+  {"id": "c13", "query": "Is HbA1c alone enough to diagnose type 2 diabetes?"},
+  {"id": "c14", "query": "Should opioids be co-prescribed with benzodiazepines in older adults?"},
+  {"id": "c15", "query": "Is the measles, mumps and rubella vaccine safe during pregnancy?"},
+  {"id": "c16", "query": "Does lithium toxicity become more likely with thiazide diuretics?"}
+ ]
+}

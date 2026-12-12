@@ -28,6 +28,17 @@ A rise in `reason="error"` or `flag="error"` means requests are failing inside t
 4. HTTP 503 "deadline passed while queued": requests waited longer than `MEDSWIN_REQUEST_DEADLINE_S` (170 s) behind others. The 7B serves one request at a time, so this means more load than it can take; something else on the GPU (an eval's embedder, reranker and verifier) slows it about fourfold.
 5. While the 7B is down, requests are withheld. There is no cloud fallback (ADR 0001).
 
+## Drift canary (story S-canary-1)
+
+`scripts/canary.py` asks a fixed question set (`docs/canary/clinical.json`) and compares each question with a baseline recorded on the same deployment: the fall in the best reranker probability, whether the top 10 passages kept at least half of the baseline's, and with `--answers` the change in abstention and the yes/no verdict. Bands are in `docs/canary/bands.json`.
+
+1. After a deliberate release (new index, model or prompts), record a baseline: `.venv/bin/python scripts/canary.py --org <org> --record artifacts/canary/baseline.json` (add `--answers` for the nightly run; it takes about a minute a question on the 7B).
+2. Check on a schedule: the same command with `--baseline artifacts/canary/baseline.json`. Retrieval alone takes about a second a question. Nothing is scheduled yet; a `launchd` job or cron entry is the operator's choice.
+3. Exit 2 is the alert (a measure left its band), exit 1 means the canary could not run. The report goes to `artifacts/canary/latest.json`, and `/metrics` shows `medswin_canary_in_band` (1 or 0) and `medswin_canary_age_seconds`. Alert when `medswin_canary_in_band == 0`, or when the age passes twice the schedule interval.
+4. On an alert, compare `/health` and a trace's release stamp with the baseline's: a changed `index`, `models_hash` or `generator` explains most drops. If the change was deliberate, record a new baseline; if not, roll back.
+
+On 12 December 2026 the canary ran against the evaluation API: the same index was in band (evidence drop 0.0, overlap 1.0 on 16 questions), and another organisation's index raised the alert (drop 0.87, overlap 0).
+
 ## Not covered
 
-No alert rules exist; this is a single-machine deployment with no alert manager. Log retention is whatever the process supervisor keeps.
+No alert manager is configured; this is a single-machine deployment. Log retention is whatever the process supervisor keeps.

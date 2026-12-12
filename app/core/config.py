@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # GENERATOR_QUALIFICATION_FILE; warn logs it and reports it on /health; off skips the check.
     GENERATOR_QUALIFICATION: str = "warn"
     GENERATOR_QUALIFICATION_FILE: str = "docs/generator_qualification.json"
+    # Story S-canary-1: scripts/canary.py writes its latest report here; /metrics reads it.
+    CANARY_REPORT_FILE: str = "artifacts/canary/latest.json"
     CLOUD_PROVIDER: str = "bedrock"
     AWS_BEDROCK_REGION: str = "ap-southeast-2"
     AWS_BEDROCK_RERANK_REGION: str = "us-east-1"

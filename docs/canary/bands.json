@@ -1,0 +1,7 @@
+{
+ "_note": "Drift bands for scripts/canary.py (story S-canary-1). abstention_change and verdict_agreement reuse the release-gate limits in docs/eval_gates.json (max_abstain_gap 0.15, verdict_agreement 0.85). evidence_drop and retrieval_overlap are assumptions recorded in docs/planning/target-architecture/decisions.md: retrieval is deterministic for a fixed index and models, so any real change shows up well past them.",
+ "evidence_drop_max": 0.10,
+ "retrieval_overlap_min": 0.80,
+ "abstention_change_max": 0.15,
+ "verdict_agreement_min": 0.85
+}
