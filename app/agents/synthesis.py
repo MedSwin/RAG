@@ -316,15 +316,23 @@ class SynthesisAgent:
         except Exception as exc:  # noqa: BLE001 - a failed rewrite is withheld below
             logger.warning("Verdict repair failed: %s", type(exc).__name__)
             answer_data = None
+        # Why a repair failed, so an evaluation can tell the model's refusals from the checks' removals.
+        failure = "no_rewrite"
         if isinstance(answer_data, dict) and str(answer_data.get("answer") or "").strip() and not answer_data.get("insufficient_evidence"):
             repaired = await self._checked(answer_data, shown, query)
-        if repaired and not repaired[0].get("insufficient_evidence") and yes_no_decision.text_agreement(
-            decision, str(repaired[0].get("answer") or "")
-        ):
+            failure = "checks_withheld" if repaired[0].get("insufficient_evidence") else ""
+        elif isinstance(answer_data, dict):
+            failure = "rewrite_abstained"
+        agrees = None
+        if repaired and not failure:
+            agrees = yes_no_decision.text_agreement(decision, str(repaired[0].get("answer") or ""))
+            failure = "" if agrees else ("still_contradicts" if agrees is False else "no_verdict_stated")
+        if not failure:
             decision["repair"] = "repaired"
             contradicted = {"sentence": contradicting[:500], "reason": "contradicts_decision", "repaired": True}
             return repaired[0], [contradicted, *first[1], *repaired[1]], repaired[2]
         decision["repair"] = "withheld"
+        decision["repair_failure"] = failure
         contradicted = {"sentence": contradicting[:500], "reason": "contradicts_decision", "repaired": False}
         return {"answer": CONTRADICTED_ANSWER, "insufficient_evidence": True}, [contradicted, *first[1]], []
 

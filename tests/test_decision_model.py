@@ -183,7 +183,23 @@ def test_a_rewrite_that_still_contradicts_the_decision_is_withheld(decision_on, 
     _, provenance, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
     assert artifact.abstained and "contradicted the independent check" in artifact.content
     assert artifact.decision_check["repair"] == "withheld" and artifact.decision_check["text_agrees"] is None
+    assert artifact.decision_check["repair_failure"] == "still_contradicts"
     assert [r["repaired"] for r in provenance.unsupported_claims if r["reason"] == "contradicts_decision"] == [False]
+
+
+@pytest.mark.parametrize(
+    "rewrite, failure",
+    [
+        ("not json", "no_rewrite"),
+        (json.dumps({"answer": "Insufficient evidence", "insufficient_evidence": True}), "rewrite_abstained"),
+        (_reply("Lithium was studied in ALS [lit-1]."), "no_verdict_stated"),
+    ],
+)
+def test_a_failed_repair_says_why(decision_on, monkeypatch, rewrite, failure):
+    _decided_no(monkeypatch)
+    client = Replies(_reply("Yes. Lithium slowed ALS progression [lit-1]."), rewrite)
+    _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
+    assert artifact.abstained and artifact.decision_check["repair_failure"] == failure
 
 
 def test_an_agreeing_answer_is_not_asked_twice(decision_on, monkeypatch):
