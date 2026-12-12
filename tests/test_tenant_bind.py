@@ -635,10 +635,10 @@ def test_operator_refresh_schedules_the_shared_index(monkeypatch):
         headers={"Authorization": f"Bearer {clinician}"},
         json={"org_id": "org-a"},
     )
-    assert held.status_code == 200
-    assert held.json()["index_rebuild"] == "operator_required"
+    # API audit F-12: a clinician may not start a refresh.
+    assert held.status_code == 403
     assert built == []
-    assert charts == [False]
+    assert charts == []
     operator = _token(secret, {"sub": "ops-1", "org_id": "org-a", "role": "operator", "exp": int(time.time()) + 60})
     allowed = TestClient(app).post(
         "/api/v1/storage/embeddings/refresh",
@@ -647,9 +647,20 @@ def test_operator_refresh_schedules_the_shared_index(monkeypatch):
     )
     assert allowed.status_code == 200
     assert allowed.json()["index_rebuild"] == "scheduled"
-    assert charts == [False, True]
+    assert charts == [True]
     assert built[0]["org_id"] is None
     assert built[0]["force_rebuild"] is True
+    storage._REFRESHING.add("org-a")
+    try:
+        busy = TestClient(app).post(
+            "/api/v1/storage/embeddings/refresh",
+            headers={"Authorization": f"Bearer {operator}"},
+            json={"org_id": "org-a"},
+        )
+    finally:
+        storage._REFRESHING.discard("org-a")
+    assert busy.status_code == 409
+    assert charts == [True]
 
 
 def test_the_chunk_read_drops_a_phone_number():

@@ -653,7 +653,7 @@ class StorageService:
             db = get_sync_database()
             coll = db["chunks"]
             query = filters or {}
-            safe_limit = max(1, min(int(limit), 1000))
+            safe_limit = max(1, min(int(limit), 1001))  # the route asks for one extra row to set has_more
             cursor = coll.find(query).skip(max(0, int(skip))).limit(safe_limit)
             chunks = []
             for chunk in cursor:

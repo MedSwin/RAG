@@ -18,6 +18,7 @@ from app.api.v1.router import api_router
 from app.api.cds import router as cds_router
 from app.api.auth import AuthMiddleware
 from app.api.limits import BodySizeLimitMiddleware, validation_error_handler
+from app.api.headers import NoStoreHeadersMiddleware
 from app.services.dataset import HuggingFaceDatasetService
 from app.services.storage import StorageService
 from app.medswin.readiness import cloud_health_status
@@ -146,6 +147,7 @@ async def lifespan(app: FastAPI):
         logger.warning("Application will start but database features may not be available")
 
     settings.enforce_local_models()
+    settings.enforce_auth_settings()
     if settings.CLOUD_MODE:
         _validate_cloud_configuration()
         logger.info("Cloud mode configuration validated; skipping local HF embedding/reranker load")
@@ -232,7 +234,8 @@ def cors_allow_credentials(origins: list[str]) -> bool:
 
 
 app.add_middleware(AuthMiddleware)
-# Outermost of the three: an oversized body is refused before auth or CORS work.
+app.add_middleware(NoStoreHeadersMiddleware)
+# Outside auth: an oversized body is refused before any auth work.
 app.add_middleware(BodySizeLimitMiddleware)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 app.add_middleware(

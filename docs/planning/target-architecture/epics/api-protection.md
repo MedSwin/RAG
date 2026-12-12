@@ -15,7 +15,7 @@ Status: built
 Verify: start the app with CLOUD_MODE true and ALLOW_HOSTED_MODELS false and see startup refused naming ADR 0001.
 
 ## Story S-api-4: Bound request size and stop echoing input in errors
-Status: ready
+Status: built
 Verify: post a 5 MB body and see 413; post an invalid query and see a 422 that does not repeat the submitted text.
 
 ## Story S-api-5: One error format and safe headers

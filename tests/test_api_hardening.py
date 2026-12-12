@@ -1,0 +1,114 @@
+"""API audit F-04, F-11, F-16, F-17, F-18."""
+
+import time
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.auth import AuthMiddleware
+from app.api.headers import NoStoreHeadersMiddleware
+from app.api.v1.endpoints import storage
+from app.core.config import settings
+from tests.test_tenant_bind import _token
+
+SECRET = "clinical-secret-value"
+STATS = {
+    "total_chunks": 3,
+    "total_embeddings": 3,
+    "index_exists": True,
+    "index_manifest_path": "/srv/data/hnsw.manifest.json",
+    "index_manifest": {"doc_ids": ["other-tenant-doc"]},
+    "active_doc_ids": ["d1"],
+}
+
+
+class Storage:
+    def __init__(self, rows=0):
+        self.rows = rows
+        self.reset = []
+
+    async def get_storage_stats(self, org_id):
+        return dict(STATS)
+
+    async def list_chunks(self, skip, limit, filters):
+        return [{"chunk_id": f"c{i}", "org_id": "org-a", "text": "t"} for i in range(min(self.rows, limit))]
+
+    async def clear_benchmark_org(self, org_id, remove_indexes):
+        self.reset.append(org_id)
+        return {"org_id": org_id}
+
+
+def _app(service):
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+    app.add_middleware(NoStoreHeadersMiddleware)
+    app.include_router(storage.router, prefix="/api/v1/storage")
+    app.dependency_overrides[storage.get_storage_service] = lambda: service
+    return TestClient(app)
+
+
+def _auth(monkeypatch, role):
+    monkeypatch.setattr(settings, "ENABLE_AUTH", True)
+    monkeypatch.setattr(settings, "ENABLE_RBAC", False)
+    monkeypatch.setattr(settings, "AUTH_JWT_SECRET", SECRET)
+    monkeypatch.setattr(settings, "AUTH_JWT_ALGORITHM", "HS256")
+    token = _token(SECRET, {"sub": f"{role}-1", "org_id": "org-a", "role": role, "exp": int(time.time()) + 60})
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_benchmark_reset_runs_only_in_evaluation_mode(monkeypatch):
+    service = Storage()
+    client = _app(service)
+    monkeypatch.setattr(settings, "SYSTEM_EVAL_MODE", False)
+    assert client.post("/api/v1/storage/benchmark/reset", json={"org_id": "org-a"}).status_code == 404
+    monkeypatch.setattr(settings, "SYSTEM_EVAL_MODE", True)
+    assert client.post("/api/v1/storage/benchmark/reset", json={"org_id": "org-a"}).status_code == 200
+    assert service.reset == ["org-a"]
+
+
+def test_a_clinician_does_not_see_the_shared_index_manifest(monkeypatch):
+    client = _app(Storage())
+    seen = client.get("/api/v1/storage/stats", params={"org_id": "org-a"}, headers=_auth(monkeypatch, "clinician")).json()
+    assert "other-tenant-doc" not in str(seen) and "/srv/data" not in str(seen)
+    assert seen["total_chunks"] == 3
+    ops = client.get("/api/v1/storage/stats", params={"org_id": "org-a"}, headers=_auth(monkeypatch, "operator")).json()
+    assert ops["index_manifest"] == {"doc_ids": ["other-tenant-doc"]}
+
+
+def test_chunk_paging_is_bounded_and_says_when_more_exist():
+    client = _app(Storage(rows=3))
+    assert client.get("/api/v1/storage/chunks", params={"org_id": "org-a", "limit": 5000}).status_code == 422
+    page = client.get("/api/v1/storage/chunks", params={"org_id": "org-a", "limit": 2}).json()
+    assert page["count"] == 2 and page["has_more"] is True
+    last = client.get("/api/v1/storage/chunks", params={"org_id": "org-a", "limit": 5}).json()
+    assert last["count"] == 3 and last["has_more"] is False
+
+
+def test_api_responses_are_not_cached_or_sniffed():
+    resp = _app(Storage()).get("/api/v1/storage/stats", params={"org_id": "org-a"})
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_401_names_the_bearer_scheme(monkeypatch):
+    _auth(monkeypatch, "clinician")
+    resp = _app(Storage()).get("/api/v1/storage/stats", params={"org_id": "org-a"})
+    assert resp.status_code == 401
+    assert resp.headers["www-authenticate"] == "Bearer"
+
+
+def test_auth_on_needs_a_strong_secret_an_issuer_and_an_audience(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_AUTH", True)
+    monkeypatch.setattr(settings, "AUTH_JWT_SECRET", "password123")
+    monkeypatch.setattr(settings, "AUTH_JWT_AUDIENCE", None)
+    monkeypatch.setattr(settings, "AUTH_JWT_ISSUER", None)
+    with pytest.raises(ValueError, match="AUTH_JWT_AUDIENCE"):
+        settings.enforce_auth_settings()
+    monkeypatch.setattr(settings, "AUTH_JWT_SECRET", "x" * 40)
+    monkeypatch.setattr(settings, "AUTH_JWT_AUDIENCE", "medswin")
+    monkeypatch.setattr(settings, "AUTH_JWT_ISSUER", "https://idp.example")
+    settings.enforce_auth_settings()
+    monkeypatch.setattr(settings, "ENABLE_AUTH", False)
+    monkeypatch.setattr(settings, "AUTH_JWT_SECRET", None)
+    settings.enforce_auth_settings()

@@ -292,6 +292,21 @@ class Settings(BaseSettings):
             return
         raise ValueError("Cloud mode requires ENABLE_AUTH and AUTH_JWT_SECRET")
 
+    def enforce_auth_settings(self) -> None:
+        """With auth on, refuse a guessable signing secret and tokens not bound to an issuer and an
+        audience (API audit F-16; RFC 8725 warns against password-like HMAC keys)."""
+        if not self.ENABLE_AUTH:
+            return
+        missing = []
+        if len((self.AUTH_JWT_SECRET or "").strip()) < 32:
+            missing.append("an AUTH_JWT_SECRET of at least 32 random characters")
+        if not (self.AUTH_JWT_AUDIENCE or "").strip():
+            missing.append("AUTH_JWT_AUDIENCE")
+        if not (self.AUTH_JWT_ISSUER or "").strip():
+            missing.append("AUTH_JWT_ISSUER")
+        if missing:
+            raise ValueError("ENABLE_AUTH=true needs " + ", ".join(missing))
+
     def enforce_fusion_weights(self) -> None:
         """Stop startup when a fusion weight can distort the evidence gate."""
         if self.validate_fusion_weights():

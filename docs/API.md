@@ -66,15 +66,26 @@ Every pipeline response carries two extra fields.
 
 ## Input limits
 
-Requests over these limits are refused with 422 before any embedding, rerank or model work.
+Requests over these limits are refused with 422 before any embedding, rerank or model work. A 422 names the field and the rule, never the submitted value, which can carry patient details. Any request body over `MAX_REQUEST_BYTES` (1 MB) is refused with 413 before it is read.
 
 | Field | Limit | Source of the value |
 |---|---|---|
-| Chat `query`, retrieval `query`, CDS Hooks `context.question`, differential `presentation` | 6,000 characters | The differential's existing limit |
+| Chat `query`, retrieval `query`, CDS Hooks `context.question` or `context.clinicalQuestion`, differential `presentation` | 6,000 characters | The differential's existing limit |
+| Stored chunk listing `limit` | 1 to 1,000; the reply has `count` and `has_more` | The existing service cap |
 | Batch embed `texts` | 512 items, each up to 6,000 characters | The existing `batch_size` cap |
 | Upload file | `MAX_FILE_SIZE` (100 MB); 413 if larger | Existing setting |
 
 These are starting values, not clinical requirements. Change them in one place if a real workflow needs more.
+
+## Security changes after the API audit of 2026-12-12
+
+- Request bodies are capped (413) and validation errors do not repeat the input.
+- Embedding refresh needs the operator role and runs once per organisation at a time (409 while one runs).
+- Benchmark reset, which deletes an organisation's traces and sessions and the shared index, answers 404 unless `SYSTEM_EVAL_MODE` is on.
+- `/storage/stats` returns the shared index manifest, its path and document IDs to operators only.
+- API and CDS Hooks responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; a 401 carries `WWW-Authenticate: Bearer`.
+- With `ENABLE_AUTH=true` the server refuses to start without `AUTH_JWT_AUDIENCE`, `AUTH_JWT_ISSUER` and a secret of at least 32 characters.
+- The review below predates these changes. Its API5 line was wrong: embedding refresh wrote without the operator role.
 
 ## Security review (2026-12-11)
 

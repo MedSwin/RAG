@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Query, Request
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 import logging
@@ -104,6 +104,10 @@ class StorageStats(BaseModel):
 
 
 _storage_service = StorageService()
+# Organisations with an embedding refresh in progress in this process.
+_REFRESHING: set = set()
+# Index fields that name every tenant's documents and server paths (API audit F-11).
+_OPERATOR_ONLY_STATS = ("index_manifest", "index_manifest_path", "active_doc_ids")
 
 
 def get_storage_service() -> StorageService:
@@ -423,14 +427,22 @@ async def refresh_cloud_embeddings(
     http_request: Request,
     storage_service: StorageService = Depends(get_storage_service),
 ):
-    """Refresh one tenant's vectors, then rebuild the global online ANN."""
+    """Refresh one tenant's vectors, then rebuild the global online ANN.
+
+    Operator only, one refresh per organisation at a time (API audit F-12): a clinician call
+    re-embedded a whole tenant inside the request, and two calls did the work twice.
+    """
     request = bind_body_org(http_request, request)
+    require_operator(http_request)
+    if request.org_id in _REFRESHING:
+        raise HTTPException(status_code=409, detail="An embedding refresh is already running for this organisation")
+    _REFRESHING.add(request.org_id)
     try:
         batch_size = request.batch_size or settings.CLOUD_EMBED_BATCH_SIZE
         result = await _refresh_tenant_embeddings(
             request.org_id,
             max(1, int(batch_size)),
-            include_charts=_is_operator(http_request),
+            include_charts=True,
         )
         scheduled = _schedule_shared_index_rebuild(background_tasks, http_request, storage_service)
         result["index_rebuild"] = "scheduled" if scheduled else "operator_required"
@@ -438,6 +450,8 @@ async def refresh_cloud_embeddings(
     except Exception as exc:
         logger.error("Error refreshing cloud embeddings: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to refresh cloud embeddings: {type(exc).__name__}")
+    finally:
+        _REFRESHING.discard(request.org_id)
 
 
 @router.post("/benchmark/reset")
@@ -448,6 +462,10 @@ async def reset_benchmark_org(
 ):
     request = bind_body_org(http_request, request)
     require_operator(http_request)
+    if not settings.SYSTEM_EVAL_MODE:
+        # It deletes the org's traces and sessions and the shared index (API audit F-04); a clinical
+        # deployment keeps those as its record.
+        raise HTTPException(status_code=404, detail="Benchmark reset is available only in evaluation mode")
     try:
         result = await storage_service.clear_benchmark_org(
             org_id=request.org_id,
@@ -467,7 +485,11 @@ async def get_storage_stats(
 ):
     org_id = bind_org(http_request, org_id)
     try:
-        return StorageStats(**(await storage_service.get_storage_stats(org_id=org_id)))
+        stats = await storage_service.get_storage_stats(org_id=org_id)
+        if not _is_operator(http_request):
+            for name in _OPERATOR_ONLY_STATS:
+                stats.pop(name, None)
+        return StorageStats(**stats)
     except Exception as exc:
         logger.error("Error getting storage stats: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to get storage stats: {type(exc).__name__}")
@@ -522,8 +544,8 @@ async def get_chunk(
 async def list_chunks(
     org_id: str,
     http_request: Request,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
     source: Optional[str] = None,
     task: Optional[str] = None,
     storage_service: StorageService = Depends(get_storage_service),
@@ -537,9 +559,11 @@ async def list_chunks(
             filters["metadata.source"] = source
         if task:
             filters["metadata.task"] = task
-        chunks = await storage_service.list_chunks(skip=skip, limit=limit, filters=filters)
-        public = [_public_chunk(chunk) for chunk in chunks]
-        return {"chunks": public, "total": len(public), "skip": skip, "limit": limit, "org_id": org_id}
+        # One extra row says whether another page exists (API audit F-18: "total" was the page length).
+        chunks = await storage_service.list_chunks(skip=skip, limit=limit + 1, filters=filters)
+        has_more = len(chunks) > limit
+        public = [_public_chunk(chunk) for chunk in chunks[:limit]]
+        return {"chunks": public, "count": len(public), "has_more": has_more, "skip": skip, "limit": limit, "org_id": org_id}
     except Exception as exc:
         logger.error("Error listing chunks: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to list chunks: {type(exc).__name__}")

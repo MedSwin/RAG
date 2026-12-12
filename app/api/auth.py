@@ -122,6 +122,11 @@ def verify_hs256(token: str, secret: str, *, now: float | None = None) -> Dict[s
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
 
+def _unauthorized(detail: str) -> JSONResponse:
+    """A 401 that names the scheme the client must use (API audit F-16)."""
+    return JSONResponse(status_code=401, content={"detail": detail}, headers={"WWW-Authenticate": "Bearer"})
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     """Require a signed HS256 bearer token when ENABLE_AUTH is true."""
 
@@ -132,7 +137,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.method == "GET" and request.url.path.rstrip("/") == "/cds-services":
             return await call_next(request)
         if settings.ENABLE_RBAC and not settings.ENABLE_AUTH:
-            return JSONResponse(status_code=401, content={"detail": "Authentication is not configured"})
+            return _unauthorized("Authentication is not configured")
         if not settings.ENABLE_AUTH:
             # Auth off is for a single machine. Without this check any device on the clinic network
             # could read traces and charts, write evidence and delete audit records.
@@ -145,23 +150,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         header = request.headers.get("Authorization") or ""
         if not header.startswith("Bearer "):
-            return JSONResponse(status_code=401, content={"detail": "Missing Bearer token"})
+            return _unauthorized("Missing Bearer token")
         token = header[7:].strip()
         if not token:
-            return JSONResponse(status_code=401, content={"detail": "Empty Bearer token"})
+            return _unauthorized("Empty Bearer token")
         secret = (settings.AUTH_JWT_SECRET or "").strip()
         if not secret:
-            return JSONResponse(status_code=401, content={"detail": "Authentication is not configured"})
+            return _unauthorized("Authentication is not configured")
         algorithm = (settings.AUTH_JWT_ALGORITHM or "").strip().upper()
         if algorithm != "HS256":
-            return JSONResponse(status_code=401, content={"detail": "Unsupported JWT algorithm"})
+            return _unauthorized("Unsupported JWT algorithm")
         try:
             claims = verify_hs256(token, secret)
         except (ValueError, OverflowError, TypeError):
-            return JSONResponse(status_code=401, content={"detail": "Invalid Bearer token"})
+            return _unauthorized("Invalid Bearer token")
         subject = str(claims.get("sub") or "").strip()
         if not subject:
-            return JSONResponse(status_code=401, content={"detail": "Invalid Bearer token"})
+            return _unauthorized("Invalid Bearer token")
         request.state.user_id = subject
         org = claims.get("org_id") if claims.get("org_id") is not None else claims.get("org")
         request.state.org_id = str(org).strip() if org else None

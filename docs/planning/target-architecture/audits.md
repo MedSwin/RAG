@@ -11,7 +11,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | H3 | Advice, next steps and uncertainty naming a drug or dose skipped the claim checks | Fixed (c949834) |
 | H4 | Nothing in code enforced local-only generation; Compose defaulted to Bedrock | Fixed (2e602ac) |
 | H5 | A failed chart read ran the medication rules on an empty chart with no flag | Fixed (cf75772): answer leads with "MEDICATION CHECK INCOMPLETE", degraded flags set |
-| M1 | Passage and chart text can pose as instructions to the 7B | Open: neutralise instruction markers in untrusted text; state that passages are data |
+| M1 | Passage and chart text can pose as instructions to the 7B | Fixed (4e4cc82): markers defused in prompt text; prompts say passages are data |
 | M2 | The 7B's self-reported confidence and a default "supports" polarity fed the gate | Fixed (cf75772): MiniCheck support caps each specialist claim; unknown polarity dropped |
 | M3 | The premise step was missing from the trace; the stamp missed app/prompts and uncommitted changes | Fixed (163b1a6) |
 | M4 | Schema-constrained decoding can silently fall back to free decoding | Built: story S-record-2; true finish_reason, schema_constrained, logged 400 retry, MEDSWIN_REQUIRE_SCHEMA; the live server needs a restart to report them |
@@ -29,21 +29,21 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-01 | Auth off, 0.0.0.0 bind, CORS `*` | Fixed (c949834): auth off admits only this machine; local defaults; repo .env set to 127.0.0.1 and no origins |
 | F-02 | `collection_name` let a clinician write to any collection | Fixed (c949834) |
 | F-03 | Mass assignment of source type, grade, reliability, date and vector | Fixed (c949834) |
-| F-04 | Operator delete and benchmark reset can remove audit data and the shared index | Partly fixed: chunk delete is limited to the chunks collection; benchmark reset open |
-| F-05 | No request body size limit | Open: story S-api-4 |
-| F-06 | CDS Hooks `clinicalQuestion` bypasses the 6,000-character limit | Open |
-| F-07 | 422 bodies echo the full input, including PHI | Open: story S-api-4 |
+| F-04 | Operator delete and benchmark reset can remove audit data and the shared index | Fixed: chunk delete is limited to the chunks collection; benchmark reset only in evaluation mode |
+| F-05 | No request body size limit | Fixed (4e4cc82): 413 over 1 MB |
+| F-06 | CDS Hooks `clinicalQuestion` bypasses the 6,000-character limit | Fixed (4e4cc82) |
+| F-07 | 422 bodies echo the full input, including PHI | Fixed (4e4cc82) |
 | F-08 | No admission control or deadline on chat and CDS calls | Open: epic request-budget |
 | F-09 | CDS feedback is not idempotent | Open |
 | F-10 | Chart text returned to clinicians by retrieval search | Open |
-| F-11 | `/storage/stats` returns the shared index manifest | Open |
-| F-12 | Embedding refresh needs no operator role | Open |
+| F-11 | `/storage/stats` returns the shared index manifest | Fixed: operators only |
+| F-12 | Embedding refresh needs no operator role | Fixed: operator only, one per organisation at a time; still runs inside the request |
 | F-13 | Inconsistent error bodies and wrong status codes | Open: story S-api-5 |
-| F-14 | docs/API.md security review contradicted by code | Open |
+| F-14 | docs/API.md security review contradicted by code | Fixed: dated changes section; the old API5 line marked wrong |
 | F-15 | Spec lists only 200 and 422 | Open |
-| F-16 | JWT `aud`/`iss` unset, no secret strength check | Open |
-| F-17 | No `no-store` or `nosniff` on PHI responses | Open: story S-api-5 |
-| F-18 | Pagination misreports truncation | Open |
+| F-16 | JWT `aud`/`iss` unset, no secret strength check | Fixed: refused at start-up with auth on; 401 names Bearer. No revocation list |
+| F-17 | No `no-store` or `nosniff` on PHI responses | Fixed |
+| F-18 | Pagination misreports truncation | Fixed: bounded limit, `count` and `has_more` |
 | F-19 | Versioning signals disagree | Open |
 | F-20 | Small contract defects | Open |
 
