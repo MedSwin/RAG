@@ -180,6 +180,7 @@ const PIPELINE_NAMES: Record<string, string> = {
 const REMOVAL_TEXT: Record<string, string> = {
   claim_verifier: "the claim check found no support for it in the evidence",
   question_not_claim: "it repeated the question instead of answering it",
+  contradicts_decision: "its verdict contradicted the independent check of the evidence",
 };
 const removalText = (reason?: string) =>
   REMOVAL_TEXT[String(reason || "")] || "it named a number or drug that is not in the evidence";

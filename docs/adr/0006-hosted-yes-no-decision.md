@@ -10,6 +10,7 @@ FreeRouter's Decisions API (`POST /v1/decisions`, model `fr-decider`) returns a 
 ## Decision
 - For a general yes/no question, `fr-decider` decides whether the evidence supports or refutes the question's claim. At probability 0.8 or more the verdict is yes or no; below that, or when it finds the evidence mixed or silent, the verdict is withheld and the answer says the evidence does not settle the question.
 - The local 7B still writes the whole answer. Its prompt is told the decision and how to begin.
+- When the written answer still opens with the opposite verdict (or with a verdict when the decision did not settle it), the model is asked once more with the decision stated, and the rewrite goes through the same grounding and claim checks. If it still contradicts the decision, the answer is withheld. The trace shows the first answer as a removed sentence with reason `contradicts_decision`, and `decision_check.repair` says `repaired` or `withheld` (story S-verdict-3, added 12 December 2026).
 - What leaves the machine: the question and up to six evidence passages (600 characters each), PHI-redacted. Questions that carry the patient chart, and evidence that includes chart passages, are not sent; the local model decides those alone.
 - If the call fails, the local model decides alone and `degraded_mode.decision` is set. Without a FreeRouter key the step is off, and the release stamp says `decision: off`.
 - The release stamp records the decision model and threshold; the trace records each decision as `decision.yes_no` with the model that answered.

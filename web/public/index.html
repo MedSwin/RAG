@@ -116,7 +116,7 @@
     const NAMES = {full: 'Full MedSwin', 'two-stage': 'Two-stage', naive: 'Naive RAG', all: 'Compare all'};
     const INTENDED_USE = 'Clinician decision support. It summarises retrieved evidence for a clinician to review. It is not a diagnosis, an order or a replacement for clinical judgement.';
     // Plain words for the checks that remove answer sentences (app/safety/grounding.py).
-    const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it'};
+    const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it', contradicts_decision: 'its verdict contradicted the independent check of the evidence'};
     const removalText = (reason) => REMOVAL_TEXT[String(reason || '')] || 'it named a number or drug that is not in the evidence';
     // The medication rules lead the answer text with these lines; they are drawn as an alert.
     const ALERT_LINE = /^(Medication rule alert:|MEDICATION CHECK INCOMPLETE:)/;

@@ -138,3 +138,56 @@ def test_text_agreement_reads_the_answer_lead():
     assert decision.text_agreement(decided, "Yes, it works.") is False
     assert decision.text_agreement(decided, "The trial found no effect.") is None
     assert decision.text_agreement({"status": "not_settled", "verdict": None}, "Yes, it works.") is False
+
+
+class Replies:
+    """A model that answers each request with the next reply in turn."""
+
+    backend = "openai_compat"
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.messages = []
+
+    async def call_llm(self, messages, **kwargs):
+        self.messages.append(messages)
+        return {"content": self.replies.pop(0)}
+
+
+def _reply(text):
+    return json.dumps({"answer": text, "exact_answer": "yes", "evidence_used": ["lit-1"], "insufficient_evidence": False})
+
+
+def _decided_no(monkeypatch):
+    async def fake(query, passages):
+        return {"status": "decided", "verdict": "no", "choice": "refutes", "probability": 0.9, "model": "fr-decider"}
+
+    monkeypatch.setattr(decision, "decide_yes_no", fake)
+
+
+def test_an_answer_that_contradicts_the_decision_is_rewritten_once_and_checked_again(decision_on, monkeypatch):
+    """Story S-verdict-3."""
+    _decided_no(monkeypatch)
+    client = Replies(_reply("Yes. Lithium slowed ALS progression [lit-1]."), _reply("No. Lithium did not slow ALS progression [lit-1]."))
+    _, provenance, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
+    assert len(client.messages) == 2
+    assert client.messages[1][-2]["role"] == "assistant" and "Begin the answer with 'No'" in client.messages[1][-1]["content"]
+    assert artifact.content.startswith("No.") and not artifact.abstained
+    assert artifact.decision_check["repair"] == "repaired" and artifact.decision_check["text_agrees"] is True
+    assert provenance.unsupported_claims[0]["reason"] == "contradicts_decision"
+
+
+def test_a_rewrite_that_still_contradicts_the_decision_is_withheld(decision_on, monkeypatch):
+    _decided_no(monkeypatch)
+    client = Replies(_reply("Yes. Lithium slowed ALS progression [lit-1]."), _reply("Yes, lithium works [lit-1]."))
+    _, provenance, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
+    assert artifact.abstained and "contradicted the independent check" in artifact.content
+    assert artifact.decision_check["repair"] == "withheld" and artifact.decision_check["text_agrees"] is None
+    assert [r["repaired"] for r in provenance.unsupported_claims if r["reason"] == "contradicts_decision"] == [False]
+
+
+def test_an_agreeing_answer_is_not_asked_twice(decision_on, monkeypatch):
+    _decided_no(monkeypatch)
+    client = Replies(_reply("No. Lithium did not slow ALS progression [lit-1]."))
+    _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
+    assert len(client.messages) == 1 and "repair" not in artifact.decision_check

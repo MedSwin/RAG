@@ -39,3 +39,23 @@ GUIDANCE = {
         "passages do show."
     ),
 }
+
+# Story S-verdict-3: the second request when the written answer contradicted the decision. The
+# model rewrites from the same passages; the answer is then grounded and claim-checked again.
+REPAIR = {
+    "yes": (
+        "Your answer contradicts the independent check, which judged that the evidence supports the "
+        "claim in the question. Write the answer again in the same JSON form. Begin the answer with "
+        "'Yes', then explain only what the passages show."
+    ),
+    "no": (
+        "Your answer contradicts the independent check, which judged that the evidence does not "
+        "support the claim in the question: the claim is false or not shown. Write the answer again "
+        "in the same JSON form. Begin the answer with 'No', then explain only what the passages show."
+    ),
+    None: (
+        "Your answer gives a verdict, but the independent check found that the passages do not "
+        "settle the question. Write the answer again in the same JSON form. Do not begin with 'Yes' "
+        "or 'No'. Say that the evidence shown does not settle it, then summarise what the passages show."
+    ),
+}

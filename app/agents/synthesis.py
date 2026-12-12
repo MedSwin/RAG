@@ -21,6 +21,7 @@ from app.schemas.facets import FacetCoverage
 from app.services.adapters.llm import LLMClient
 from app.services.medswin.governance import ensure_cds_language, lead_with_caution, redact_phi_text
 from app.services.prompts import answer as answer_prompt
+from app.services.prompts import decision as decision_prompt
 from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
 from app.safety.grounding import drop_questions, ground_answer, verify_answer
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 
 UNGROUNDED_ANSWER = (
     "No sentence of the model's answer was supported by the accepted evidence, so it was withheld."
+)
+# Story S-verdict-3: the written answer contradicted the independent evidence check twice.
+CONTRADICTED_ANSWER = (
+    "The written answer contradicted the independent check of the evidence and could not be "
+    "repaired, so it was withheld. Review the passages directly."
 )
 
 
@@ -248,6 +254,80 @@ class SynthesisAgent:
         )
         return rendered, provenance
 
+    async def _checked(
+        self, answer_data: Dict[str, Any], shown: List[CandidatePassage], query: str
+    ) -> tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Drop questions, keep only sentences grounded in the shown passages, then claim-check them.
+
+        Returns the answer, the removed sentences with their reasons, and the passage the claim
+        check matched for each kept sentence (story S-basis-3).
+        """
+        shown_texts = [passage.text or "" for passage in shown]
+        original_answer = str(answer_data.get("answer") or "").strip()
+        answer_data, questions = drop_questions(answer_data)
+        answer_data, report = ground_answer(answer_data, shown_texts, [query])
+        removed = questions + report.removed
+        if settings.CLAIM_VERIFIER_ENABLED and str(answer_data.get("answer") or "").strip():
+            verifier = get_verifier()
+            answer_data, unsupported = await asyncio.to_thread(
+                verify_answer, answer_data, shown_texts, verifier.support_and_sources, settings.CLAIM_VERIFIER_MIN_SUPPORT
+            )
+            removed = removed + unsupported
+        sentence_support: List[Dict[str, Any]] = []
+        matched = answer_data.pop("_matched_sources", None) if isinstance(answer_data, dict) else None
+        if matched:
+            answer_data["_matched_chunk_ids"] = list(
+                dict.fromkeys(shown[m["index"]].chunk_id for m in matched if 0 <= m["index"] < len(shown))
+            )
+            sentence_support = [
+                {"sentence": m["sentence"], "chunk_id": shown[m["index"]].chunk_id, "support": m["support"]}
+                for m in matched
+                if 0 <= m["index"] < len(shown)
+            ]
+        if original_answer and not str(answer_data.get("answer") or "").strip():
+            answer_data = {"answer": UNGROUNDED_ANSWER, "insufficient_evidence": True}
+            sentence_support = []
+        return answer_data, removed, sentence_support
+
+    async def _repair_verdict(
+        self,
+        messages: List[Dict[str, str]],
+        schema: Dict[str, Any],
+        first_reply: str,
+        decision: Dict[str, Any],
+        first: tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]],
+        shown: List[CandidatePassage],
+        query: str,
+    ) -> tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Story S-verdict-3: the written answer contradicts the decided verdict. Ask the model once
+        more, stating the verdict, and run the same grounding and claim checks on the rewrite. The
+        decision is far more often right than the 7B's own verdict (0.945 against 0.753 on the
+        balanced 200), so a text that still contradicts it is withheld rather than shown."""
+        contradicting = str(first[0].get("answer") or "")
+        retry = [
+            *messages,
+            {"role": "assistant", "content": first_reply},
+            {"role": "user", "content": decision_prompt.REPAIR[decision.get("verdict")]},
+        ]
+        repaired: Optional[tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]] = None
+        try:
+            response = await self.client.call_llm(retry, json_schema=schema)
+            answer_data = extract_json_object(str(response.get("content") or "").strip())
+        except Exception as exc:  # noqa: BLE001 - a failed rewrite is withheld below
+            logger.warning("Verdict repair failed: %s", type(exc).__name__)
+            answer_data = None
+        if isinstance(answer_data, dict) and str(answer_data.get("answer") or "").strip() and not answer_data.get("insufficient_evidence"):
+            repaired = await self._checked(answer_data, shown, query)
+        if repaired and not repaired[0].get("insufficient_evidence") and yes_no_decision.text_agreement(
+            decision, str(repaired[0].get("answer") or "")
+        ):
+            decision["repair"] = "repaired"
+            contradicted = {"sentence": contradicting[:500], "reason": "contradicts_decision", "repaired": True}
+            return repaired[0], [contradicted, *first[1], *repaired[1]], repaired[2]
+        decision["repair"] = "withheld"
+        contradicted = {"sentence": contradicting[:500], "reason": "contradicts_decision", "repaired": False}
+        return {"answer": CONTRADICTED_ANSWER, "insufficient_evidence": True}, [contradicted, *first[1]], []
+
     async def synthesize_with_artifact(
         self,
         query: str,
@@ -349,30 +429,15 @@ class SynthesisAgent:
                 for passage in evidence_bundle.passages
                 if shown_ids is None or passage.chunk_id in shown_ids
             ]
-            shown_texts = [passage.text or "" for passage in shown]
-            original_answer = str(answer_data.get("answer") or "").strip()
-            answer_data, questions = drop_questions(answer_data)
-            answer_data, report = ground_answer(answer_data, shown_texts, [query])
-            removed = questions + report.removed
-            if settings.CLAIM_VERIFIER_ENABLED and str(answer_data.get("answer") or "").strip():
-                verifier = get_verifier()
-                answer_data, unsupported = await asyncio.to_thread(
-                    verify_answer, answer_data, shown_texts, verifier.support_and_sources, settings.CLAIM_VERIFIER_MIN_SUPPORT
+            answer_data, removed, sentence_support = await self._checked(answer_data, shown, query)
+            if (
+                decision
+                and not answer_data.get("insufficient_evidence")
+                and yes_no_decision.text_agreement(decision, str(answer_data.get("answer") or "")) is False
+            ):
+                answer_data, removed, sentence_support = await self._repair_verdict(
+                    messages, schema, raw_content, decision, (answer_data, removed, sentence_support), shown, query
                 )
-                removed = removed + unsupported
-            matched = answer_data.pop("_matched_sources", None) if isinstance(answer_data, dict) else None
-            if matched:
-                answer_data["_matched_chunk_ids"] = list(
-                    dict.fromkeys(shown[m["index"]].chunk_id for m in matched if 0 <= m["index"] < len(shown))
-                )
-                sentence_support = [
-                    {"sentence": m["sentence"], "chunk_id": shown[m["index"]].chunk_id, "support": m["support"]}
-                    for m in matched
-                    if 0 <= m["index"] < len(shown)
-                ]
-            if original_answer and not str(answer_data.get("answer") or "").strip():
-                answer_data = {"answer": UNGROUNDED_ANSWER, "insufficient_evidence": True}
-                sentence_support = []
         rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids)
         provenance.unsupported_claims = removed
         ideal = " ".join(str(answer_data.get("ideal_answer") or answer_data.get("answer") or "").split()[:200]) if benchmark else None
@@ -385,7 +450,13 @@ class SynthesisAgent:
             abstained=bool(answer_data.get("insufficient_evidence", False)),
             premise_check=premise,
             decision_check=(
-                {**decision, "text_agrees": yes_no_decision.text_agreement(decision, str(answer_data.get("answer") or ""))}
+                {
+                    **decision,
+                    # A withheld answer has no verdict to agree with ("No sentence ..." is not a "no").
+                    "text_agrees": None
+                    if answer_data.get("insufficient_evidence")
+                    else yes_no_decision.text_agreement(decision, str(answer_data.get("answer") or "")),
+                }
                 if decision
                 else None
             ),

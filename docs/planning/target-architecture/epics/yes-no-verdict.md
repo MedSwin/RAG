@@ -12,9 +12,10 @@ Verify: run eval_quality.py on bioasq_yesno_balanced with the local 7B (label m7
 Depends on: S-verdict-1
 
 ## Story S-verdict-3: Repair answers whose text contradicts the decision
-Status: draft
+Status: ready
 Verify: on the m7b-yn200d rows where decision_text_agreement is false, the repaired answer text leads with the decided verdict and still passes the claim checks.
 Depends on: S-verdict-2
+The repair and its tests are written (12 December 2026); the story moves to built when S-verdict-2's run supplies the rows to verify it on.
 
 ## Story S-verdict-4: Decide patient-specific yes/no questions locally
 Status: draft
