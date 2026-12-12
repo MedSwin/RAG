@@ -9,3 +9,4 @@
 - 2026-12-12: General yes/no verdicts come from FreeRouter's fr-decider in production at probability 0.8 or more, else withheld; the local 7B writes the answer; no chart text leaves the machine (ADR 0006).
 - 2026-12-12: The web UI keeps Naive, Two-stage and Compare for clinicians, with Naive labelled ungated and Full the default.
 - 2026-12-12: A specialist claim's ceiling is MiniCheck support for it on its own passage, or the passage's text score when MiniCheck is off.
+- 2026-12-12: Raw chart passages from /retrieval/search and the storage routes go to operators only. Chat still reads the named patient's chart and shows the chart passages it cites. Assumption, reversible: no care-team check exists, so any clinician in the organisation can ask chat about any patient (API audit F-10).

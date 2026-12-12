@@ -35,7 +35,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-07 | 422 bodies echo the full input, including PHI | Fixed (4e4cc82) |
 | F-08 | No admission control or deadline on chat and CDS calls | Open: epic request-budget |
 | F-09 | CDS feedback is not idempotent | Fixed: one row per clinician, card, outcome and time; replays not counted; 100 items per body |
-| F-10 | Chart text returned to clinicians by retrieval search | Open |
+| F-10 | Chart text returned to clinicians by retrieval search | Fixed: operators only, as on storage routes; no care-team check exists (decisions.md) |
 | F-11 | `/storage/stats` returns the shared index manifest | Fixed: operators only |
 | F-12 | Embedding refresh needs no operator role | Fixed: operator only, one per organisation at a time; still runs inside the request |
 | F-13 | Inconsistent error bodies and wrong status codes | Open: story S-api-5 |

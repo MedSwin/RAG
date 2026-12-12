@@ -167,3 +167,29 @@ def test_a_replayed_cds_feedback_is_stored_and_counted_once(monkeypatch):
     assert len(stored) == 2
     too_many = {"feedback": [item] * 101}
     assert client.post("/cds-services/medswin-evidence/feedback", json=too_many, headers=headers).status_code == 422
+
+
+def test_retrieval_search_gives_chart_passages_to_operators_only(monkeypatch):
+    """F-10: storage routes hid chart text from clinicians but retrieval search returned it."""
+    from app.api.v1.endpoints import retrieval
+
+    seen = []
+
+    async def _search(request):
+        seen.append(request.patient_id)
+        return retrieval.RetrievalResponse(query="q", org_id="org-a", documents=[], total_documents=0, retrieval_time=0.0, used_reranking=False)
+
+    monkeypatch.setattr(retrieval, "_search", _search)
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+    app.include_router(retrieval.router, prefix="/api/v1/retrieval")
+    client = TestClient(app)
+    clinician = _auth(monkeypatch, "clinician")
+    chart = {"query": "creatinine", "org_id": "org-a", "patient_id": "pt-1", "source_type": "EMR"}
+    assert client.post("/api/v1/retrieval/search", json=chart, headers=clinician).status_code == 403
+    general = {"query": "metformin", "org_id": "org-a", "patient_id": "pt-1"}
+    assert client.post("/api/v1/retrieval/search", json=general, headers=clinician).status_code == 200
+    assert seen == [None]
+    operator = _auth(monkeypatch, "operator")
+    assert client.post("/api/v1/retrieval/search", json=chart, headers=operator).status_code == 200
+    assert seen == [None, "pt-1"]

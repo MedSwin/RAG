@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from app.api.tenant import bind_body_org, bind_org
+from app.api.tenant import bind_body_org, bind_org, require_operator
 from app.core.config import settings
 from app.core.indexing.hnsw import HNSWIndexBuilder
 from app.retrieval.dense import DenseRetriever
@@ -182,10 +182,33 @@ async def _search(request: QueryRequest) -> RetrievalResponse:
             await reranker_client.close()
 
 
+def _without_chart_for_clinicians(request: QueryRequest, http_request: Request) -> QueryRequest:
+    """Raw chart passages go to operators only, as on the storage routes (API audit F-10).
+
+    This route is a developer tool: the clinician UI does not call it. Chat still reads the named
+    patient's chart to answer, and shows the chart passages it cites.
+    """
+    try:
+        require_operator(http_request)
+        return request
+    except HTTPException:
+        pass
+    constraints = request.constraints or {}
+    asks_for_chart = (
+        request.source_type == SourceType.EMR
+        or str(constraints.get("source_policy") or "").upper() in ("EMR", "EMR_ONLY")
+        or constraints.get("patient_scope_only") is True
+    )
+    if asks_for_chart:
+        raise HTTPException(status_code=403, detail="Chart passages are returned to operators only; ask through chat with the patient")
+    return request.model_copy(update={"patient_id": None})
+
+
 @router.post("/search", response_model=RetrievalResponse)
 async def search_documents(request: QueryRequest, http_request: Request):
     """Search one organization's active ANN corpus and optionally rerank it."""
     request = bind_body_org(http_request, request)
+    request = _without_chart_for_clinicians(request, http_request)
     try:
         return await _search(request)
     except HTTPException:
