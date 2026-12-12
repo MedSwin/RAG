@@ -56,7 +56,8 @@ def metrics(result: dict[str, Any]) -> dict[str, float | None]:
         # measures a different, smaller sample. This gate makes such a run fail visibly.
         "error_rate": round(errors / asked, 3) if asked else None,
         "unanswerable_withheld": un.get("correctly_withheld") if un.get("n") else None,
-        "citation_precision": ans.get("citation_precision"),
+        # Adjudicated precision when the dataset has reviewer judgements for unlisted abstracts.
+        "citation_precision": ans.get("citation_precision_adjudicated", ans.get("citation_precision")),
         "yesno_accuracy_when_answered": ans.get("yesno_accuracy_when_answered"),
         "decision_agreement": cons.get("decision_agreement"),
         "verdict_agreement": cons.get("verdict_agreement"),

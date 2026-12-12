@@ -149,3 +149,14 @@ def test_checkpoint_counts_errored_rows_so_the_partial_file_is_kept(tmp_path):
     ckpt.run("a", lambda: {"answer": "yes"})
     ckpt.run("b", lambda: {"error": "503"})
     assert ckpt.errored == 1
+
+
+def test_adjudicated_citations_count_only_in_the_adjudicated_precision(monkeypatch):
+    eq = _eval_module()
+    monkeypatch.setattr(eq, "ADJUDICATED", {"q": {"2"}})
+    rows = [{"query": "q", "abstained": False, "wall_s": 1, "removed_sentences": 0, "n_citations": 3,
+             "cited_in_gold": 1, "cited_relevant": 2, "gold_in_top10": True, "gold_recall_at10": 1}]
+    s = eq.summarise(rows, "answerable")
+    assert s["citation_precision"] == 0.333 and s["citation_precision_adjudicated"] == 0.667
+    result = {"answerable": s}
+    assert g.metrics(result)["citation_precision"] == 0.667

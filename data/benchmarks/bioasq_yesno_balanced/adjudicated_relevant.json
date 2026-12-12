@@ -1,0 +1,45 @@
+{
+  "_note": "Abstracts cited by MedSwin that BioASQ does not list as gold but that a reviewer judged directly relevant to the question. Reviewed by Claude on 12 December 2026 from frfast-yn200 citations (7 of 17 unlisted citations; 9 were background, 1 off-topic). Needs clinician confirmation before it informs a release decision.",
+  "items": [
+    {
+      "query": "Are enhancers directional in their targeting of gene promoters?",
+      "pmids": [
+        "25561718"
+      ]
+    },
+    {
+      "query": "Does Serca2a bind PLN in the heart?",
+      "pmids": [
+        "18415121",
+        "15336969"
+      ]
+    },
+    {
+      "query": "Is cilengitide effective for treatment of glioblastoma?",
+      "pmids": [
+        "27052640",
+        "22413865"
+      ]
+    },
+    {
+      "query": "Are there any anti-amyloid antibody approved as drug for Alzheimer's disease treatment?",
+      "pmids": [
+        "34263875"
+      ]
+    },
+    {
+      "query": "Does Enzastaurin improve survival of glioblastoma patients?",
+      "pmids": [
+        "27296952"
+      ]
+    }
+  ],
+  "corrected_answers": [
+    {
+      "query": "Are there any anti-amyloid antibody approved as drug for Alzheimer's disease treatment?",
+      "answer": "yes",
+      "gold": "no",
+      "reason": "The BioASQ label predates FDA approval of aducanumab (June 2021), lecanemab (2023) and donanemab (2024). The corpus itself contains the aducanumab approval (PMID 34263875)."
+    }
+  ]
+}

@@ -227,3 +227,35 @@ records the measurement (ECE 0.010, Brier 0.025 on 8,713 pairs). The store count
 identity with ECE at most 0.05 as calibrated, so the flag now appears only when calibration is
 genuinely missing. Gate thresholds are unchanged. BioASQ labels are incomplete, so measured
 relevance is a lower bound.
+
+## Citation precision is limited by BioASQ's gold lists (12 December 2026)
+
+frfast-yn200 failed the citation-precision gate at 0.928: 277 of 294 citations were BioASQ gold
+documents. All 17 others were reviewed (by Claude, from the first 700 characters of each abstract):
+
+| Judgement | Count | Example |
+|---|---|---|
+| Directly relevant | 7 | The FDA's 2021 aducanumab approval, cited for the anti-amyloid antibody question |
+| Related background | 9 | A review of IBD therapies, cited for "Is tofacitinib a JAK inhibitor?" |
+| Off-topic | 1 | A circular-RNA cancer review, cited for long noncoding RNAs in adipogenesis |
+
+Counting only the directly relevant ones, precision is 0.966; counting background as well, 0.997.
+The seven are listed in `data/benchmarks/bioasq_yesno_balanced/adjudicated_relevant.json`. The eval
+now reports `citation_precision` (gold only) and `citation_precision_adjudicated`, and the gate uses
+the adjudicated figure when a dataset has one. The judgements need clinician confirmation before a
+release decision rests on them.
+
+The same file corrects one out-of-date gold answer. BioASQ says no anti-amyloid antibody is approved
+for Alzheimer's disease; aducanumab (2021), lecanemab (2023) and donanemab (2024) were. fr-fast
+answered yes, citing the approval, and had been scored wrong.
+
+## Query normalisation barely affects decisions (12 December 2026)
+
+The normalising model's output (terms, abbreviations, medications, hints) is never used for
+retrieval. On factual questions it is discarded entirely. On clinical questions its facets merge
+into the gate's: across 360 clinical traces they added optional facets in 132 and raised the
+evidence-quality threshold in 42. Yet it is the slowest stage (open gap G13).
+
+Two of its effects were unsafe and are removed: a model facet could replace a required facet's
+source policy (so any passage could satisfy the safety facet), and the model chose the clinical
+scope recorded in the audit trail. Both now come from policy and configuration.

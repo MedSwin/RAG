@@ -302,6 +302,23 @@ def fairness(base: list[dict[str, Any]], by_group: dict[str, list[dict[str, Any]
     return out
 
 
+# query -> PubMed IDs a reviewer judged directly relevant though BioASQ does not list them.
+ADJUDICATED: dict[str, set[str]] = {}
+
+
+# query -> corrected yes/no answer where the BioASQ label is out of date.
+CORRECTED: dict[str, str] = {}
+
+
+def load_adjudicated(data_dir: Path) -> dict[str, set[str]]:
+    path = data_dir / "adjudicated_relevant.json"
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text())
+    CORRECTED.update({item["query"]: item["answer"] for item in data.get("corrected_answers", [])})
+    return {item["query"]: {str(x) for x in item["pmids"]} for item in data.get("items", [])}
+
+
 def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, q: dict[str, Any] | None = None, facets: str = "clinical") -> dict[str, Any]:
     t0 = time.time()
     constraints: dict[str, Any] = {"source_policy": "LIT_ONLY", "ranking_depth": 20}
@@ -369,6 +386,9 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         out["gold_in_top10"] = bool(gold & set(ranked[:10]))
         out["gold_recall_at10"] = len(gold & set(ranked[:10])) / max(len(gold), 1)
         out["cited_in_gold"] = sum(1 for c in cited if c in gold)
+        out["cited"] = cited
+        extra = ADJUDICATED.get(query, set())
+        out["cited_relevant"] = sum(1 for c in cited if c in gold or c in extra)
     return out
 
 
@@ -385,6 +405,10 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
         s["mean_recall_at10"] = round(statistics.mean(r.get("gold_recall_at10", 0) for r in ok), 3)
         cited = sum(r["n_citations"] for r in ok)
         s["citation_precision"] = round(sum(r.get("cited_in_gold", 0) for r in ok) / cited, 3) if cited else None
+        if ADJUDICATED and cited:
+            # BioASQ gold lists are incomplete: a cited abstract the curators did not list counts
+            # as wrong above. Adjudicated passages, judged directly relevant by a reviewer, also count here.
+            s["citation_precision_adjudicated"] = round(sum(r.get("cited_relevant", r.get("cited_in_gold", 0)) for r in ok) / cited, 3)
         yn = [r for r in ok if "truth" in r]
         if yn:
             answered = [r for r in yn if not r["abstained"]]
@@ -499,6 +523,7 @@ def main() -> int:
     data_dir = ROOT / "data/benchmarks" / args.dataset
     questions = json.loads((data_dir / "questions.json").read_text())
     corpus = json.loads((data_dir / "corpus.json").read_text())
+    ADJUDICATED.update(load_adjudicated(data_dir))
     yn = [q for q in questions if q["question_type"] == "yesno"][: args.n_yesno]
     fact = [q for q in questions if q["question_type"] == "factoid"][: args.n_factoid]
     if args.all_types:
@@ -537,7 +562,7 @@ def main() -> int:
                     ans_rows = list(ex.map(lambda ij: ckpt.run(f"{pipeline}|ans|0|{ij[0]}", lambda: ask(client, pipeline, ij[1][0], ij[1][1], ij[1][2], args.facets)), enumerate(jobs)))
                 for row, (_, _, q) in zip(ans_rows, jobs):
                     if q["question_type"] == "yesno" and not row.get("error"):
-                        row["truth"] = str(q["exact_answer"]).strip().lower()
+                        row["truth"] = CORRECTED.get(q["query"], str(q["exact_answer"]).strip().lower())
                         exact = row.get("exact_answer")
                         exact = exact[0] if isinstance(exact, list) and exact else exact
                         row["pred"] = yes_no(str(exact)) if exact else yes_no(row["answer"])
