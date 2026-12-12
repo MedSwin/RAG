@@ -126,3 +126,16 @@ def test_a_system_failure_is_an_error_with_its_cause():
     assert telemetry.reason_class("No evidence has been loaded for this organisation, so nothing was searched.") == "no_evidence_loaded"
     assert telemetry.reason_class("The evidence search failed, so no evidence was read.") == "error"
     assert telemetry.reason_class("The evidence check did not finish within the time allowed, so no answer is given.") == "deadline"
+
+
+def test_the_last_proven_backup_is_reported(tmp_path, monkeypatch):
+    import json as _json
+
+    from app.core import telemetry
+    from app.core.config import settings
+
+    status = tmp_path / "last_success.json"
+    monkeypatch.setattr(settings, "BACKUP_STATUS_FILE", str(status))
+    assert "medswin_backup_last_success" not in telemetry.render()
+    status.write_text(_json.dumps({"folder": "backups/medswin-x", "at": "2026-12-12T02:30:05Z"}))
+    assert "medswin_backup_last_success_timestamp_seconds 1797042605" in telemetry.render()

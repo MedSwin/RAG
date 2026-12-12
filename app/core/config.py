@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     # Trace exports (story S-record-3) are sealed with HMAC-SHA256 when this is set; a reviewer
     # checks the seal with scripts/review_trace.py --key-env. Keep it out of the repository.
     TRACE_EXPORT_SIGNING_KEY: Optional[str] = None
+    # Written by scripts/nightly_backup.sh after a backup restores intact; /metrics reports its time.
+    BACKUP_STATUS_FILE: str = "backups/last_success.json"
+    # Run scripts/nightly_backup.sh from the API once every BACKUP_EVERY_HOURS (app/core/backup_schedule.py).
+    BACKUP_DAILY: bool = False
+    BACKUP_EVERY_HOURS: float = 24.0
     CLOUD_PROVIDER: str = "bedrock"
     AWS_BEDROCK_REGION: str = "ap-southeast-2"
     AWS_BEDROCK_RERANK_REGION: str = "us-east-1"

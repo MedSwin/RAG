@@ -177,6 +177,7 @@ def render() -> str:
             lines.append(f'medswin_removed_sentences_total{{pipeline="{pipeline}",reason="{reason}"}} {count}')
     lines += _qualification_lines()
     lines += _canary_lines()
+    lines += _backup_lines()
     return "\n".join(lines) + "\n"
 
 
@@ -199,6 +200,23 @@ def _canary_lines() -> List[str]:
         "# HELP medswin_canary_age_seconds Seconds since the latest drift canary ran.",
         "# TYPE medswin_canary_age_seconds gauge",
         f"medswin_canary_age_seconds {age:.0f}",
+    ]
+
+
+def _backup_lines() -> List[str]:
+    """The last nightly backup that was proven to restore (scripts/nightly_backup.sh). Alert when stale."""
+    path = Path(settings.BACKUP_STATUS_FILE)
+    path = path if path.is_absolute() else Path(__file__).resolve().parents[2] / path
+    try:
+        at = datetime.fromisoformat(json.loads(path.read_text(encoding="utf-8"))["at"].replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+    except Exception:  # noqa: BLE001 - no backup has succeeded yet, or the file is unreadable: no series
+        return []
+    return [
+        "# HELP medswin_backup_last_success_timestamp_seconds When the last backup proven to restore with its audit chain intact finished.",
+        "# TYPE medswin_backup_last_success_timestamp_seconds gauge",
+        f"medswin_backup_last_success_timestamp_seconds {at.timestamp():.0f}",
     ]
 
 

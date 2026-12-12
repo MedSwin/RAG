@@ -217,10 +217,21 @@ async def lifespan(app: FastAPI):
     else:
         asyncio.create_task(preload_datasets())
 
+    backup_task = None
+    if settings.BACKUP_DAILY:
+        from app.core import backup_schedule
+
+        status = Path(settings.BACKUP_STATUS_FILE)
+        status = status if status.is_absolute() else backup_schedule.ROOT / status
+        backup_task = asyncio.create_task(backup_schedule.run_daily(status, settings.BACKUP_EVERY_HOURS))
+        logger.info("Daily database backup scheduled every %.0f h", settings.BACKUP_EVERY_HOURS)
+
     try:
         yield
     finally:
         logger.info("Shutting down RAG application...")
+        if backup_task is not None:
+            backup_task.cancel()
         await _cleanup_endpoint_runtimes()
         try:
             from app.api.v1.endpoints.storage import cleanup_storage_service
