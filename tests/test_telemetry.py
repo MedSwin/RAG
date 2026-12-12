@@ -53,3 +53,17 @@ def test_feedback_counts_use_only_published_labels():
     assert 'medswin_cds_feedback_total{outcome="accepted",reason="none"} 1' in text
     assert 'medswin_cds_feedback_total{outcome="other",reason="none"} 1' in text
     assert "made-up-code" not in text
+
+
+def test_drift_signals_count_evidence_strength_and_removed_sentences():
+    from app.core import telemetry
+
+    telemetry.reset()
+    telemetry.record_quality("two-stage", 0.95, [{"reason": "claim_verifier"}, {"numbers": ["5 mg"]}, {"reason": "made-up"}])
+    telemetry.record_quality("two-stage", 0.2, None)
+    text = telemetry.render()
+    assert 'medswin_top_evidence_score_bucket{pipeline="two-stage",le="0.3"} 1' in text
+    assert 'medswin_top_evidence_score_count{pipeline="two-stage"} 2' in text
+    assert 'medswin_removed_sentences_total{pipeline="two-stage",reason="claim_verifier"} 1' in text
+    assert 'medswin_removed_sentences_total{pipeline="two-stage",reason="unsupported_number_or_drug"} 2' in text
+    telemetry.reset()

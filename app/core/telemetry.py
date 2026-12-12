@@ -24,6 +24,14 @@ _BUCKETS = (1000.0, 5000.0, 15000.0, 30000.0, 60000.0, 120000.0)
 _LATENCY_BUCKETS: Dict[Tuple[str, float], int] = {}
 _DEGRADED: Dict[Tuple[str, str], int] = {}
 _FEEDBACK: Dict[Tuple[str, str], int] = {}
+# Drift signals. A shift in the corpus, the question mix or the model shows here before it shows
+# in clinician feedback: weaker top evidence, or more answer sentences removed by the checks.
+_SCORE_BUCKETS = (0.1, 0.3, 0.5, 0.7, 0.9)
+_SCORE_HIST: Dict[Tuple[str, float], int] = {}
+_SCORE_COUNT: Dict[str, int] = {}
+_SCORE_SUM: Dict[str, float] = {}
+_REMOVAL_REASONS = ("claim_verifier", "question_not_claim", "unsupported_number_or_drug")
+_REMOVED: Dict[Tuple[str, str], int] = {}
 # Label values come only from these sets. A client sends the outcome and override code, so any
 # other value is counted as "other" rather than becoming a new series.
 _FEEDBACK_OUTCOMES = ("accepted", "overridden")
@@ -69,6 +77,22 @@ def record(pipeline: str, outcome: str, reason: str | None, latency_ms: float, d
                 _LATENCY_BUCKETS[(pipeline, bound)] = _LATENCY_BUCKETS.get((pipeline, bound), 0) + 1
 
 
+def record_quality(pipeline: str, top_score: float | None, removed: list | None) -> None:
+    """Count the drift signals for one answered or withheld request."""
+    with _LOCK:
+        if top_score is not None:
+            score = max(0.0, min(1.0, float(top_score)))
+            _SCORE_COUNT[pipeline] = _SCORE_COUNT.get(pipeline, 0) + 1
+            _SCORE_SUM[pipeline] = _SCORE_SUM.get(pipeline, 0.0) + score
+            for bound in _SCORE_BUCKETS:
+                if score <= bound:
+                    _SCORE_HIST[(pipeline, bound)] = _SCORE_HIST.get((pipeline, bound), 0) + 1
+        for item in removed or []:
+            reason = str((item or {}).get("reason") or "unsupported_number_or_drug")
+            reason = reason if reason in _REMOVAL_REASONS else "unsupported_number_or_drug"
+            _REMOVED[(pipeline, reason)] = _REMOVED.get((pipeline, reason), 0) + 1
+
+
 def record_feedback(outcome: str | None, override_code: str | None) -> None:
     """Count one clinician response to a card: the override rate is the post-market signal."""
     outcome_label = outcome if outcome in _FEEDBACK_OUTCOMES else "other"
@@ -88,6 +112,10 @@ def reset() -> None:
         _LATENCY_BUCKETS.clear()
         _DEGRADED.clear()
         _FEEDBACK.clear()
+        _SCORE_HIST.clear()
+        _SCORE_COUNT.clear()
+        _SCORE_SUM.clear()
+        _REMOVED.clear()
 
 
 def render() -> str:
@@ -124,6 +152,25 @@ def render() -> str:
         ]
         for (outcome, reason), count in sorted(_FEEDBACK.items()):
             lines.append(f'medswin_cds_feedback_total{{outcome="{outcome}",reason="{reason}"}} {count}')
+        lines += [
+            "# HELP medswin_top_evidence_score Best calibrated reranker score among the passages of each request.",
+            "# TYPE medswin_top_evidence_score histogram",
+        ]
+        for pipeline in sorted(_SCORE_COUNT):
+            for bound in _SCORE_BUCKETS:
+                lines.append(
+                    f'medswin_top_evidence_score_bucket{{pipeline="{pipeline}",le="{bound:g}"}} '
+                    f"{_SCORE_HIST.get((pipeline, bound), 0)}"
+                )
+            lines.append(f'medswin_top_evidence_score_bucket{{pipeline="{pipeline}",le="+Inf"}} {_SCORE_COUNT[pipeline]}')
+            lines.append(f'medswin_top_evidence_score_sum{{pipeline="{pipeline}"}} {_SCORE_SUM[pipeline]:.3f}')
+            lines.append(f'medswin_top_evidence_score_count{{pipeline="{pipeline}"}} {_SCORE_COUNT[pipeline]}')
+        lines += [
+            "# HELP medswin_removed_sentences_total Answer sentences removed before the clinician saw them, by check.",
+            "# TYPE medswin_removed_sentences_total counter",
+        ]
+        for (pipeline, reason), count in sorted(_REMOVED.items()):
+            lines.append(f'medswin_removed_sentences_total{{pipeline="{pipeline}",reason="{reason}"}} {count}')
     return "\n".join(lines) + "\n"
 
 

@@ -307,6 +307,9 @@ def test_full_cdss_workflow_and_agentic_control_plane_end_to_end(monkeypatch):
     secret = "e2e-clinical-secret"
     monkeypatch.setattr(settings, "CLOUD_MODE", True)
     monkeypatch.setattr(settings, "CLOUD_PROVIDER", "bedrock")
+    # The simulated deployment must not depend on the developer's .env.
+    monkeypatch.setattr(settings, "GENERATION_BACKEND", None)
+    monkeypatch.delenv("GENERATION_BACKEND", raising=False)
     monkeypatch.setattr(settings, "AWS_BEDROCK_REGION", "ap-southeast-2")
     monkeypatch.setattr(settings, "BEDROCK_CHAT_MODEL", "global.openai.gpt-6-luna")
     monkeypatch.setattr(settings, "BEDROCK_EMBED_MODEL", "global.cohere.embed-v4:0")

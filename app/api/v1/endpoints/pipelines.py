@@ -161,6 +161,13 @@ async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatRespo
         (time.perf_counter() - started) * 1000.0,
         degraded=getattr(response, "degraded_mode", None),
     )
+    passages = (response.evidence_bundle.passages if response.evidence_bundle else None) or []
+    scores = [p.calibrated_score for p in passages if p.calibrated_score is not None]
+    telemetry.record_quality(
+        pipeline.value,
+        max(scores) if scores else None,
+        (response.answer_provenance.unsupported_claims if response.answer_provenance else None),
+    )
     response.release = telemetry.release_stamp()
     response.basis = build_basis(response, request.query, patient_used=bool(request.patient_id))
     return response
