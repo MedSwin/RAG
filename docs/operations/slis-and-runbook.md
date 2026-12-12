@@ -37,7 +37,7 @@ A rise in `reason="error"` or `flag="error"` means requests are failing inside t
 3. Exit 2 is the alert (a measure left its band), exit 1 means the canary could not run. The report goes to `artifacts/canary/latest.json`, and `/metrics` shows `medswin_canary_in_band` (1 or 0) and `medswin_canary_age_seconds`. Alert when `medswin_canary_in_band == 0`, or when the age passes twice the schedule interval.
 4. On an alert, compare `/health` and a trace's release stamp with the baseline's: a changed `index`, `models_hash` or `generator` explains most drops. If the change was deliberate, record a new baseline; if not, roll back.
 
-On 12 December 2026 the canary ran against the evaluation API: the same index was in band (evidence drop 0.0, overlap 1.0 on 16 questions), and another organisation's index raised the alert (drop 0.87, overlap 0).
+On 12 December 2026 the canary ran against the evaluation API: the same index was in band (evidence drop 0.0, overlap 1.0 on 16 questions), and another organisation's index raised the alert (drop 0.87, overlap 0). Later that day the measures were changed to count per question (mean absolute change in evidence, share of questions whose abstention flipped), so opposite changes no longer cancel out, and chat requests are sent as the token's user.
 
 ## Not covered
 

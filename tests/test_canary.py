@@ -49,7 +49,7 @@ def test_a_swapped_index_leaves_the_band_and_raises_the_alert(tmp_path, capsys):
     assert run(tmp_path, api("swapped"), "--baseline", baseline) == 2
     report = json.loads((tmp_path / "latest.json").read_text())
     assert report["in_band"] is False
-    assert set(report["out_of_band"]) == {"evidence_drop", "retrieval_overlap"}
+    assert set(report["out_of_band"]) == {"evidence_change", "retrieval_overlap"}
     assert "CANARY ALERT" in capsys.readouterr().err
 
 
@@ -87,3 +87,32 @@ def test_a_report_without_a_time_zone_does_not_break_the_metrics_page(tmp_path, 
     report.write_text('{"at": "2026-12-12T09:00:00", "in_band": true}', encoding="utf-8")
     monkeypatch.setattr(settings, "CANARY_REPORT_FILE", str(report))
     assert "medswin_canary_in_band 1" in telemetry.render()
+
+
+def test_opposite_changes_do_not_cancel_out():
+    """Review finding: four questions newly withheld and four newly answered netted to zero."""
+    bands = json.loads((ROOT / "docs" / "canary" / "bands.json").read_text())
+    base = [{"id": i, "top10": ["a"], "best": 0.5, "abstained": i < 4, "verdict": None} for i in range(8)]
+    now = [{"id": i, "top10": ["a"], "best": 0.5 + (0.3 if i % 2 else -0.3), "abstained": i >= 4, "verdict": None} for i in range(8)]
+    result = canary.compare(now, {"rows": base}, bands)
+    assert result["measures"]["abstention_change"] == 1.0 and result["measures"]["evidence_change"] == 0.3
+    assert set(result["out_of_band"]) == {"abstention_change", "evidence_change"}
+
+
+def test_answers_are_asked_as_the_tokens_user(tmp_path, monkeypatch):
+    """Review finding: a fixed user_id of 'canary' was refused (403) whenever auth was on."""
+    import base64
+
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("/retrieval/search"):
+            return httpx.Response(200, json={"documents": [{"chunk_id": "c", "rerank_score": 0.9}]})
+        seen.append(body["user_id"])
+        return httpx.Response(200, json={"answer_artifact": {"abstained": False, "decision_check": {"verdict": "yes"}}})
+
+    claims = base64.urlsafe_b64encode(json.dumps({"sub": "ops-canary"}).encode()).rstrip(b"=").decode()
+    monkeypatch.setenv("CANARY_TOKEN", f"e30.{claims}.sig")
+    run(tmp_path, httpx.MockTransport(handler), "--answers", "--token-env", "CANARY_TOKEN", "--record", str(tmp_path / "b.json"))
+    assert seen and set(seen) == {"ops-canary"}

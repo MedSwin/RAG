@@ -11,15 +11,19 @@ generation). With --answers it is also asked through the two-stage pipeline (wit
 the yes/no verdict). The check compares each question with its own baseline, so a question that was
 always hard does not hide a change:
 
-- evidence_drop: mean fall in the best reranker probability;
+- evidence_change: mean absolute change in the best reranker probability per question;
 - retrieval_overlap: share of questions whose top 10 keeps at least half of its baseline passages;
-- abstention_change: change in the share of questions withheld (--answers);
+- abstention_change: share of questions withheld in one run and answered in the other (--answers);
 - verdict_agreement: share of questions answered both times with the same verdict (--answers).
 
 Bands are in docs/canary/bands.json. The report is written to CANARY_REPORT_FILE, where /metrics
 reads it (medswin_canary_in_band, medswin_canary_age_seconds). Exit 0 in band, 2 out of band (the
 alert), 1 when the canary could not run (more than a fifth of its requests failed).
-A token for an API with auth on is read from the environment variable named by --token-env.
+Each measure counts changes per question, so four questions newly withheld and four newly answered
+show as movement rather than cancelling out.
+
+A token for an API with auth on is read from the environment variable named by --token-env. The
+chat requests are sent as the token's user (the API refuses any other), or as --user.
 """
 
 from __future__ import annotations
@@ -57,7 +61,19 @@ def verdict_of(artifact: dict[str, Any]) -> Optional[str]:
     return "yes" if text.startswith("yes") else "no" if text.startswith("no") else None
 
 
-def observe(client: httpx.Client, question: dict[str, Any], org: str, answers: bool) -> dict[str, Any]:
+def token_subject(token: str) -> Optional[str]:
+    """The `sub` of a JWT, read without checking the signature (the API checks it)."""
+    import base64
+
+    try:
+        body = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        return str(claims.get("sub") or "").strip() or None
+    except (IndexError, ValueError):
+        return None
+
+
+def observe(client: httpx.Client, question: dict[str, Any], org: str, answers: bool, user: str = "canary") -> dict[str, Any]:
     row: dict[str, Any] = {"id": question["id"], "query": question["query"]}
     try:
         found = _post(client, "/api/v1/retrieval/search", {"query": question["query"], "org_id": org, "top_k": 10, "final_top_k": 10, "use_reranking": True})
@@ -68,7 +84,7 @@ def observe(client: httpx.Client, question: dict[str, Any], org: str, answers: b
             reply = _post(
                 client,
                 "/api/v1/pipelines/two-stage/chat",
-                {"query": question["query"], "org_id": org, "user_id": "canary", "session_id": f"canary-{question['id']}"},
+                {"query": question["query"], "org_id": org, "user_id": user, "session_id": f"canary-{question['id']}"},
             )
             artifact = reply.get("answer_artifact") or {}
             row["abstained"] = bool(artifact.get("abstained")) or (reply.get("policy_decision") or {}).get("action") == "insufficient_evidence"
@@ -82,18 +98,18 @@ def observe(client: httpx.Client, question: dict[str, Any], org: str, answers: b
 def compare(rows: list[dict[str, Any]], baseline: dict[str, Any], bands: dict[str, float]) -> dict[str, Any]:
     before = {r["id"]: r for r in baseline.get("rows") or [] if "error" not in r}
     pairs = [(before[r["id"]], r) for r in rows if "error" not in r and r["id"] in before]
-    measures: dict[str, Optional[float]] = {"evidence_drop": None, "retrieval_overlap": None, "abstention_change": None, "verdict_agreement": None}
+    measures: dict[str, Optional[float]] = {"evidence_change": None, "retrieval_overlap": None, "abstention_change": None, "verdict_agreement": None}
     if pairs:
-        measures["evidence_drop"] = round(sum(b["best"] - a["best"] for b, a in pairs) / len(pairs), 4)
+        measures["evidence_change"] = round(sum(abs(b["best"] - a["best"]) for b, a in pairs) / len(pairs), 4)
         kept = [len(set(b["top10"]) & set(a["top10"])) >= max(1, len(b["top10"])) / 2 for b, a in pairs if b["top10"]]
         measures["retrieval_overlap"] = round(sum(kept) / len(kept), 4) if kept else None
         asked = [(b, a) for b, a in pairs if "abstained" in b and "abstained" in a]
         if asked:
-            measures["abstention_change"] = round(abs(sum(a["abstained"] for _, a in asked) - sum(b["abstained"] for b, _ in asked)) / len(asked), 4)
+            measures["abstention_change"] = round(sum(bool(b["abstained"]) != bool(a["abstained"]) for b, a in asked) / len(asked), 4)
             both = [(b, a) for b, a in asked if b.get("verdict") and a.get("verdict")]
             measures["verdict_agreement"] = round(sum(b["verdict"] == a["verdict"] for b, a in both) / len(both), 4) if both else None
     limits = {
-        "evidence_drop": ("max", bands["evidence_drop_max"]),
+        "evidence_change": ("max", bands.get("evidence_change_max", bands.get("evidence_drop_max"))),
         "retrieval_overlap": ("min", bands["retrieval_overlap_min"]),
         "abstention_change": ("max", bands["abstention_change_max"]),
         "verdict_agreement": ("min", bands["verdict_agreement_min"]),
@@ -113,6 +129,7 @@ def main(argv: Optional[list[str]] = None, transport: Optional[httpx.BaseTranspo
     ap.add_argument("--answers", action="store_true", help="also ask through the two-stage pipeline")
     ap.add_argument("--bands", default=str(ROOT / "docs" / "canary" / "bands.json"))
     ap.add_argument("--token-env", default=None, help="name of the environment variable holding a bearer token")
+    ap.add_argument("--user", default=None, help="user for chat requests; default the token's sub, else 'canary'")
     ap.add_argument("--timeout", type=float, default=900.0)
     ap.add_argument("--report", default=None, help="default: CANARY_REPORT_FILE")
     mode = ap.add_mutually_exclusive_group(required=True)
@@ -121,9 +138,11 @@ def main(argv: Optional[list[str]] = None, transport: Optional[httpx.BaseTranspo
     args = ap.parse_args(argv)
 
     questions = json.loads(Path(args.questions).read_text(encoding="utf-8"))["questions"]
-    headers = {"Authorization": f"Bearer {os.environ[args.token_env]}"} if args.token_env else {}
+    token = os.environ[args.token_env] if args.token_env else None
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    user = args.user or (token_subject(token) if token else None) or "canary"
     with httpx.Client(base_url=args.api, headers=headers, timeout=args.timeout, transport=transport) as client:
-        rows = [observe(client, q, args.org, args.answers) for q in questions]
+        rows = [observe(client, q, args.org, args.answers, user) for q in questions]
     errors = sum("error" in r for r in rows)
     run = {"format": FORMAT, "at": now().isoformat(timespec="seconds"), "questions": args.questions, "org": args.org, "answers": args.answers, "errors": errors, "rows": rows}
 
