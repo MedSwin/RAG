@@ -6,7 +6,9 @@
   .venv/bin/python scripts/backup_db.py check backups/medswin-<time>
 
 A backup is a folder with one gzipped file of canonical extended JSON per collection (types and
-times survive exactly) and a manifest with each file's document count and SHA-256. `restore`
+times survive exactly) and a manifest with each file's document count and SHA-256. It holds what
+was stored when it started: documents MongoDB stored after that are left out, so a backup taken
+while the API runs does not catch a trace without its chain entry. `restore`
 refuses to write into a collection that already holds documents unless --replace. `check` restores
 into a scratch database, compares the counts, runs the audit chain check
 (app/medswin/trace_chain.py) on the restored traces, then drops the scratch database: a backup
@@ -55,6 +57,8 @@ def _sha256(path: Path) -> str:
 def backup(db: Any, out_root: Path, exclude: List[str], now: Optional[datetime] = None) -> Path:
     from bson import json_util
 
+    from app.medswin.trace_chain import stored_at
+
     now = now or datetime.now(timezone.utc)
     folder = out_root / f"{db.name}-{now.strftime('%Y%m%dT%H%M%SZ')}"
     folder.mkdir(parents=True, exist_ok=False)
@@ -64,12 +68,16 @@ def backup(db: Any, out_root: Path, exclude: List[str], now: Optional[datetime] 
         if name in exclude or name.startswith("system."):
             continue
         path = folder / f"{name}.jsonl.gz"
-        count = 0
+        count = later = 0
         with gzip.open(path, "wt", encoding="utf-8") as handle:
             for document in db[name].find({}, sort=[("_id", 1)]):
+                stored = stored_at(document)
+                if stored is not None and stored > now:
+                    later += 1
+                    continue
                 handle.write(json_util.dumps(document, json_options=options) + "\n")
                 count += 1
-        collections[name] = {"file": path.name, "documents": count, "sha256": _sha256(path)}
+        collections[name] = {"file": path.name, "documents": count, "stored_after_start": later, "sha256": _sha256(path)}
     manifest = {"format": FORMAT, "database": db.name, "created": now.isoformat(), "excluded": exclude, "collections": collections}
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     return folder
@@ -112,7 +120,7 @@ def restore(folder: Path, db: Any, replace: bool = False) -> Dict[str, int]:
     return restored
 
 
-async def _chains(url: Optional[str], name: str) -> List[Dict[str, Any]]:
+async def _chains(url: Optional[str], name: str, as_of: datetime) -> List[Dict[str, Any]]:
     from motor.motor_asyncio import AsyncIOMotorClient
 
     from app.core.config import settings
@@ -120,7 +128,7 @@ async def _chains(url: Optional[str], name: str) -> List[Dict[str, Any]]:
 
     db = AsyncIOMotorClient(url or settings.MONGODB_URL, serverSelectionTimeoutMS=5000)[name]
     orgs = sorted(await db[trace_chain.COLLECTION].distinct("org_id"))
-    return [await trace_chain.verify_chain(db, org) for org in orgs]
+    return [await trace_chain.verify_chain(db, org, as_of=as_of) for org in orgs]
 
 
 def check(folder: Path, client: Any, url: Optional[str] = None) -> Dict[str, Any]:
@@ -130,12 +138,12 @@ def check(folder: Path, client: Any, url: Optional[str] = None) -> Dict[str, Any
     try:
         restored = restore(folder, client[scratch])
         expected = {name: entry["documents"] for name, entry in manifest["collections"].items()}
-        chains = asyncio.run(_chains(url, scratch))
+        chains = asyncio.run(_chains(url, scratch, datetime.fromisoformat(manifest["created"])))
         return {
             "counts_match": restored == expected,
             "restored": restored,
             "expected": expected,
-            "chains": [{"org_id": c["org_id"], "entries": c["entries"], "intact": c["intact"]} for c in chains],
+            "chains": [{"org_id": c["org_id"], "entries": c["entries"], "intact": c["intact"], "pending": len(c["pending"])} for c in chains],
             "intact": restored == expected and all(c["intact"] for c in chains),
         }
     finally:

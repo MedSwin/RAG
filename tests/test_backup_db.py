@@ -6,7 +6,7 @@ Runs against the local MongoDB in scratch databases, and is skipped when none is
 import asyncio
 import gzip
 import importlib.util
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -62,7 +62,7 @@ def test_a_backup_restores_with_its_audit_chain_intact(mongo, tmp_path):
     folder = backup_db.backup(mongo[NAME], tmp_path, [])
     result = backup_db.check(folder, mongo)
     assert result["intact"] and result["restored"] == {"trace_chain": 4, "traces": 4}
-    assert result["chains"] == [{"org_id": "org-k", "entries": 4, "intact": True}]
+    assert result["chains"] == [{"org_id": "org-k", "entries": 4, "intact": True, "pending": 0}]
     assert backup_db.restore(folder, mongo[NAME + "_copy"]) == {"trace_chain": 4, "traces": 4}
     with pytest.raises(ValueError, match="already holds documents"):
         backup_db.restore(folder, mongo[NAME + "_copy"])
@@ -77,3 +77,16 @@ def test_a_damaged_backup_is_refused(mongo, tmp_path):
         handle.write(text)
     with pytest.raises(ValueError, match="does not match its SHA-256"):
         backup_db.restore(folder, mongo[NAME + "_copy"])
+
+
+def test_a_backup_holds_what_was_stored_when_it_started(mongo, tmp_path):
+    """A trace stored after the backup began, before its chain entry, does not show as unchained."""
+    from bson import ObjectId
+
+    _seed()
+    started = datetime.now(timezone.utc)
+    late = {"_id": ObjectId.from_datetime(started + timedelta(minutes=2)), "trace_id": "bk-late", "org_id": "org-k", "created_at": started}
+    mongo[NAME]["traces"].insert_one(late)
+    folder = backup_db.backup(mongo[NAME], tmp_path, [], now=started)
+    result = backup_db.check(folder, mongo)
+    assert result["intact"] and result["restored"]["traces"] == 4

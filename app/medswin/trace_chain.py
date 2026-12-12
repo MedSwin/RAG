@@ -10,7 +10,10 @@ reports:
 - broken: an entry's own hash, its link to the previous entry or its sequence number is wrong
   (an entry was edited, removed or inserted);
 - unchained: a trace stored after the chain began has no entry (a crash between the two writes,
-  or a record added outside the application).
+  or a record added outside the application);
+- pending: a trace stored less than SETTLE_S seconds before the check with no entry yet. Its entry
+  is written milliseconds after it, so it is reported but does not make the chain not intact; a
+  later check lists it as unchained if its entry never arrives.
 
 The chain shows that records changed; it does not stop someone with database write access from
 rebuilding it. The head hash printed by `scripts/verify_audit_chain.py` can be kept outside the
@@ -21,14 +24,22 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
-from typing import Any, Dict, List
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
 
 import bson
+from bson import ObjectId
 
 COLLECTION = "trace_chain"
 GENESIS = "0" * 64
 _RETRIES = 5
+SETTLE_S = 60
+
+
+def stored_at(document: Dict[str, Any]) -> Optional[datetime]:
+    """When MongoDB stored a document (its ObjectId time, to the second), or None for another _id."""
+    oid = document.get("_id")
+    return oid.generation_time if isinstance(oid, ObjectId) else None
 
 
 def record_digest(document: Dict[str, Any]) -> str:
@@ -77,8 +88,15 @@ async def append(db: Any, org_id: str, trace_id: str, record_sha256: str) -> Dic
     raise RuntimeError(f"could not append trace {trace_id} to the audit chain after {_RETRIES} tries")
 
 
-async def verify_chain(db: Any, org_id: str) -> Dict[str, Any]:
-    """Walk one organisation's chain and compare it with the stored traces."""
+async def verify_chain(db: Any, org_id: str, as_of: Optional[datetime] = None) -> Dict[str, Any]:
+    """Walk one organisation's chain and compare it with the stored traces.
+
+    as_of is the moment being checked: now for a live database, the backup's start for a restored
+    copy. Traces stored after it are not counted, and ones stored up to SETTLE_S before it are
+    pending rather than unchained.
+    """
+    as_of = as_of or datetime.now(timezone.utc)
+    settled = as_of - timedelta(seconds=SETTLE_S)
     entries: List[Dict[str, Any]] = await db[COLLECTION].find({"org_id": org_id}).sort("seq", 1).to_list(length=None)
     broken: List[Dict[str, Any]] = []
     altered: List[str] = []
@@ -99,11 +117,18 @@ async def verify_chain(db: Any, org_id: str) -> Dict[str, Any]:
         elif record_digest(trace) != entry["record_sha256"]:
             altered.append(entry["trace_id"])
     unchained: List[str] = []
+    pending: List[str] = []
     if entries:
         chained = {entry["trace_id"] for entry in entries}
         since = entries[0]["at"]
         cursor = db["traces"].find({"org_id": org_id, "created_at": {"$gte": since}}, {"trace_id": 1})
-        unchained = [t["trace_id"] for t in await cursor.to_list(length=None) if t["trace_id"] not in chained]
+        for trace in await cursor.to_list(length=None):
+            if trace["trace_id"] in chained:
+                continue
+            stored = stored_at(trace)
+            if stored is not None and stored > as_of:
+                continue
+            (pending if stored is not None and stored > settled else unchained).append(trace["trace_id"])
     return {
         "org_id": org_id,
         "entries": len(entries),
@@ -113,12 +138,13 @@ async def verify_chain(db: Any, org_id: str) -> Dict[str, Any]:
         "altered": altered,
         "missing": missing,
         "unchained": unchained,
+        "pending": pending,
     }
 
 
 def summarise(report: Dict[str, Any]) -> str:
     lines = [f"organisation {report['org_id']}: {report['entries']} entries, head {report['head_sha256'] or '-'}"]
-    for name in ("broken", "altered", "missing", "unchained"):
+    for name in ("broken", "altered", "missing", "unchained", "pending"):
         for item in report[name][:20]:
             lines.append(f"  {name:9} {item}")
         if len(report[name]) > 20:

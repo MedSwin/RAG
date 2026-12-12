@@ -5,8 +5,8 @@ Usage: .venv/bin/python scripts/verify_audit_chain.py [--org ORG ...] [--db NAME
 
 Without --org it checks every organisation that has a chain. For each it prints the number of
 entries, the head hash (keep it outside the database to detect a rebuilt chain) and any altered,
-missing, unchained or broken entries. A trace being stored while this runs can show as unchained
-once; run it again before acting on that alone.
+missing, unchained or broken entries. A trace stored in the last minute without its entry yet is
+listed as pending and does not fail the check; if it is still there on the next run it is unchained.
 
 Exit 0 when every chain is intact, 2 when one is not, 1 when the check could not run.
 """

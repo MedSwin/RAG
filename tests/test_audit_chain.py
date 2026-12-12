@@ -182,3 +182,21 @@ def test_the_digest_matches_what_the_database_hands_back(field):
     as_read[field] = trace[field].replace(microsecond=123000, tzinfo=None)  # BSON keeps milliseconds, naive UTC
     as_read["_id"] = "object-id"
     assert trace_chain.record_digest(trace) == trace_chain.record_digest(as_read)
+
+
+def test_a_trace_stored_moments_ago_without_its_entry_is_pending_not_unchained():
+    """The entry follows the trace within milliseconds; a check run between them must not cry tampering."""
+    from bson import ObjectId
+
+    db = _db()
+    repo = TraceRepository()
+    repo._db = db
+    asyncio.run(repo.create(_trace(0), "org-a"))
+    now = datetime.now(timezone.utc)
+    for name, age in (("just-stored", 5), ("long-stored", 600)):
+        db["traces"].docs.append({"_id": ObjectId.from_datetime(now - timedelta(seconds=age)), "trace_id": name, "org_id": "org-a", "created_at": datetime.now(timezone.utc).replace(tzinfo=None)})
+    report = asyncio.run(trace_chain.verify_chain(db, "org-a", as_of=now))
+    assert report["pending"] == ["just-stored"] and report["unchained"] == ["long-stored"] and not report["intact"]
+    db["traces"].docs.pop()
+    report = asyncio.run(trace_chain.verify_chain(db, "org-a", as_of=now))
+    assert report["intact"] and report["pending"] == ["just-stored"]
