@@ -379,3 +379,32 @@ Alzheimer's disease: gold "no").
 Adopted as ADR 0006: general yes/no verdicts come from `fr-decider` at probability 0.8 or more, and
 are withheld below that; the 7B writes the answer. The end-to-end effect on the balanced 200 is to be
 measured with the decision step in the pipeline.
+
+## A local yes/no check from the claim verifier: not good enough (12 December 2026)
+
+Patient-specific questions are never sent to `fr-decider` (ADR 0006), so their yes or no is the 7B's
+alone, which is near chance. Probe for story S-verdict-4: could MiniCheck (already local, already
+loaded) decide instead? Each balanced-200 question was rewritten into a "yes" statement and a "no"
+statement (fr-fast, public BioASQ text), and MiniCheck scored both against the passages the two-stage
+pipeline showed (frfast-yn200 rows that have passages: 127 questions, 71 gold yes). The verdict is the
+better-supported statement. Script: `scripts/probes/polarity_probe.py`.
+
+| Called when the support gap is over | Called | Right |
+|---|---|---|
+| 0.0 (always) | 127 | 92 (0.724) |
+| 0.3 | 97 | 75 (0.773) |
+| 0.5 | 91 | 73 (0.802) |
+
+| Gold | Right (margin 0) |
+|---|---|
+| yes | 69 of 71 (0.972) |
+| no | 23 of 56 (0.411) |
+
+MiniCheck supports the "yes" statement whenever the evidence is on topic: a negated statement ("X is
+not effective") is rarely written out in a passage, so it is rarely supported. Requiring it to agree
+with the 7B (m7b-yn200 answers, 68 of the 127) gives 42 of 54 right when they agree (0.778), 35 of 42
+with a support gap over 0.5 (0.833). `fr-decider` reached 0.945 at its threshold.
+
+Not adopted: on "no" questions it is worse than chance. Patient-specific yes/no verdicts stay the 7B's,
+labelled on both pages and the CDS card as not independently checked. What to do instead (withhold
+them, or a stronger local model) is open with the product owner.

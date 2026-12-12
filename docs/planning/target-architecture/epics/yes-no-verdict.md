@@ -20,3 +20,4 @@ The repair and its tests are written (12 December 2026); the story moves to buil
 ## Story S-verdict-4: Decide patient-specific yes/no questions locally
 Status: draft
 Verify: a patient-scoped yes/no question is decided by a local step whose accuracy on a patient-framed set is measured and recorded; no chart text leaves the machine.
+Probe (12 December 2026, EVALUATION.md): MiniCheck scoring a yes and a no statement is right on 0.97 of gold-yes but 0.41 of gold-no questions, so it is not adopted. Until a local step measures well, these verdicts are labelled as the local model's alone (decision_check not_checked). Open with the product owner: withhold them, or try a stronger local model.

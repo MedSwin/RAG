@@ -75,3 +75,4 @@ artifacts/canary/
 
 # Database backups (scripts/backup_db.py): clinical text and the audit trail.
 backups/
+artifacts/probes/
