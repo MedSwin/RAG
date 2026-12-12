@@ -143,6 +143,7 @@ async def lifespan(app: FastAPI):
         logger.warning("Database connection failed: %s", e)
         logger.warning("Application will start but database features may not be available")
 
+    settings.enforce_local_models()
     if settings.CLOUD_MODE:
         _validate_cloud_configuration()
         logger.info("Cloud mode configuration validated; skipping local HF embedding/reranker load")

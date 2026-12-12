@@ -9,6 +9,14 @@ from app.core.config import settings
 from app.services.adapters.llm import LLMClient
 
 
+@pytest.fixture(autouse=True)
+def _hosted_models_allowed(monkeypatch):
+    # These tests exercise the hosted adapters on purpose; production refuses them (ADR 0001).
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ALLOW_HOSTED_MODELS", True)
+
+
 def _gateway(monkeypatch, model="google/gemini-3.5-flash"):
     monkeypatch.setenv("GENERATION_BACKEND", "freerouter")
     monkeypatch.setenv("OPENAI_COMPAT_MODEL", model)

@@ -15,6 +15,14 @@ from app.services.storage import StorageService
 from app.services.prompts import answer, emr, guideline, query, safety
 
 
+@pytest.fixture(autouse=True)
+def _hosted_models_allowed(monkeypatch):
+    # These tests exercise the hosted adapters on purpose; production refuses them (ADR 0001).
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ALLOW_HOSTED_MODELS", True)
+
+
 class FakeResponse:
     def __init__(self, payload, status_code=200, headers=None):
         self.payload = payload

@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # Cloud mode. Bedrock is the cloud plane. Foundry remains available when
     # CLOUD_PROVIDER=foundry.
     CLOUD_MODE: bool = False
+    # ADR 0001: clinical questions are generated and retrieved on this machine. A hosted generator or
+    # cloud retrieval (CLOUD_MODE) is refused at startup and in the LLM client unless this is set,
+    # which the evaluation harness does for FreeRouter runs. The hosted decision model is separate
+    # (DECISION_MODEL) and was approved for production on 12 December 2026.
+    ALLOW_HOSTED_MODELS: bool = False
     CLOUD_PROVIDER: str = "bedrock"
     AWS_BEDROCK_REGION: str = "ap-southeast-2"
     AWS_BEDROCK_RERANK_REGION: str = "us-east-1"
@@ -314,6 +319,17 @@ class Settings(BaseSettings):
         if resolved is None:
             raise ValueError(f"Unsupported CLOUD_PROVIDER={value}")
         return resolved
+
+    def enforce_local_models(self) -> None:
+        """Raise unless generation and retrieval stay on this machine, or hosted models are allowed."""
+        if self.ALLOW_HOSTED_MODELS:
+            return
+        backend = self.resolved_generation_backend()
+        if backend not in ("medswin_local", "local_http") or self.CLOUD_MODE:
+            raise RuntimeError(
+                f"Hosted models are refused (ADR 0001): generation backend '{backend}', CLOUD_MODE={self.CLOUD_MODE}. "
+                "Use GENERATION_BACKEND=medswin_local and CLOUD_MODE=false, or set ALLOW_HOSTED_MODELS=true for an evaluation."
+            )
 
     def resolved_generation_backend(self) -> str:
         """Return the generator the process will call.

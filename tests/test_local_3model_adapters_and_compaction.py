@@ -30,6 +30,14 @@ from benchmarks.trec_cds2016.nist import _download_url
 from benchmarks.trec_cds2016.runtime import EXPECTED_LOCAL_MODEL
 
 
+@pytest.fixture(autouse=True)
+def _hosted_models_allowed(monkeypatch):
+    # These tests exercise the hosted adapters on purpose; production refuses them (ADR 0001).
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ALLOW_HOSTED_MODELS", True)
+
+
 def _passage(chunk_id, source_type, text, **scores):
     return CandidatePassage(
         chunk_id=chunk_id,

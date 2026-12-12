@@ -307,6 +307,8 @@ def test_full_cdss_workflow_and_agentic_control_plane_end_to_end(monkeypatch):
     secret = "e2e-clinical-secret"
     monkeypatch.setattr(settings, "CLOUD_MODE", True)
     monkeypatch.setattr(settings, "CLOUD_PROVIDER", "bedrock")
+    # A simulated hosted deployment: hosted models must be allowed explicitly (ADR 0001).
+    monkeypatch.setattr(settings, "ALLOW_HOSTED_MODELS", True)
     # The simulated deployment must not depend on the developer's .env.
     monkeypatch.setattr(settings, "GENERATION_BACKEND", None)
     monkeypatch.delenv("GENERATION_BACKEND", raising=False)

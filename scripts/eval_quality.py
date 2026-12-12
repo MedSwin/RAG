@@ -160,6 +160,8 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
             "CLAIM_VERIFIER_ENABLED": os.environ.get("EVAL_CLAIM_VERIFIER", "true"),
             "SYSTEM_EVAL_DATASET": "bioasq",
             "GENERATION_BACKEND": args.backend,
+            # A FreeRouter run is an evaluation; production stays local (ADR 0001).
+            "ALLOW_HOSTED_MODELS": "true" if args.backend != "medswin_local" else "false",
             "LOCAL_INPROCESS_MODELS": "1",
             "LLM_TIMEOUT_S": "400",
             "DISABLE_DATASET_PRELOAD": "true",

@@ -496,6 +496,7 @@ class LLMClient:
         model: Optional[str] = None,
         api_key: Optional[str] = None,
     ):
+        settings.enforce_local_models()
         self.backend = _generation_backend()
         if self.backend == "medswin_local":
             base_url = os.getenv("MEDSWIN_LLM_URL") or settings.MEDSWIN_LLM_URL

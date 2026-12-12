@@ -17,6 +17,14 @@ from app.services.adapters.llm import LLMClient
 from app.services.adapters.reranker import RerankerClient
 
 
+@pytest.fixture(autouse=True)
+def _hosted_models_allowed(monkeypatch):
+    # These tests exercise the hosted adapters on purpose; production refuses them (ADR 0001).
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ALLOW_HOSTED_MODELS", True)
+
+
 class FakeRuntime:
     def __init__(self):
         self.calls = []
