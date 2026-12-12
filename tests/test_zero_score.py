@@ -62,9 +62,12 @@ def test_malformed_claim_confidence_and_synthesis_fields_do_not_crash():
         "guideline",
         {
             "claims": [
-                {"facet": "guideline", "claim": "First", "chunk_id": "c1", "confidence": "high"},
-                {"facet": "guideline", "claim": "Second", "chunk_id": "c1", "confidence": 1.8},
-                {"facet": "guideline", "claim": "Third", "chunk_id": "c1", "confidence": -0.3},
+                {"facet": "guideline", "claim": "First", "chunk_id": "c1", "polarity": "supports", "confidence": "high"},
+                {"facet": "guideline", "claim": "Second", "chunk_id": "c1", "polarity": "Supports", "confidence": 1.8},
+                {"facet": "guideline", "claim": "Third", "chunk_id": "c1", "polarity": "supports", "confidence": -0.3},
+                # Agentic audit M2: a missing or unknown polarity is dropped, not read as support.
+                {"facet": "guideline", "claim": "Fourth", "chunk_id": "c1", "confidence": 0.9},
+                {"facet": "guideline", "claim": "Fifth", "chunk_id": "c1", "polarity": "warning", "confidence": 7},
             ],
             "notes": "single note",
         },

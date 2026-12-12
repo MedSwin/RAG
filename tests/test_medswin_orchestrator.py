@@ -1531,3 +1531,40 @@ def test_withheld_answer_names_the_check_that_removed_its_sentences():
     assert "dose or a drug" in lexical
     both = _ungrounded_reason([{"reason": "question_not_claim"}, {"reason": "claim_verifier"}])
     assert "repeated a question" in both and "claim verifier" in both
+
+
+def test_a_chart_read_failure_is_flagged_not_treated_as_an_empty_chart():
+    """Agentic audit H5: the medication rules failed open with no flag when the chart store failed."""
+    import asyncio
+
+    from app.medswin.orchestrator import CHART_UNAVAILABLE_LINE
+
+    class BrokenCharts:
+        async def get_by_patient_id(self, *args, **kwargs):
+            raise ConnectionError("chart store down")
+
+    orchestrator = MedSwinOrchestrator(
+        embedding_client=FakeEmbeddingClient(), reranker_client=None, pipeline=PipelineId.TWO_STAGE
+    )
+    orchestrator.chunk_repo = BrokenCharts()
+    trace = AuditTrace(trace_id="t", session_id="s", user_id="u", org_id="org", query="Can she take ibuprofen?")
+    degraded = {}
+    answer, check = asyncio.run(
+        orchestrator._apply_medication_rules("Can she take ibuprofen?", "Ibuprofen is reasonable.", "pt-1", "org", trace, degraded)
+    )
+    assert degraded["medication_rules"] is True
+    assert answer.startswith(CHART_UNAVAILABLE_LINE)
+    assert trace.medication_safety["chart_unavailable"] is True
+    assert trace.tool_calls[-1].result["chart_unavailable"] is True
+
+    # No patient: nothing to read, so nothing is flagged.
+    trace = AuditTrace(trace_id="t2", session_id="s", user_id="u", org_id="org", query="q")
+    degraded = {}
+    answer, _ = asyncio.run(orchestrator._apply_medication_rules("q", "Answer.", None, "org", trace, degraded))
+    assert degraded == {} and answer == "Answer."
+
+    # The retrieval context lookup flags the same failure.
+    trace = AuditTrace(trace_id="t3", session_id="s", user_id="u", org_id="org", query="Which dose?")
+    returned = asyncio.run(orchestrator._patient_query("Which dose?", "org", "pt-1", {}, trace))
+    assert returned == "Which dose?"
+    assert trace.degraded_mode["patient_context"] is True

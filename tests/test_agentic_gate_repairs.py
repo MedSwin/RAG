@@ -4665,7 +4665,8 @@ def test_a_specialist_recommendation_does_not_cover_the_safety_facet():
             ),
         ],
     )
-    merged = merge_agent_claims(ledger, [batch], [passage])
+    # The claim checker found the guideline claim supported by the passage (agentic audit M2).
+    merged = merge_agent_claims(ledger, [batch], [passage], {("note", "Warfarin is recommended."): 0.95})
     safety_claims = [claim for claim in merged[0].claims if claim.facet == "safety_contraindications"]
     guideline_claims = [claim for claim in merged[0].claims if claim.facet == "guideline_concordance"]
     assert all(claim.polarity != EvidencePolarity.SUPPORTS for claim in safety_claims)
@@ -4704,7 +4705,7 @@ def test_a_specialist_confidence_cannot_cover_a_facet_the_passage_does_not_suppo
             ),
         ],
     )
-    merged = merge_agent_claims(ledger, [batch], [passage])
+    merged = merge_agent_claims(ledger, [batch], [passage], {("cpg-1", "Metformin is first-line."): 0.95})
     apply_claim_alignment([passage], [batch], facets)
     entry = merged[0]
     assert "safety_contraindications" not in entry.facets
@@ -4861,3 +4862,38 @@ def test_a_critic_saying_a_source_is_not_outdated_does_not_clear_the_conflict():
     )
     (result,) = adjudicate_contradictions([pair], [batch])
     assert result.resolved is False
+
+
+def test_a_specialist_self_confidence_is_capped_by_the_claim_check_or_the_text_score():
+    """Agentic audit M2: a 7B's own confidence must not raise facet coverage on its own."""
+    from app.medswin.ledger import agent_claim_support
+
+    passage = _passage("cpg-1", "Metformin is first-line for type 2 diabetes.")
+    passage.calibrated_score = 1.0
+    passage.evidence_grade_score = 1.0
+    facets = [ClinicalFacet(name="guideline_concordance", keywords=["metformin", "first-line"], threshold=0.70)]
+    score_passage_facets(passage, facets)
+    text_score = passage.facet_scores["guideline_concordance"]
+    claim = EvidenceClaim(
+        facet="guideline_concordance",
+        claim="Metformin is first-line.",
+        polarity=EvidencePolarity.SUPPORTS,
+        chunk_id="cpg-1",
+        confidence=1.0,
+    )
+    batch = AgentClaimBatch(agent_id="guideline", claims=[claim])
+
+    def confidence(merged):
+        return max(c.confidence for c in merged[0].claims if c.agent_id == "guideline" or c.claim == claim.claim)
+
+    # Checker unavailable: the passage's text score is the ceiling.
+    merged = merge_agent_claims(build_retrieval_ledger([passage], facets), [batch], [passage], None)
+    assert confidence(merged) <= text_score + 1e-9
+    # Checker ran and found weak support: its score is the ceiling.
+    checked = agent_claim_support([batch], [passage], lambda texts, claims: [0.2 for _ in claims])
+    assert checked == {("cpg-1", "Metformin is first-line."): 0.2}
+    merged = merge_agent_claims(build_retrieval_ledger([passage], facets), [batch], [passage], checked)
+    assert all(c.confidence <= max(0.2, text_score) + 1e-9 for c in merged[0].claims)
+    # A checker that fails returns None, never a partial map.
+    assert agent_claim_support([batch], [passage], lambda texts, claims: None) is None
+    assert agent_claim_support([batch], [passage], lambda texts, claims: []) is None

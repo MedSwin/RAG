@@ -23,6 +23,10 @@ _DEGRADED_TEXT = {
     "unverified": "The claim verifier could not run, so sentences were not checked against the evidence.",
     "error": "Part of the pipeline failed; the answer may be incomplete.",
     "local_model_low_reliability": "Produced by the local model, which is less reliable on this task.",
+    "medication_rules": "The patient chart could not be read, so the drug-allergy and interaction rules ran without it.",
+    "patient_context": "The patient chart could not be read, so the answer is general, not specific to this patient.",
+    "premise": "The check of the question's claim against the evidence failed, so the answer was written without it.",
+    "decision": "The yes/no decision model was unavailable, so the local model decided alone.",
 }
 
 

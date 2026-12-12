@@ -295,9 +295,13 @@ def parse_claims(
             continue
         passage = allowed[chunk_id]
         try:
-            polarity = EvidencePolarity(item.get("polarity") or "supports")
+            polarity = EvidencePolarity(str(item.get("polarity") or "").strip().lower())
         except ValueError:
-            polarity = EvidencePolarity.SUPPORTS
+            # A missing or unknown polarity ("warning") once became SUPPORTS and could help open the
+            # gate (agentic audit M2). A claim whose relation to the facet is unknown is dropped.
+            continue
+        if polarity == EvidencePolarity.IRRELEVANT:
+            continue
         grade = evidence_grade_from_metadata(passage)
         parsed_confidence = _finite_unit_score(item.get("confidence"))
         fallback_confidence = _finite_unit_score(passage.calibrated_score)

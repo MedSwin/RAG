@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -34,6 +35,7 @@ from app.medswin.ledger import (
     cited_caution_passages,
     detect_contradictions,
     filter_ledger,
+    agent_claim_support,
     merge_agent_claims,
 )
 from app.medswin.topical import (
@@ -79,6 +81,11 @@ def merge_candidate_scores(existing: CandidatePassage, incoming: CandidatePassag
     if incoming.calibrated_score is not None:
         existing.calibrated_score = incoming.calibrated_score
 
+
+CHART_UNAVAILABLE_LINE = (
+    "MEDICATION CHECK INCOMPLETE: the patient chart could not be read, so the drug-allergy and "
+    "interaction rules ran without the patient's medicines and allergies. Check the chart before acting."
+)
 
 _REMOVAL_TEXT = {
     "claim_verifier": "the claim verifier did not find it supported by the shown passages",
@@ -624,6 +631,7 @@ class MedSwinOrchestrator:
             trace.evidence_ledger = evidence_bundle.evidence_ledger
             if any(item.error for item in trace.retrieval_traces):
                 degraded["retrieval"] = True
+            degraded.update({name: True for name, on in trace.degraded_mode.items() if on})
             trace.degraded_mode = degraded
 
             if not decision.passed:
@@ -700,9 +708,9 @@ class MedSwinOrchestrator:
             medication_check = None
             if not answer_artifact.abstained:
                 answer, medication_check = await self._apply_medication_rules(
-                    query, answer, patient_id, org_id, trace
+                    query, answer, patient_id, org_id, trace, degraded
                 )
-                if medication_check.alerts:
+                if medication_check.alerts or degraded.get("medication_rules"):
                     answer_artifact.rendered_text = answer
             if (
                 not answer_artifact.abstained
@@ -794,8 +802,12 @@ class MedSwinOrchestrator:
                 timing_ms=trace.timing_ms,
             ))
 
-    async def _chart_texts(self, patient_id: Optional[str], org_id: str) -> List[str]:
-        """Return recent chart text for the medication rules. A lookup failure returns none."""
+    async def _chart_texts(self, patient_id: Optional[str], org_id: str) -> Optional[List[str]]:
+        """Return recent chart text for the medication rules, or None when the chart could not be read.
+
+        None is not the same as an empty chart: the rules then ran without the patient's medicines
+        and allergies, and the caller must say so rather than present the answer as checked.
+        """
         if not patient_id:
             return []
         try:
@@ -806,8 +818,8 @@ class MedSwinOrchestrator:
                 limit=_MEDICATION_CHART_LIMIT,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Chart lookup for medication rules failed: %s", exc)
-            return []
+            logger.warning("Chart lookup for medication rules failed: %s", type(exc).__name__)
+            return None
         return [str(c.get("text") or c.get("content") or "") for c in chunks if c.get("text") or c.get("content")]
 
     async def _apply_medication_rules(
@@ -817,18 +829,25 @@ class MedSwinOrchestrator:
         patient_id: Optional[str],
         org_id: str,
         trace: AuditTrace,
+        degraded: Optional[Dict[str, bool]] = None,
     ) -> tuple:
         """Run the fixed rule table and lead the answer with any alert it raises."""
-        check = run_medication_check(query, answer, await self._chart_texts(patient_id, org_id))
-        trace.medication_safety = check.as_dict()
+        chart = await self._chart_texts(patient_id, org_id)
+        chart_unavailable = chart is None
+        check = run_medication_check(query, answer, chart or [])
+        trace.medication_safety = {**check.as_dict(), "chart_unavailable": chart_unavailable}
         trace.tool_calls.append(
             ToolCall(
                 tool_name="safety.medication_rules",
                 parameters={"current": check.current, "proposed": check.proposed},
-                result={"alerts": [alert.rule_id for alert in check.alerts]},
+                result={"alerts": [alert.rule_id for alert in check.alerts], "chart_unavailable": chart_unavailable},
             )
         )
         lines = medication_alert_lines(check)
+        if chart_unavailable:
+            if degraded is not None:
+                degraded["medication_rules"] = True
+            lines = [CHART_UNAVAILABLE_LINE, *lines]
         if lines:
             answer = "\n".join(lines) + "\n\n" + answer
         return answer, check
@@ -856,7 +875,12 @@ class MedSwinOrchestrator:
                 limit=3,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Patient retrieval-context lookup failed: %s", exc)
+            # The answer is then general, not for this patient: flag it so the response says so.
+            logger.warning("Patient retrieval-context lookup failed: %s", type(exc).__name__)
+            trace.degraded_mode["patient_context"] = True
+            trace.tool_calls.append(
+                ToolCall(tool_name="emr.patient_context", parameters={}, result={"error": type(exc).__name__})
+            )
             return remember(query)
         emr_chunks = [
             c for c in chunks
@@ -1133,7 +1157,19 @@ class MedSwinOrchestrator:
             )
             ledger = build_retrieval_ledger(ranked_candidates, facets)
             if self.policy.enable_mac:
-                ledger = merge_agent_claims(ledger, batches, ranked_candidates)
+                checked = None
+                if settings.CLAIM_VERIFIER_ENABLED and any(b.claims for b in batches):
+                    checked = await asyncio.to_thread(
+                        agent_claim_support, batches, ranked_candidates, get_verifier().support
+                    )
+                    trace.tool_calls.append(
+                        ToolCall(
+                            tool_name="safety.agent_claim_check",
+                            parameters={"claims": sum(len(b.claims) for b in batches)},
+                            result={"checked": None if checked is None else len(checked)},
+                        )
+                    )
+                ledger = merge_agent_claims(ledger, batches, ranked_candidates, checked)
                 apply_claim_alignment(ranked_candidates, batches, facets)
             budget = self.policy.generation_token_budget
             selected = self.retriever.select(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.schemas.agents import AgentClaimBatch
@@ -144,10 +144,42 @@ def build_retrieval_ledger(
     return ledger
 
 
+def agent_claim_support(
+    batches: List[AgentClaimBatch],
+    passages: List[CandidatePassage],
+    support: Callable[[List[str], List[str]], Optional[List[float]]],
+) -> Optional[Dict[Tuple[str, str], float]]:
+    """Score each supporting agent claim against its own passage with the claim checker.
+
+    The specialist's self-reported confidence fed the sufficiency gate directly (agentic audit M2: a
+    7B "confidence 7" became 1.0). The checker's support probability replaces it as the ceiling, so
+    the gate still rests on a model reading the passage, but one whose number is checked. Returns
+    None when the checker is unavailable; merge_agent_claims then caps at the passage's text score.
+    """
+    by_chunk: Dict[str, List[str]] = {}
+    for batch in batches:
+        for claim in batch.claims:
+            if claim.polarity == EvidencePolarity.SUPPORTS and claim.claim:
+                by_chunk.setdefault(claim.chunk_id, [])
+                if claim.claim not in by_chunk[claim.chunk_id]:
+                    by_chunk[claim.chunk_id].append(claim.claim)
+    if not by_chunk:
+        return {}
+    text_of = {p.chunk_id: p.text or "" for p in passages}
+    checked: Dict[Tuple[str, str], float] = {}
+    for chunk_id, claims in by_chunk.items():
+        scores = support([text_of.get(chunk_id, "")], claims)
+        if scores is None or len(scores) != len(claims):
+            return None
+        checked.update({(chunk_id, claim): float(score) for claim, score in zip(claims, scores)})
+    return checked
+
+
 def merge_agent_claims(
     ledger: List[EvidenceLedgerEntry],
     batches: List[AgentClaimBatch],
     passages: List[CandidatePassage],
+    checked: Optional[Dict[Tuple[str, str], float]] = None,
 ) -> List[EvidenceLedgerEntry]:
     by_chunk: Dict[str, EvidenceLedgerEntry] = {entry.chunk_id: entry for entry in ledger}
     passage_map = {p.chunk_id: p for p in passages}
@@ -185,8 +217,13 @@ def merge_agent_claims(
                 and not different_drug
             ):
                 updates["polarity"] = text_polarity
-            if text_score < 0.50 and float(claim.confidence or 0.0) > text_score:
-                updates["confidence"] = text_score
+            # The agent's own confidence is never the ceiling: the claim checker's support for this
+            # claim on this passage is, or the passage's text score when the checker did not run.
+            ceiling = text_score
+            if checked is not None and claim.polarity == EvidencePolarity.SUPPORTS:
+                ceiling = checked.get((claim.chunk_id, claim.claim), text_score)
+            if float(claim.confidence or 0.0) > ceiling:
+                updates["confidence"] = ceiling
             if updates:
                 claim = claim.model_copy(update=updates)
             entry = by_chunk.get(claim.chunk_id)
