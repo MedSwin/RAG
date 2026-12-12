@@ -859,6 +859,7 @@ def test_an_empty_accept_is_stored_as_insufficient():
     assert response.policy_decision.passed is False
     assert response.policy_decision.action == PolicyAction.INSUFFICIENT_EVIDENCE
     assert stored[-1].policy_decisions[-1].action == PolicyAction.INSUFFICIENT_EVIDENCE
+    assert response.session_id and response.session_id == stored[-1].session_id
 
 
 def test_a_synthesis_abstain_is_the_last_stored_decision():

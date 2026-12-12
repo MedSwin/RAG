@@ -650,6 +650,7 @@ class MedSwinOrchestrator:
                     trace.timing_ms["total"] = round((time.perf_counter() - started) * 1000.0, 2)
                     await self._persist_trace(trace, org_id, degraded)
                     return redact_public_chat(ChatResponse(
+                        session_id=session_id,
                         answer=answer,
                         answer_artifact=AnswerArtifact(content="", rendered_text=answer, exact_answer=None, ideal_answer="" if benchmark else None, cited_chunk_ids=[c["chunk_id"] for c in citations], abstained=True),
                         evidence_bundle=evidence_bundle,
@@ -759,6 +760,7 @@ class MedSwinOrchestrator:
                 trace.timing_ms["total"] = round((time.perf_counter() - started) * 1000.0, 2)
                 await self._persist_trace(trace, org_id, degraded)
                 return redact_public_chat(ChatResponse(
+                    session_id=session_id,
                     answer=answer,
                     answer_artifact=answer_artifact,
                     evidence_bundle=evidence_bundle,
@@ -811,6 +813,7 @@ class MedSwinOrchestrator:
             trace.timing_ms["total"] = round((time.perf_counter() - started) * 1000.0, 2)
             await self._persist_trace(trace, org_id, degraded)
             return redact_public_chat(ChatResponse(
+                session_id=session_id,
                 answer=failure,
                 answer_artifact=AnswerArtifact(
                     content="",

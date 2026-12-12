@@ -9,5 +9,5 @@ api_router.include_router(preprocessing.router, prefix="/preprocessing", tags=["
 api_router.include_router(retrieval.router, prefix="/retrieval", tags=["retrieval"])
 api_router.include_router(storage.router, prefix="/storage", tags=["storage"])
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
-api_router.include_router(pipelines.router, prefix="/pipelines", tags=["pipelines-v2"])
+api_router.include_router(pipelines.router, prefix="/pipelines", tags=["pipelines"])
 api_router.include_router(differential.router, prefix="/differential", tags=["differential"])

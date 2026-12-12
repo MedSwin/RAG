@@ -44,8 +44,8 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-16 | JWT `aud`/`iss` unset, no secret strength check | Fixed: refused at start-up with auth on; 401 names Bearer. No revocation list |
 | F-17 | No `no-store` or `nosniff` on PHI responses | Fixed |
 | F-18 | Pagination misreports truncation | Fixed: bounded limit, `count` and `has_more` |
-| F-19 | Versioning signals disagree | Open |
-| F-20 | Small contract defects | Open |
+| F-19 | Versioning signals disagree | Fixed: policy in docs/API.md (URL major is the API version, contract_version the schema revision, release version the build); Deprecation and Link on the one deprecated route; tag renamed to pipelines |
+| F-20 | Small contract defects | Fixed: /preprocessing/info added and the doubled path deprecated; upload types advertised match those parsed; chat returns session_id (contract 2.1); 409 on a second ingest or model download |
 
 ## Web UI
 

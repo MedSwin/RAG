@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
@@ -200,7 +200,19 @@ async def upload_and_chunk_file(
         raise HTTPException(status_code=500, detail="File processing failed")
 
 
-@router.get("/preprocessing/info")
+# The path was doubled (/preprocessing/preprocessing/info). The old one still answers, marked
+# deprecated with RFC 9745 Deprecation and a Link to its successor (API audit F-19, F-20).
+_DEPRECATED_SINCE = "@1797033600"  # 2026-12-12T00:00:00Z
+
+
+@router.get("/preprocessing/info", deprecated=True, include_in_schema=True)
+async def get_preprocessing_info_old_path(response: Response):
+    response.headers["Deprecation"] = _DEPRECATED_SINCE
+    response.headers["Link"] = '</api/v1/preprocessing/info>; rel="successor-version"'
+    return await get_preprocessing_info()
+
+
+@router.get("/info")
 async def get_preprocessing_info():
     return {
         "target_chunk_size": settings.TARGET_CHUNK_SIZE,

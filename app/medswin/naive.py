@@ -652,6 +652,7 @@ class NaiveRAGOrchestrator:
             mode["trace_persist"] = True
             trace.degraded_mode = mode
         return redact_public_chat(ChatResponse(
+            session_id=trace.session_id,
             answer=answer,
             answer_artifact=benchmark_artifact or AnswerArtifact(
                 content=answer,

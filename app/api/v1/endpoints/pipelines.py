@@ -13,6 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.versioning import CONTRACT_VERSION
 from app.api.admission import chat_pool
 from app.api.errors import documented
 from app.api.tenant import bind_org, bind_tenant, fhir_id
@@ -283,7 +284,7 @@ async def pipeline_compare(request: CompareRequest, http_request: Request):
 @router.get("/ready")
 async def pipelines_ready():
     return {
-        "contract_version": "2.0",
+        "contract_version": CONTRACT_VERSION,
         "pipelines": [item.value for item in PipelineId],
         "cloud_mode": settings.CLOUD_MODE,
         "embedding_model": settings.active_embedding_model(),

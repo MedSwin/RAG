@@ -101,8 +101,19 @@ Every 4xx and 5xx response is `application/problem+json` (RFC 9457):
 - `errors` appears on 422 only. Neither `detail` nor `errors` repeats a submitted value.
 - Every response carries `x-request-id`. A caller may send its own (1 to 64 letters, digits, `.`, `_` or `-`); anything else is replaced. The clinician pages show the first 12 characters as "Reference" on an error.
 - 5xx details name the step that failed, not the exception or its text; the server log has both, under the request ID.
+- The chat response carries `session_id`, the session the server used or created; send it back to continue the conversation.
+- `upload-and-chunk` advertises and accepts `.csv` and `.json` only (it advertised `.txt` and `.pdf` and refused them). A second dataset ingest or model download while one runs gets 409.
 - Status codes corrected in the same change: an over-long `GET /retrieval/search` query is 422 (was 500), an unknown dataset is 404 (was 500), a failed index build is 500 (was 200 with `success: false`), a failed ingest start is 500 (was 200 with `success: false`), and dataset statistics that fail or time out are 503 (were 200 with empty statistics).
 - `/openapi.json` is public, as `/docs` already was (it holds no data). The spec documents 401, 403, 404, 413, 422 and 500 as problem JSON on every route, 429 with `Retry-After` on `/differential` and 409 on embedding refresh.
+
+## Versioning and deprecation
+
+- The API version a client depends on is the URL's major version, `/api/v1`. Additions (a new field, route or optional parameter) keep it. Removing or renaming a field or route, or changing what a value means, is breaking and would come with `/api/v2` served beside `/api/v1`.
+- `contract_version` in `/health` and `/pipelines/ready` is the chat response schema's revision within `/api/v1`. Its minor rises for an addition: 2.1 adds `session_id` to the chat response.
+- `version` in `/health` and the spec's `info.version` name the release (build), not the API.
+- A deprecated route keeps working, is marked `deprecated` in the spec, and answers with `Deprecation` (RFC 9745) and a `Link` to its successor. Once a removal date is set it also sends `Sunset` (RFC 8594), at least one release ahead.
+- Deprecated now: `GET /api/v1/preprocessing/preprocessing/info`, replaced by `GET /api/v1/preprocessing/info`. No removal date is set.
+- CDS Hooks routes follow the CDS Hooks specification and carry no version in the path.
 
 ## Request budget
 

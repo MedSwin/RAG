@@ -10,6 +10,10 @@ from app.services.dataset import HuggingFaceDatasetService
 from app.services.ingestion import IngestionPipelineService
 from app.models.download import ModelDownloadService
 
+# Operator jobs that must not run twice at once (API audit F-20).
+_INGESTING: set[str] = set()
+_DOWNLOADING = False
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -911,12 +915,19 @@ async def start_dataset_ingestion(
                 "It stays off in cloud mode so it cannot rebuild the shared index."
             ),
         )
+    if dataset_name in _INGESTING:
+        raise HTTPException(status_code=409, detail="Ingestion is already running for this dataset")
     try:
-        # Start ingestion in background
-        background_tasks.add_task(
-            ingestion_service.run_full_ingestion_pipeline,
-            dataset_name
-        )
+        # Start ingestion in background; a second request while it runs gets 409 (API audit F-20).
+        _INGESTING.add(dataset_name)
+
+        async def run_once() -> None:
+            try:
+                await ingestion_service.run_full_ingestion_pipeline(dataset_name)
+            finally:
+                _INGESTING.discard(dataset_name)
+
+        background_tasks.add_task(run_once)
         
         return IngestionResponse(
             success=True,
@@ -925,6 +936,7 @@ async def start_dataset_ingestion(
         )
         
     except Exception as e:
+        _INGESTING.discard(dataset_name)
         logger.error(f"Error starting ingestion for {dataset_name}: {e}")
         raise HTTPException(status_code=500, detail="Ingestion could not be started")
 
@@ -969,10 +981,15 @@ async def get_models_info(model_service = Depends(get_model_service)):
 async def download_models(http_request: Request, model_service = Depends(get_model_service)):
     """Download all required models."""
     require_operator(http_request)
+    global _DOWNLOADING
+    if _DOWNLOADING:
+        raise HTTPException(status_code=409, detail="A model download is already running")
+    _DOWNLOADING = True
     try:
         results = await model_service.download_all_models()
         return {"results": results}
-        
     except Exception as e:
         logger.error(f"Error downloading models: {e}")
         raise HTTPException(status_code=500, detail="Failed to download models")
+    finally:
+        _DOWNLOADING = False

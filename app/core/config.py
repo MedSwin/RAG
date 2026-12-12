@@ -252,7 +252,8 @@ class Settings(BaseSettings):
     # Largest JSON body any other route accepts; larger bodies get 413 before they are read
     # (API audit F-05: a 30 MB body was parsed and echoed back).
     MAX_REQUEST_BYTES: int = 1024 * 1024
-    ALLOWED_FILE_TYPES: List[str] = [".csv", ".json", ".txt", ".pdf"]
+    # Only what upload-and-chunk parses; .txt and .pdf were advertised but refused (API audit F-20).
+    ALLOWED_FILE_TYPES: List[str] = [".csv", ".json"]
 
     # Cloud embedding batch control
     CLOUD_EMBED_BATCH_SIZE: int = 64

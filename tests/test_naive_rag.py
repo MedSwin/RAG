@@ -98,6 +98,7 @@ def test_naive_retrieves_dense_top_k_and_always_generates():
     )
 
     assert response.pipeline == PipelineId.NAIVE
+    assert response.session_id  # F-20: the client can continue the session the server created
     assert response.retrieval_backend == "ann"
     assert len(response.evidence_bundle.passages) == 1
     assert response.evidence_bundle.passages[0].chunk_id == "c1"

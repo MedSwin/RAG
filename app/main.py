@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi.staticfiles import StaticFiles
 
+from app.api.versioning import CONTRACT_VERSION
 from app.core.config import settings
 from app.core.database import init_database, get_database, close_database
 from app.core.state import initialize_services, get_model_manager, get_model_download_service, cleanup_services
@@ -349,7 +350,7 @@ async def health_check():
             )
             body = {
                 "status": status,
-                "contract_version": "2.0",
+                "contract_version": CONTRACT_VERSION,
                 "supported_pipelines": ["naive", "two-stage", "full"],
                 "system_eval_mode": _disabled("SYSTEM_EVAL_MODE"),
                 "cloud_mode": True,
@@ -388,7 +389,7 @@ async def health_check():
             status = "healthy"
         body = {
             "status": status,
-            "contract_version": "2.0",
+            "contract_version": CONTRACT_VERSION,
             "supported_pipelines": ["naive", "two-stage", "full"],
             "system_eval_mode": _disabled("SYSTEM_EVAL_MODE"),
             "cloud_mode": False,

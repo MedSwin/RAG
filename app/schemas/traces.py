@@ -90,6 +90,8 @@ class ChatResponse(BaseModel):
     evidence_bundle: EvidenceBundle
     safety_notes: Optional[str] = None
     trace_id: str
+    # The session the server used or created; send it back to continue the conversation (API audit F-20).
+    session_id: Optional[str] = None
     degraded_mode: Dict[str, bool] = Field(default_factory=dict)
     uncertainty_level: Optional[str] = None
     citations: List[Dict[str, Any]] = Field(default_factory=list)
