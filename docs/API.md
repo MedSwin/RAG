@@ -24,6 +24,8 @@ The medication services read `context.draftOrders` and the `medications` and `al
 
 Two-stage and full chat run the same rules after synthesis. The drugs the answer names are checked against drugs in the question, up to 20 recent chart rows, and chart allergy lines. A critical or warning alert leads the answer, is stored as `medication_safety` on the response and the trace, and adds its own card to the `patient-view` result.
 
+An accepted `patient-view` card's detail says whether an independent check read the evidence for a yes/no verdict. Patient-specific questions are never sent to the hosted check (ADR 0006), so for them the detail says any yes or no is the local model's alone.
+
 ## Evidence gate for factual questions
 
 The clinical gate asks for guideline, safety and evidence-quality facets. A question that asks for a dose, a drug, a treatment, a patient-specific decision or a management plan keeps those facets. A purely factual question (for example "Is endostatin a proangiogenic factor?") is judged on topical evidence instead: the best calibrated reranker score, how many documents clear the inclusion threshold, and the weighted share of the question's key terms found in the top passages. `SUFF_TOPICAL_THRESHOLD` (0.40) was set on 118 stored retrievals: 73% of answerable and none of the 29 factual unanswerable questions pass. `TOPICAL_GATE_ENABLED=false` restores the strict gate for every question. See `app/medswin/topical.py`.

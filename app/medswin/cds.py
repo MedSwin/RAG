@@ -129,6 +129,7 @@ def cards_from_chat(
         medium_name=_caution_drug_name(passages, decision, contradictions, severity="medium"),
         chart_caution=_chart_caution_line(decision, contradictions),
         evidence_caution=_evidence_caution_line(passages, decision, contradictions),
+        verdict_check=_verdict_check_line(response.answer_artifact.decision_check if response.answer_artifact else None) if accepted else "",
     )
     card: Dict[str, Any] = {
         "uuid": response.trace_id or str(uuid.uuid4()),
@@ -478,6 +479,27 @@ def _has_unresolved_caution(decision: Any, contradictions: List[Any]) -> bool:
     return any(not item.resolved and item.severity != "high" for item in pairs)
 
 
+def _verdict_check_line(check: Dict[str, Any] | None) -> str:
+    """Whether an independent check read the evidence for a yes/no verdict (ADR 0006).
+
+    A CDS card is usually about one patient, and patient-specific questions are never sent out,
+    so the card must say when a yes or no is the local model's alone. Same wording as the pages.
+    """
+    status = (check or {}).get("status")
+    if status == "decided":
+        probability = check.get("probability")
+        shown = f" (probability {probability:.2f})" if isinstance(probability, (int, float)) else ""
+        return f'Verdict checked: an independent model read the same evidence and decided "{check.get("verdict")}"{shown}.'
+    if status == "not_settled":
+        return "No yes or no is given: an independent check of the same evidence could not settle it."
+    if status in {"error", "not_checked"}:
+        return (
+            "Any yes or no in this card is the local model's alone and was not independently checked. "
+            "Read the evidence before relying on it."
+        )
+    return ""
+
+
 def _detail(
     *,
     accepted: bool,
@@ -492,6 +514,7 @@ def _detail(
     medium_name: str = "",
     chart_caution: str = "",
     evidence_caution: str = "",
+    verdict_check: str = "",
 ) -> str:
     missing_text = ", ".join(missing) if missing else "none"
     passage_text = ", ".join(passage_ids) if passage_ids else "none"
@@ -519,6 +542,8 @@ def _detail(
     if evidence_caution and evidence_caution.lower() not in lead.lower():
         sentence = evidence_caution if evidence_caution.endswith(".") else f"{evidence_caution}."
         lead = f"{lead} {sentence}"
+    if verdict_check:
+        lead = f"{lead} {verdict_check}"
     return (
         f"{lead} "
         f"Missing facets: {missing_text}. "

@@ -896,3 +896,18 @@ def test_passive_pairs_share_one_info_card():
     cards = response.json()["cards"]
     assert [card["indicator"] for card in cards] == ["info"]
     assert "2 minor interactions" in cards[0]["summary"]
+
+
+def test_a_card_says_when_its_yes_or_no_was_not_independently_checked():
+    """CDS calls are about one patient, whose yes/no questions never go to the hosted check (ADR 0006)."""
+    response = _response(accepted=True)
+    response.answer_artifact.decision_check = {"status": "not_checked", "reason": "patient_specific", "verdict": None}
+    card = cards_from_chat(response, patient_id="patient-1")[0]
+    assert "the local model's alone and was not independently checked" in card["detail"]
+    response.answer_artifact.decision_check = {"status": "decided", "verdict": "no", "probability": 0.91}
+    assert 'decided "no" (probability 0.91)' in cards_from_chat(response)[0]["detail"]
+    response.answer_artifact.decision_check = None
+    assert "independent" not in cards_from_chat(response)[0]["detail"]
+    refused = _response(accepted=False)
+    refused.answer_artifact.decision_check = {"status": "not_checked", "reason": "patient_specific", "verdict": None}
+    assert "independent" not in cards_from_chat(refused)[0]["detail"]
