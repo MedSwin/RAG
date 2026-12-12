@@ -416,6 +416,10 @@ contradicted a decided verdict (m7b-yn200d-repair): no contradicting text was sh
 repaired. 7 were withheld as unrepairable, 4 withheld by the model or the claim checks, and 3 answered in
 agreement on the fresh run. The repair now records why it failed, for the next run.
 
+### Reading the answer's stance (m7b-yn200d, 13 December 2026)
+
+The first-word check misses 6 of 21 answers whose text opposes the decision. `scripts/probes/stance_probe.py` asked a reader to say whether each written answer calls the question's claim true, false or not stated. The local 7B matched the judged stance on 87 of 120 answers and flagged 10 of the 21 (2 of the 6 the first word misses); it almost never reads "false". `fr-decider` matched 102 of 120 and flagged 17 of 21 (3 of the 6), but flagged 13 of 99 agreeing answers, mostly hedges read as false, at about 36 s a read and a second hosted call per answer. Not adopted.
+
 ## A local yes/no check from the claim verifier: not good enough (12 December 2026)
 
 Patient-specific questions are never sent to `fr-decider` (ADR 0006), so their yes or no is the 7B's

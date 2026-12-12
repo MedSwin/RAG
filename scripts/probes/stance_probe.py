@@ -54,15 +54,53 @@ def label(judged: str, truth: str, text: str) -> str | None:
     return None
 
 
+def read_7b(client: httpx.Client, url: str, question: str, text: str) -> str | None:
+    resp = client.post(url, json={
+        "messages": [{"role": "user", "content": PROMPT.format(question=question, answer=text)}],
+        "max_tokens": 20, "temperature": 0,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "stance", "schema": SCHEMA}},
+    })
+    content = resp.json()["choices"][0]["message"]["content"]
+    try:
+        return json.loads(content[content.index("{"): content.rindex("}") + 1]).get("stance")
+    except ValueError:
+        return None
+
+
+DECIDER_CHOICES = [
+    {"value": "true", "description": "The written answer says the claim in the question is true"},
+    {"value": "false", "description": "The written answer says the claim is false, or that it was not found or not shown"},
+    {"value": "not_stated", "description": "The written answer does not say either way"},
+]
+
+
+def read_decider(client: httpx.Client, question: str, text: str) -> str | None:
+    sys.path.insert(0, str(ROOT))
+    from app.core.config import settings
+
+    resp = client.post(
+        f"{str(settings.FREE_ROUTER_API_URL).rstrip('/')}/decisions",
+        headers={"Authorization": f"Bearer {settings.FREE_ROUTER_API_KEY}"},
+        json={"model": settings.DECISION_MODEL, "input": f"QUESTION: {question}\n\nWRITTEN ANSWER: {text}",
+              "questions": [{"type": "choice", "name": "stance", "choices": DECIDER_CHOICES,
+                             "instructions": "Judge only what the written answer says about the claim in the question, not whether it is correct."}]},
+    )
+    if resp.status_code != 200:
+        return None
+    return resp.json()["answers"][0].get("choice")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--artefact", default="artifacts/quality-eval/m7b-yn200d.json")
     ap.add_argument("--url", default="http://127.0.0.1:8765/v1/chat/completions")
+    ap.add_argument("--reader", choices=("7b", "fr-decider"), default="7b",
+                    help="fr-decider reads the answer through FreeRouter's Decisions API (public BioASQ text only)")
     args = ap.parse_args()
     artefact = ROOT / args.artefact
     rows = {r["query"]: r for r in json.loads(artefact.read_text())["pipelines"]["two-stage"]["rows"]["answerable"]}
     judged = json.loads(artefact.with_suffix(".judged.json").read_text())["pipelines"]["two-stage"]["rows"]
-    cache_path = HERE / f"{artefact.stem}.jsonl"
+    cache_path = HERE / (f"{artefact.stem}.jsonl" if args.reader == "7b" else f"{artefact.stem}.{args.reader}.jsonl")
     cache = {}
     if cache_path.exists():
         for line in cache_path.read_text().splitlines():
@@ -76,16 +114,7 @@ def main() -> None:
             if j["query"] in cache or gold is None or not text:
                 continue
             started = time.monotonic()
-            resp = client.post(args.url, json={
-                "messages": [{"role": "user", "content": PROMPT.format(question=j["query"], answer=text)}],
-                "max_tokens": 20, "temperature": 0,
-                "response_format": {"type": "json_schema", "json_schema": {"name": "stance", "schema": SCHEMA}},
-            })
-            content = resp.json()["choices"][0]["message"]["content"]
-            try:
-                stance = json.loads(content[content.index("{"): content.rindex("}") + 1]).get("stance")
-            except ValueError:
-                stance = None
+            stance = read_7b(client, args.url, j["query"], text) if args.reader == "7b" else read_decider(client, j["query"], text)
             decision = row.get("decision") or {}
             item = {"query": j["query"], "gold": gold, "stance": stance, "seconds": round(time.monotonic() - started, 1),
                     "decision": decision.get("verdict") if decision.get("status") == "decided" else decision.get("status"),
