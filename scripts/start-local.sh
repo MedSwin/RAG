@@ -149,6 +149,19 @@ operator() {
   python -m app.cli.operator "$@" "${args[@]}"
 }
 
+# UI audit F8: serve the React clinician app, not the fallback page, whenever Node is installed.
+build_web_if_stale() {
+  command -v npm >/dev/null 2>&1 || { echo "Node is not installed: /app/ serves the fallback page (web/public)."; return 0; }
+  [[ -f web/dist/index.html && -z "$(find web/src web/index.html web/package.json -newer web/dist/index.html -print -quit 2>/dev/null)" ]] && return 0
+  echo "Building the clinician app (web/dist) ..."
+  [[ -d web/node_modules ]] || npm --prefix web install --no-audit --no-fund
+  npm --prefix web run build >/dev/null
+}
+
+case "$COMMAND" in
+  serve|console|up) build_web_if_stale ;;
+esac
+
 case "$COMMAND" in
   serve) python -m uvicorn app.main:app --host "$APP_HOST" --port "$APP_PORT" ;;
   console|up|ask|open|status|index|stop) operator "$COMMAND" ;;

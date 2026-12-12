@@ -310,10 +310,23 @@ app.openapi = _openapi_with_bearer
 
 _WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 _WEB_PUBLIC = Path(__file__).resolve().parent.parent / "web" / "public"
+
+def _clinician_ui_note() -> str:
+    """Say which clinician page /app/ serves, and whether the React build is older than its sources (UI audit F8)."""
+    built = _WEB_DIST / "index.html"
+    if not built.is_file():
+        return "Clinician UI: fallback page (web/public); run `npm run build` in web/ for the React app"
+    sources = [p for p in (_WEB_DIST.parent / "src").rglob("*") if p.is_file()]
+    if any(p.stat().st_mtime > built.stat().st_mtime for p in sources):
+        return "Clinician UI: React build (web/dist) is OLDER than web/src; rebuild it with `npm run build` in web/"
+    return "Clinician UI: React build (web/dist)"
+
+
 if _WEB_DIST.is_dir():
     app.mount("/app", StaticFiles(directory=str(_WEB_DIST), html=True), name="clinician")
 elif _WEB_PUBLIC.is_dir():
     app.mount("/app", StaticFiles(directory=str(_WEB_PUBLIC), html=True), name="clinician")
+logger.info(_clinician_ui_note())
 
 
 @app.get("/")

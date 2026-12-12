@@ -75,3 +75,30 @@ def test_both_pages_send_the_signed_in_token_and_take_identity_from_it():
         assert "medswin-token" in text and "sessionStorage" in text, page
         assert "Authorization: `Bearer ${token}`" in text, page
         assert "claims.org_id ?? claims.org" in text, page
+
+
+def test_the_two_clinician_pages_keep_the_same_behaviour():
+    """UI audit F8: the React app and the fallback page must not drift apart."""
+    react = (ROOT / "web/src/App.tsx").read_text(encoding="utf-8") + (ROOT / "web/src/api.ts").read_text(encoding="utf-8")
+    fallback = (ROOT / "web/public/index.html").read_text(encoding="utf-8")
+
+    def removal_codes(text):
+        block = text[text.index("REMOVAL_TEXT") :]
+        block = block[: block.index("}")]
+        return set(re.findall(r"([a-z_]+):\s*['\"]", block))
+
+    assert removal_codes(react) == removal_codes(fallback) != set()
+    shared = [
+        "Cancel",
+        "Reference: ",
+        "Retrieved, not cited",
+        "Which passage backs each statement",
+        "Is this answer right for your patient?",
+        "Your feedback is recorded against this answer.",
+        "Sign in with an access token",
+        "You need to sign in",
+        "Kept for this browser tab only.",
+    ]
+    for phrase in shared:
+        assert phrase in react, f"React app lacks: {phrase}"
+        assert phrase in fallback, f"fallback page lacks: {phrase}"
