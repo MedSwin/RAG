@@ -1,0 +1,4 @@
+{
+ "_note": "Gate records per generator and decision model (story S-qualify-1). Written by scripts/qualify_generator.py; the newest record for a configuration decides. Read at API startup (GENERATOR_QUALIFICATION).",
+ "records": []
+}

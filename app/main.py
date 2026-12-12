@@ -159,6 +159,9 @@ async def lifespan(app: FastAPI):
 
     settings.enforce_local_models()
     settings.enforce_auth_settings()
+    from app.core.qualification import enforce_generator_qualification
+
+    enforce_generator_qualification()
     if settings.CLOUD_MODE:
         _validate_cloud_configuration()
         logger.info("Cloud mode configuration validated; skipping local HF embedding/reranker load")

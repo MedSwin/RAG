@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # which the evaluation harness does for FreeRouter runs. The hosted decision model is separate
     # (DECISION_MODEL) and was approved for production on 12 December 2026.
     ALLOW_HOSTED_MODELS: bool = False
+    # Story S-qualify-1: enforce refuses to start a generator without a qualifying gate record in
+    # GENERATOR_QUALIFICATION_FILE; warn logs it and reports it on /health; off skips the check.
+    GENERATOR_QUALIFICATION: str = "warn"
+    GENERATOR_QUALIFICATION_FILE: str = "docs/generator_qualification.json"
     CLOUD_PROVIDER: str = "bedrock"
     AWS_BEDROCK_REGION: str = "ap-southeast-2"
     AWS_BEDROCK_RERANK_REGION: str = "us-east-1"

@@ -194,6 +194,8 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
             "TOKENIZERS_PARALLELISM": "false",
             # The harness sets its own concurrency with --workers; do not refuse its requests.
             "CHAT_MAX_CONCURRENCY": "64",
+            # This run produces the evidence that qualifies a generator (story S-qualify-1).
+            "GENERATOR_QUALIFICATION": "off",
         }
     )
     if args.backend == "medswin_local":
@@ -337,6 +339,17 @@ def load_adjudicated(data_dir: Path) -> dict[str, set[str]]:
     return {item["query"]: {str(x) for x in item["pmids"]} for item in data.get("items", [])}
 
 
+def releases_seen(results: dict[str, Any]) -> list[dict[str, str]]:
+    """Every distinct release stamp the run's answers carried; more than one means a mixed run."""
+    seen: list[dict[str, str]] = []
+    for result in results["pipelines"].values():
+        for group in ("answerable", "unanswerable"):
+            for row in result["rows"].get(group) or []:
+                if row.get("release") and row["release"] not in seen:
+                    seen.append(row["release"])
+    return seen
+
+
 def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, q: dict[str, Any] | None = None, facets: str = "clinical") -> dict[str, Any]:
     t0 = time.time()
     constraints: dict[str, Any] = {"source_policy": "LIT_ONLY", "ranking_depth": 20}
@@ -398,6 +411,9 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         "gate_reason": (d.get("sufficiency_decision") or {}).get("reason") or pol.get("reason"),
         "missing_facets": (d.get("sufficiency_decision") or {}).get("missing_facets"),
         "top_rerank_p": max([e.get("calibrated_score") or 0 for e in (d.get("evidence_bundle") or {}).get("passages", [])] or [0]),
+        # The release stamp names the generator and decision model this answer came from, so a
+        # gate result can qualify exactly that configuration (scripts/qualify_generator.py).
+        "release": d.get("release"),
     }
     if "error" in out["degraded"]:
         # The API withholds when the pipeline itself fails (for example a provider 503). That is an
@@ -661,6 +677,7 @@ def main() -> int:
             proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             proc.kill()
+    results["releases"] = releases_seen(results)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{name}.json").write_text(json.dumps(results, indent=1))
     if ckpt.errored:

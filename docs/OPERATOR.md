@@ -1,3 +1,11 @@
 # Operator guide
 
 Use `./scripts/start-local.sh` for the interactive console. Ask with `--mode naive|two-stage|full|all`; `all` compares all three responses through `/api/v1/pipelines/compare`. Status probes `/health`, `/api/v1/pipelines/ready`, storage, and the local MedSwin server. Benchmark execution is `./scripts/start-local.sh system-eval`; it is not an interactive review workflow.
+
+## Qualifying a generator
+
+A generator and decision model serve clinicians after an evaluation run of that configuration met the release gates in `docs/eval_gates.json` (story S-qualify-1).
+
+1. Evaluate it: `.venv/bin/python scripts/eval_quality.py --backend medswin_local --pipelines two-stage ... --label <label>`. Each answer carries the release stamp, and the artefact lists the stamps it saw.
+2. Record the result: `.venv/bin/python scripts/qualify_generator.py artifacts/quality-eval/<label>.json [more artefacts of the same configuration]`. Each gate is judged from the first artefact that measured it, so an accuracy run, a repeat run and a counterfactual run can qualify one configuration together. The record goes into `docs/generator_qualification.json` whatever the verdict; commit it.
+3. At startup the API looks up its own generator and decision model there. A record qualifies when no gate failed and none was missing (a gate that is inconclusive at this sample size does not disqualify). `GENERATOR_QUALIFICATION=enforce` refuses to start without one and names the model; `warn` (the default) logs it; `/metrics` shows `medswin_generator_qualified` as 1 or 0 either way.

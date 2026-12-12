@@ -12,7 +12,7 @@ import subprocess
 import threading
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, List, Tuple
 
 from app.core.config import settings
 
@@ -171,7 +171,24 @@ def render() -> str:
         ]
         for (pipeline, reason), count in sorted(_REMOVED.items()):
             lines.append(f'medswin_removed_sentences_total{{pipeline="{pipeline}",reason="{reason}"}} {count}')
+    lines += _qualification_lines()
     return "\n".join(lines) + "\n"
+
+
+def _qualification_lines() -> List[str]:
+    """Story S-qualify-1: 1 when the serving generator has a qualifying gate record, else 0. Alert on 0."""
+    try:
+        from app.core.qualification import qualification_status
+
+        status = qualification_status()
+    except Exception:  # noqa: BLE001
+        return []
+    verdict = status.get("verdict") or "none"
+    return [
+        "# HELP medswin_generator_qualified 1 when the serving generator and decision model have a qualifying gate record.",
+        "# TYPE medswin_generator_qualified gauge",
+        f'medswin_generator_qualified{{verdict="{verdict}",mode="{status.get("mode")}"}} {1 if status.get("qualified") else 0}',
+    ]
 
 
 def _git_sha() -> str:
