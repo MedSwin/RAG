@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     # The local 7B decodes about 11 tokens a second on MPS and serves one request at a time, so a
     # 384-token answer queued behind another takes about 70 s. Hosted models keep LLM_TIMEOUT_S.
     MEDSWIN_LLM_TIMEOUT_S: int = 180
+    # Each chat or CDS request ends within this many seconds, in an answer or a typed abstention
+    # (agentic audit M5). Two-stage answers on the 7B ran at a 95th percentile of about 110 s; the
+    # full pipeline makes more model calls. 0 turns the budget off.
+    CHAT_DEADLINE_S: float = 600.0
     RERANK_TIMEOUT_S: int = 30
     EMBED_TIMEOUT_S: int = 30
     MODEL_RATE_LIMIT_MAX_ATTEMPTS: int = 6

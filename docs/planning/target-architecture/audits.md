@@ -15,7 +15,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | M2 | The 7B's self-reported confidence and a default "supports" polarity fed the gate | Fixed (cf75772): MiniCheck support caps each specialist claim; unknown polarity dropped |
 | M3 | The premise step was missing from the trace; the stamp missed app/prompts and uncommitted changes | Fixed (163b1a6) |
 | M4 | Schema-constrained decoding can silently fall back to free decoding | Built: story S-record-2; true finish_reason, schema_constrained, logged 400 retry, MEDSWIN_REQUIRE_SCHEMA; the live server needs a restart to report them |
-| M5 | No overall request deadline or cancellation | Open: epic request-budget (CAP-13) |
+| M5 | No overall request deadline or cancellation | Partly fixed: CHAT_DEADLINE_S (600 s) ends a request in a stored abstention (S-budget-1); cancel on disconnect open (S-budget-2) |
 | L1 | MiniCheck inference was not serialised | Fixed (c949834) |
 | L2 | The verifier failed open on partial results | Fixed (c949834) |
 | L3 | Normaliser keywords and weights can widen facet matching | Open |
@@ -33,7 +33,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F-05 | No request body size limit | Fixed (4e4cc82): 413 over 1 MB |
 | F-06 | CDS Hooks `clinicalQuestion` bypasses the 6,000-character limit | Fixed (4e4cc82) |
 | F-07 | 422 bodies echo the full input, including PHI | Fixed (4e4cc82) |
-| F-08 | No admission control or deadline on chat and CDS calls | Open: epic request-budget |
+| F-08 | No admission control or deadline on chat and CDS calls | Partly fixed: deadline (S-budget-1); no admission control on chat yet |
 | F-09 | CDS feedback is not idempotent | Fixed: one row per clinician, card, outcome and time; replays not counted; 100 items per body |
 | F-10 | Chart text returned to clinicians by retrieval search | Fixed: operators only, as on storage routes; no care-team check exists (decisions.md) |
 | F-11 | `/storage/stats` returns the shared index manifest | Fixed: operators only |

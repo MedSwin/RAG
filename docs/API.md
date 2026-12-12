@@ -87,6 +87,10 @@ These are starting values, not clinical requirements. Change them in one place i
 - With `ENABLE_AUTH=true` the server refuses to start without `AUTH_JWT_AUDIENCE`, `AUTH_JWT_ISSUER` and a secret of at least 32 characters.
 - The review below predates these changes. Its API5 line was wrong: embedding refresh wrote without the operator role.
 
+## Request budget
+
+Each chat and CDS Hooks request ends within `CHAT_DEADLINE_S` (600 s by default). A request that runs over ends in an abstention with `degraded_mode.deadline` and `degraded_mode.error`, and its trace is stored. Work is not yet cancelled when the caller disconnects.
+
 ## Security review (2026-12-11)
 
 OWASP API Top 10 2023, read from the code and the generated OpenAPI spec. Nothing was tested against a running service with authentication on.

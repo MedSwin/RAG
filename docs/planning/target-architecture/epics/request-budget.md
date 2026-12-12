@@ -3,7 +3,7 @@ Covers: CAP-13
 Initiative: I-3
 
 ## Story S-budget-1: End a request at its time budget
-Status: draft
+Status: built
 Verify: with a generator stub that sleeps past the budget, the response is a typed degraded abstention within the budget plus a few seconds.
 
 ## Story S-budget-2: Stop model work when the caller disconnects

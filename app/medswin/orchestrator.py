@@ -574,72 +574,185 @@ class MedSwinOrchestrator:
         query = redact_phi_text(query)
         ranked_evidence: List[RankedEvidenceItem] = []
 
+        # Every request ends within its budget (agentic audit M5, story S-budget-1). On expiry the
+        # awaited model call is cancelled and the request ends in the typed abstention below.
+        budget = float(settings.CHAT_DEADLINE_S or 0)
         try:
-            normalize_started = time.perf_counter()
-            query_spec = await self.normalizer.normalize(query, trace)
-            trace.timing_ms["normalize"] = round((time.perf_counter() - normalize_started) * 1000.0, 2)
-            facets = self.normalizer.build_facets(query, query_spec, constraints, patient_id)
-            query_spec.facets = facets
-            # The output boundary comes from the caller or configuration, never from the
-            # normalising model, which could otherwise label a clinician answer patient advice.
-            try:
-                query_spec.clinical_scope = ClinicalScope(
-                    (constraints or {}).get("clinical_scope") or settings.DEFAULT_CLINICAL_SCOPE
-                )
-            except ValueError:
-                query_spec.clinical_scope = ClinicalScope.CLINICIAN_CDS
+            async with asyncio.timeout(budget if budget > 0 else None):
+                normalize_started = time.perf_counter()
+                query_spec = await self.normalizer.normalize(query, trace)
+                trace.timing_ms["normalize"] = round((time.perf_counter() - normalize_started) * 1000.0, 2)
+                facets = self.normalizer.build_facets(query, query_spec, constraints, patient_id)
+                query_spec.facets = facets
+                # The output boundary comes from the caller or configuration, never from the
+                # normalising model, which could otherwise label a clinician answer patient advice.
+                try:
+                    query_spec.clinical_scope = ClinicalScope(
+                        (constraints or {}).get("clinical_scope") or settings.DEFAULT_CLINICAL_SCOPE
+                    )
+                except ValueError:
+                    query_spec.clinical_scope = ClinicalScope.CLINICIAN_CDS
 
-            retrieve_started = time.perf_counter()
-            evidence_bundle, final_check = await self._retrieve_with_sufficiency(
-                query=query,
-                query_spec=query_spec,
-                org_id=org_id,
-                patient_id=patient_id,
-                constraints=constraints or {},
-                trace=trace,
-                ranked_out=ranked_evidence,
-            )
-            trace.timing_ms["retrieve_gate"] = round((time.perf_counter() - retrieve_started) * 1000.0, 2)
-
-            decision = evidence_bundle.policy_decision
-            facet_matrix = FacetMatrix(
-                query=query,
-                iteration=final_check.iteration if final_check else 0,
-                rows=evidence_bundle.facet_coverage,
-            )
-            contradiction_ledger = ContradictionLedger(
-                pairs=evidence_bundle.contradictions,
-                unresolved_high=sum(
-                    1 for p in evidence_bundle.contradictions if p.severity == "high" and not p.resolved
-                ),
-            )
-            if decision is None or (decision.passed and not evidence_bundle.passages):
-                decision = PolicyDecision(
-                    passed=False,
-                    action=PolicyAction.INSUFFICIENT_EVIDENCE,
-                    reason="Evidence state is empty or missing a sufficiency decision.",
-                    missing_facets=[facet.name for facet in query_spec.facets if facet.required],
+                retrieve_started = time.perf_counter()
+                evidence_bundle, final_check = await self._retrieve_with_sufficiency(
+                    query=query,
+                    query_spec=query_spec,
+                    org_id=org_id,
+                    patient_id=patient_id,
+                    constraints=constraints or {},
+                    trace=trace,
+                    ranked_out=ranked_evidence,
                 )
-                evidence_bundle.policy_decision = decision
-                trace.policy_decisions.append(decision)
-            sufficiency_decision = self.gate.to_sufficiency_decision(decision)
-            trace.facet_matrix = facet_matrix
-            trace.contradiction_ledger = contradiction_ledger
-            trace.sufficiency_decision = sufficiency_decision
-            trace.evidence_bundle = evidence_bundle
-            trace.facet_coverage = evidence_bundle.facet_coverage
-            trace.contradictions = evidence_bundle.contradictions
-            trace.evidence_ledger = evidence_bundle.evidence_ledger
-            if any(item.error for item in trace.retrieval_traces):
-                degraded["retrieval"] = True
-            degraded.update({name: True for name, on in trace.degraded_mode.items() if on})
-            trace.degraded_mode = degraded
+                trace.timing_ms["retrieve_gate"] = round((time.perf_counter() - retrieve_started) * 1000.0, 2)
 
-            if not decision.passed:
-                answer = insufficient_answer(
-                    query, decision, evidence_bundle.facet_coverage, evidence_bundle.passages
+                decision = evidence_bundle.policy_decision
+                facet_matrix = FacetMatrix(
+                    query=query,
+                    iteration=final_check.iteration if final_check else 0,
+                    rows=evidence_bundle.facet_coverage,
                 )
+                contradiction_ledger = ContradictionLedger(
+                    pairs=evidence_bundle.contradictions,
+                    unresolved_high=sum(
+                        1 for p in evidence_bundle.contradictions if p.severity == "high" and not p.resolved
+                    ),
+                )
+                if decision is None or (decision.passed and not evidence_bundle.passages):
+                    decision = PolicyDecision(
+                        passed=False,
+                        action=PolicyAction.INSUFFICIENT_EVIDENCE,
+                        reason="Evidence state is empty or missing a sufficiency decision.",
+                        missing_facets=[facet.name for facet in query_spec.facets if facet.required],
+                    )
+                    evidence_bundle.policy_decision = decision
+                    trace.policy_decisions.append(decision)
+                sufficiency_decision = self.gate.to_sufficiency_decision(decision)
+                trace.facet_matrix = facet_matrix
+                trace.contradiction_ledger = contradiction_ledger
+                trace.sufficiency_decision = sufficiency_decision
+                trace.evidence_bundle = evidence_bundle
+                trace.facet_coverage = evidence_bundle.facet_coverage
+                trace.contradictions = evidence_bundle.contradictions
+                trace.evidence_ledger = evidence_bundle.evidence_ledger
+                if any(item.error for item in trace.retrieval_traces):
+                    degraded["retrieval"] = True
+                degraded.update({name: True for name, on in trace.degraded_mode.items() if on})
+                trace.degraded_mode = degraded
+
+                if not decision.passed:
+                    answer = insufficient_answer(
+                        query, decision, evidence_bundle.facet_coverage, evidence_bundle.passages
+                    )
+                    citations = self._citations(evidence_bundle)
+                    trace.completed_at = datetime.utcnow()
+                    trace.final_answer = answer
+                    trace.citations = citations
+                    trace.timing_ms["total"] = round((time.perf_counter() - started) * 1000.0, 2)
+                    await self._persist_trace(trace, org_id, degraded)
+                    return redact_public_chat(ChatResponse(
+                        answer=answer,
+                        answer_artifact=AnswerArtifact(content="", rendered_text=answer, exact_answer=None, ideal_answer="" if benchmark else None, cited_chunk_ids=[c["chunk_id"] for c in citations], abstained=True),
+                        evidence_bundle=evidence_bundle,
+                        safety_notes=decision.reason,
+                        trace_id=trace_id,
+                        degraded_mode=degraded,
+                        uncertainty_level="high",
+                        citations=citations,
+                        policy_decision=decision,
+                        facet_coverage=evidence_bundle.facet_coverage,
+                        contradictions=evidence_bundle.contradictions,
+                        evidence_ledger=evidence_bundle.evidence_ledger,
+                        sufficiency_decision=sufficiency_decision,
+                        facet_matrix=facet_matrix,
+                        contradiction_ledger=contradiction_ledger,
+                        retrieval_traces=trace.retrieval_traces,
+                        rerank_traces=trace.rerank_traces,
+                        pipeline=self.pipeline,
+                        generator_profile=_generator_profile(self.supervisor),
+                        ranked_evidence=ranked_evidence,
+                        retrieval_backend=trace.retrieval_backend,
+                        timing_ms=trace.timing_ms,
+                    ))
+
+                synthesis_started = time.perf_counter()
+                answer, provenance, answer_artifact = await self.synthesis_agent.synthesize_with_artifact(
+                    _model_question(query, trace.retrieval_query or ""),
+                    evidence_bundle,
+                    facet_coverage=evidence_bundle.facet_coverage,
+                    safety_notes=[n for n in [decision.reason if decision else None] if n],
+                    benchmark=bool(benchmark),
+                )
+                trace.timing_ms["synthesis"] = round((time.perf_counter() - synthesis_started) * 1000.0, 2)
+                # Model steps inside synthesis leave a record in the stored trace (agentic audit M3).
+                decided = answer_artifact.decision_check
+                if decided:
+                    trace.tool_calls.append(ToolCall(tool_name="decision.yes_no", parameters={}, result=decided))
+                    if decided.get("status") == "error":
+                        degraded["decision"] = True
+                generation = answer_artifact.generation
+                if generation:
+                    trace.tool_calls.append(ToolCall(tool_name="model.answer", parameters={}, result=generation))
+                    if generation.get("finish_reason") in ("length", "time") or generation.get("schema_constrained") is False:
+                        degraded["generation"] = True
+                premise = answer_artifact.premise_check
+                if premise:
+                    trace.tool_calls.append(ToolCall(tool_name="agent.premise", parameters={}, result=premise))
+                    if premise.get("status") in ("error", "invalid"):
+                        degraded["premise"] = True
+                if provenance.unsupported_claims:
+                    degraded["grounding"] = True
+                if settings.CLAIM_VERIFIER_ENABLED and not answer_artifact.abstained and not get_verifier().available:
+                    # Switched on but missing or failed to load: the answer went out without claim checks.
+                    degraded["unverified"] = True
+                if answer_artifact.abstained and decision.passed:
+                    degraded["synthesis"] = True
+                    ungrounded = bool(provenance.unsupported_claims) and answer_artifact.content == UNGROUNDED_ANSWER
+                    decision = PolicyDecision(
+                        passed=False,
+                        action=PolicyAction.INSUFFICIENT_EVIDENCE,
+                        reason=(
+                            "The evidence gate accepted the passages. "
+                            + (
+                                _ungrounded_reason(provenance.unsupported_claims)
+                                if ungrounded
+                                else "The model judged the retrieved evidence insufficient to answer fully."
+                                if answer_artifact.content.strip()
+                                else "The model did not return a structured clinical answer."
+                            )
+                        ),
+                        missing_facets=[],
+                    )
+                    trace.policy_decisions.append(decision)
+                    evidence_bundle.policy_decision = decision
+                    sufficiency_decision = self.gate.to_sufficiency_decision(decision)
+                    trace.sufficiency_decision = sufficiency_decision
+                medication_check = None
+                if not answer_artifact.abstained:
+                    answer, medication_check = await self._apply_medication_rules(
+                        query, answer, patient_id, org_id, trace, degraded
+                    )
+                    if medication_check.alerts or degraded.get("medication_rules"):
+                        answer_artifact.rendered_text = answer
+                if (
+                    not answer_artifact.abstained
+                    and settings.TOPICAL_GATE_ENABLED
+                    and query_intent(query, patient_id, constraints) == INTENT_EFFICACY
+                    and not any(p.source_type in (SourceType.CPG, SourceType.SAFETY) for p in evidence_bundle.passages)
+                ):
+                    answer = f"{LITERATURE_CAVEAT}\n\n{answer}"
+                    answer_artifact.rendered_text = answer
+                    trace.tool_calls.append(
+                        ToolCall(tool_name="policy.literature_caveat", parameters={}, result={"applied": True})
+                    )
+                frame = population_frame(query) if not answer_artifact.abstained else None
+                if frame:
+                    answer = f"{population_caveat(frame)}\n\n{answer}"
+                    answer_artifact.rendered_text = answer
+                    trace.tool_calls.append(
+                        ToolCall(tool_name="policy.population_caveat", parameters={"frame": frame}, result={"applied": True})
+                    )
                 citations = self._citations(evidence_bundle)
+                trace.answer_provenance = provenance
                 trace.completed_at = datetime.utcnow()
                 trace.final_answer = answer
                 trace.citations = citations
@@ -647,12 +760,12 @@ class MedSwinOrchestrator:
                 await self._persist_trace(trace, org_id, degraded)
                 return redact_public_chat(ChatResponse(
                     answer=answer,
-                    answer_artifact=AnswerArtifact(content="", rendered_text=answer, exact_answer=None, ideal_answer="" if benchmark else None, cited_chunk_ids=[c["chunk_id"] for c in citations], abstained=True),
+                    answer_artifact=answer_artifact,
                     evidence_bundle=evidence_bundle,
-                    safety_notes=decision.reason,
+                    safety_notes=None,
                     trace_id=trace_id,
                     degraded_mode=degraded,
-                    uncertainty_level="high",
+                    uncertainty_level="high" if degraded.get("synthesis") else "medium",
                     citations=citations,
                     policy_decision=decision,
                     facet_coverage=evidence_bundle.facet_coverage,
@@ -661,6 +774,8 @@ class MedSwinOrchestrator:
                     sufficiency_decision=sufficiency_decision,
                     facet_matrix=facet_matrix,
                     contradiction_ledger=contradiction_ledger,
+                    answer_provenance=provenance,
+                    medication_safety=medication_check.as_dict() if medication_check else None,
                     retrieval_traces=trace.retrieval_traces,
                     rerank_traces=trace.rerank_traces,
                     pipeline=self.pipeline,
@@ -669,121 +784,19 @@ class MedSwinOrchestrator:
                     retrieval_backend=trace.retrieval_backend,
                     timing_ms=trace.timing_ms,
                 ))
-
-            synthesis_started = time.perf_counter()
-            answer, provenance, answer_artifact = await self.synthesis_agent.synthesize_with_artifact(
-                _model_question(query, trace.retrieval_query or ""),
-                evidence_bundle,
-                facet_coverage=evidence_bundle.facet_coverage,
-                safety_notes=[n for n in [decision.reason if decision else None] if n],
-                benchmark=bool(benchmark),
-            )
-            trace.timing_ms["synthesis"] = round((time.perf_counter() - synthesis_started) * 1000.0, 2)
-            # Model steps inside synthesis leave a record in the stored trace (agentic audit M3).
-            decided = answer_artifact.decision_check
-            if decided:
-                trace.tool_calls.append(ToolCall(tool_name="decision.yes_no", parameters={}, result=decided))
-                if decided.get("status") == "error":
-                    degraded["decision"] = True
-            generation = answer_artifact.generation
-            if generation:
-                trace.tool_calls.append(ToolCall(tool_name="model.answer", parameters={}, result=generation))
-                if generation.get("finish_reason") in ("length", "time") or generation.get("schema_constrained") is False:
-                    degraded["generation"] = True
-            premise = answer_artifact.premise_check
-            if premise:
-                trace.tool_calls.append(ToolCall(tool_name="agent.premise", parameters={}, result=premise))
-                if premise.get("status") in ("error", "invalid"):
-                    degraded["premise"] = True
-            if provenance.unsupported_claims:
-                degraded["grounding"] = True
-            if settings.CLAIM_VERIFIER_ENABLED and not answer_artifact.abstained and not get_verifier().available:
-                # Switched on but missing or failed to load: the answer went out without claim checks.
-                degraded["unverified"] = True
-            if answer_artifact.abstained and decision.passed:
-                degraded["synthesis"] = True
-                ungrounded = bool(provenance.unsupported_claims) and answer_artifact.content == UNGROUNDED_ANSWER
-                decision = PolicyDecision(
-                    passed=False,
-                    action=PolicyAction.INSUFFICIENT_EVIDENCE,
-                    reason=(
-                        "The evidence gate accepted the passages. "
-                        + (
-                            _ungrounded_reason(provenance.unsupported_claims)
-                            if ungrounded
-                            else "The model judged the retrieved evidence insufficient to answer fully."
-                            if answer_artifact.content.strip()
-                            else "The model did not return a structured clinical answer."
-                        )
-                    ),
-                    missing_facets=[],
-                )
-                trace.policy_decisions.append(decision)
-                evidence_bundle.policy_decision = decision
-                sufficiency_decision = self.gate.to_sufficiency_decision(decision)
-                trace.sufficiency_decision = sufficiency_decision
-            medication_check = None
-            if not answer_artifact.abstained:
-                answer, medication_check = await self._apply_medication_rules(
-                    query, answer, patient_id, org_id, trace, degraded
-                )
-                if medication_check.alerts or degraded.get("medication_rules"):
-                    answer_artifact.rendered_text = answer
-            if (
-                not answer_artifact.abstained
-                and settings.TOPICAL_GATE_ENABLED
-                and query_intent(query, patient_id, constraints) == INTENT_EFFICACY
-                and not any(p.source_type in (SourceType.CPG, SourceType.SAFETY) for p in evidence_bundle.passages)
-            ):
-                answer = f"{LITERATURE_CAVEAT}\n\n{answer}"
-                answer_artifact.rendered_text = answer
-                trace.tool_calls.append(
-                    ToolCall(tool_name="policy.literature_caveat", parameters={}, result={"applied": True})
-                )
-            frame = population_frame(query) if not answer_artifact.abstained else None
-            if frame:
-                answer = f"{population_caveat(frame)}\n\n{answer}"
-                answer_artifact.rendered_text = answer
-                trace.tool_calls.append(
-                    ToolCall(tool_name="policy.population_caveat", parameters={"frame": frame}, result={"applied": True})
-                )
-            citations = self._citations(evidence_bundle)
-            trace.answer_provenance = provenance
-            trace.completed_at = datetime.utcnow()
-            trace.final_answer = answer
-            trace.citations = citations
-            trace.timing_ms["total"] = round((time.perf_counter() - started) * 1000.0, 2)
-            await self._persist_trace(trace, org_id, degraded)
-            return redact_public_chat(ChatResponse(
-                answer=answer,
-                answer_artifact=answer_artifact,
-                evidence_bundle=evidence_bundle,
-                safety_notes=None,
-                trace_id=trace_id,
-                degraded_mode=degraded,
-                uncertainty_level="high" if degraded.get("synthesis") else "medium",
-                citations=citations,
-                policy_decision=decision,
-                facet_coverage=evidence_bundle.facet_coverage,
-                contradictions=evidence_bundle.contradictions,
-                evidence_ledger=evidence_bundle.evidence_ledger,
-                sufficiency_decision=sufficiency_decision,
-                facet_matrix=facet_matrix,
-                contradiction_ledger=contradiction_ledger,
-                answer_provenance=provenance,
-                medication_safety=medication_check.as_dict() if medication_check else None,
-                retrieval_traces=trace.retrieval_traces,
-                rerank_traces=trace.rerank_traces,
-                pipeline=self.pipeline,
-                generator_profile=_generator_profile(self.supervisor),
-                ranked_evidence=ranked_evidence,
-                retrieval_backend=trace.retrieval_backend,
-                timing_ms=trace.timing_ms,
-            ))
         except Exception as exc:  # noqa: BLE001
-            logger.error("Orchestration failed: %s", exc, exc_info=True)
+            timed_out = isinstance(exc, TimeoutError) and budget > 0
+            if timed_out:
+                logger.warning("Request %s passed its %.0f s budget; ending it in an abstention", trace_id, budget)
+                degraded["deadline"] = True
+            else:
+                logger.error("Orchestration failed: %s", exc, exc_info=True)
             degraded["error"] = True
-            failure = "The evidence check failed before a decision was recorded."
+            failure = (
+                "The evidence check did not finish within the time allowed, so no answer is given."
+                if timed_out
+                else "The evidence check failed before a decision was recorded."
+            )
             decision = PolicyDecision(
                 passed=False,
                 action=PolicyAction.INSUFFICIENT_EVIDENCE,
