@@ -18,6 +18,12 @@ INTENDED_USE = (
 
 _DEGRADED_TEXT = {
     "calibration": "Retrieval scores are uncalibrated.",
+    "retrieval": "Part of the evidence search failed, so some evidence may not have been read.",
+    "empty_corpus": "No evidence has been loaded for this organisation.",
+    "empty_index": "The search index is empty or missing, so stored passages could not be searched.",
+    "no_embeddings": "Stored passages have no embeddings, so they could not be searched.",
+    "empty_retrieval": "The search returned no passages.",
+    "session": "The conversation could not be saved.",
     "synthesis": "The model's structured answer was unusable.",
     "grounding": "Sentences were removed because they were not supported by the shown evidence.",
     "unverified": "The claim verifier could not run, so sentences were not checked against the evidence.",

@@ -68,6 +68,8 @@ from app.services.medswin.governance import build_citation, redact_phi_text, red
 from app.safety.drug_rules import MedicationCheck, chart_allergies, check_medications, find_drugs
 from app.safety.untrusted import quote_untrusted
 
+SEARCH_FAILED = "The evidence search failed, so no evidence was read. This is not a finding about the evidence."
+CORPUS_EMPTY = "No evidence has been loaded for this organisation, so nothing was searched. This is not a finding about the evidence."
 logger = logging.getLogger(__name__)
 
 
@@ -532,6 +534,16 @@ class MedSwinOrchestrator:
             session_id = session_id or str(uuid.uuid4())
         return session_id
 
+    async def _corpus_is_empty(self, org_id: str) -> bool:
+        """True only when the database confirms the organisation has no stored passages at all."""
+        try:
+            from app.core.database import get_database
+
+            return await get_database().chunks.count_documents({"org_id": org_id}, limit=1) == 0
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Corpus count failed: %s", type(exc).__name__)
+            return False
+
     async def _persist_trace(self, trace: AuditTrace, org_id: str, degraded: Dict[str, bool]) -> None:
         """Store the audit trace. A database failure does not replace the answer."""
         try:
@@ -606,6 +618,10 @@ class MedSwinOrchestrator:
                 trace.timing_ms["retrieve_gate"] = round((time.perf_counter() - retrieve_started) * 1000.0, 2)
 
                 decision = evidence_bundle.policy_decision
+                # A search that failed and found nothing read no evidence: that is a system failure,
+                # not a finding that the evidence is insufficient (for example, no index built yet).
+                search_failed = any(item.error for item in trace.retrieval_traces) and not evidence_bundle.passages
+                corpus_empty = not evidence_bundle.passages and not search_failed and await self._corpus_is_empty(org_id)
                 facet_matrix = FacetMatrix(
                     query=query,
                     iteration=final_check.iteration if final_check else 0,
@@ -617,7 +633,17 @@ class MedSwinOrchestrator:
                         1 for p in evidence_bundle.contradictions if p.severity == "high" and not p.resolved
                     ),
                 )
-                if decision is None or (decision.passed and not evidence_bundle.passages):
+                if search_failed or corpus_empty:
+                    decision = PolicyDecision(
+                        passed=False,
+                        action=PolicyAction.INSUFFICIENT_EVIDENCE,
+                        reason=SEARCH_FAILED if search_failed else CORPUS_EMPTY,
+                        missing_facets=[],
+                    )
+                    evidence_bundle.policy_decision = decision
+                    trace.policy_decisions.append(decision)
+                    trace.error_type = "EvidenceSearchFailed" if search_failed else "NoEvidenceLoaded"
+                elif decision is None or (decision.passed and not evidence_bundle.passages):
                     decision = PolicyDecision(
                         passed=False,
                         action=PolicyAction.INSUFFICIENT_EVIDENCE,
@@ -636,11 +662,15 @@ class MedSwinOrchestrator:
                 trace.evidence_ledger = evidence_bundle.evidence_ledger
                 if any(item.error for item in trace.retrieval_traces):
                     degraded["retrieval"] = True
+                if corpus_empty:
+                    degraded["empty_corpus"] = True
+                if search_failed or corpus_empty:
+                    degraded["error"] = True
                 degraded.update({name: True for name, on in trace.degraded_mode.items() if on})
                 trace.degraded_mode = degraded
 
                 if not decision.passed:
-                    answer = insufficient_answer(
+                    answer = decision.reason if search_failed or corpus_empty else insufficient_answer(
                         query, decision, evidence_bundle.facet_coverage, evidence_bundle.passages
                     )
                     citations = self._citations(evidence_bundle)

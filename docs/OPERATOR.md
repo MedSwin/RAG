@@ -19,6 +19,10 @@ Before merging a change to prompts, gates, retrieval or models, run the fixed fa
 
 `CHANGE_GATE_BACKEND` and `CHANGE_GATE_MODEL` choose the generator (default FreeRouter `fr-fast`, about 15 minutes). It needs the GPU for retrieval, so do not run it beside another evaluation.
 
+## When every answer is a system error
+
+A gated answer is a system error, not an abstention, when the evidence search itself failed or the organisation has no evidence loaded. The answer says which: "The evidence search failed" (see the API log for the retriever's error) or "No evidence has been loaded for this organisation" (ingest the corpus under that `org_id`, then refresh embeddings and build the index with `.venv/bin/python -m app.cli.operator index --org-id <org>`). The trace's `error_type` is `EvidenceSearchFailed` or `NoEvidenceLoaded`, and `/metrics` counts both under the `error` reason with the `empty_corpus` or `retrieval` degraded flag.
+
 ## Checking the audit trail
 
 Stored traces are written once and never updated. Each is hashed as the database holds it and appended to its organisation's hash chain (`trace_chain` collection).

@@ -1704,3 +1704,84 @@ def test_a_chart_read_failure_is_flagged_not_treated_as_an_empty_chart():
     returned = asyncio.run(orchestrator._patient_query("Which dose?", "org", "pt-1", {}, trace))
     assert returned == "Which dose?"
     assert trace.degraded_mode["patient_context"] is True
+
+
+def _no_passage_orchestrator(stored, *, search_error=None, chunks_in_org=None):
+    from app.schemas.enums import PolicyAction
+    from app.schemas.evidence import EvidenceBundle, PolicyDecision
+    from app.schemas.traces import RetrievalTrace
+
+    class Traces:
+        async def create(self, trace, org_id):
+            stored.append(trace)
+            return {}
+
+    class Sessions:
+        async def create(self, session, org_id):
+            return {}
+
+    class Normalizer:
+        async def normalize(self, query, trace):
+            return QuerySpec(canonical_terms=["treatment"])
+
+        def build_facets(self, query, query_spec, constraints, patient_id):
+            return [ClinicalFacet(name="treatment", required=True, threshold=0.7)]
+
+    orchestrator = MedSwinOrchestrator(
+        embedding_client=FakeEmbeddingClient(), reranker_client=None, pipeline=PipelineId.TWO_STAGE
+    )
+    orchestrator.session_repo = Sessions()
+    orchestrator.trace_repo = Traces()
+    orchestrator.normalizer = Normalizer()
+    bundle = EvidenceBundle(
+        passages=[], total_tokens=0, cpg_count=0, emr_count=0, lit_count=0,
+        policy_decision=PolicyDecision(passed=False, action=PolicyAction.INSUFFICIENT_EVIDENCE, reason="Evidence is not sufficient."),
+    )
+
+    async def _retrieve(**kwargs):
+        kwargs["trace"].retrieval_traces.append(RetrievalTrace(error=search_error))
+        return bundle, type("Check", (), {"iteration": 0})()
+
+    async def _empty(org_id):
+        return chunks_in_org == 0
+
+    orchestrator._retrieve_with_sufficiency = _retrieve
+    orchestrator._corpus_is_empty = _empty
+    return orchestrator
+
+
+def test_a_failed_evidence_search_is_a_system_failure_not_insufficient_evidence():
+    """With no index built, the search raises; the clinician must not read that as a finding."""
+    import asyncio
+
+    from app.medswin.orchestrator import SEARCH_FAILED
+    from app.medswin.basis import build_basis
+
+    stored = []
+    orchestrator = _no_passage_orchestrator(stored, search_error="Dense retrieval failed: RuntimeError", chunks_in_org=0)
+    response = asyncio.run(orchestrator.chat(query="Can she continue metformin?", user_id="u1", org_id="org1"))
+    assert response.answer == SEARCH_FAILED and response.policy_decision.reason == SEARCH_FAILED
+    assert response.degraded_mode["error"] and response.degraded_mode["retrieval"]
+    assert stored[-1].error_type == "EvidenceSearchFailed"
+    assert "insufficient" not in response.answer.lower()
+    assert "Degraded:" not in " ".join(build_basis(response, "q")["limitations"])
+
+
+def test_an_organisation_with_no_evidence_loaded_is_told_so():
+    import asyncio
+
+    from app.medswin.orchestrator import CORPUS_EMPTY
+
+    stored = []
+    response = asyncio.run(_no_passage_orchestrator(stored, chunks_in_org=0).chat(query="q", user_id="u1", org_id="org1"))
+    assert response.answer == CORPUS_EMPTY and response.degraded_mode["empty_corpus"] and response.degraded_mode["error"]
+    assert stored[-1].error_type == "NoEvidenceLoaded"
+
+
+def test_no_matching_passage_in_a_loaded_corpus_is_still_insufficient_evidence():
+    import asyncio
+
+    stored = []
+    response = asyncio.run(_no_passage_orchestrator(stored, chunks_in_org=40).chat(query="q", user_id="u1", org_id="org1"))
+    assert "The available evidence is insufficient" in response.answer
+    assert not response.degraded_mode.get("error") and not response.degraded_mode.get("empty_corpus")
