@@ -146,10 +146,11 @@ def _git_sha() -> str:
 
 @lru_cache(maxsize=1)
 def release_stamp() -> Dict[str, str]:
-    """Identify what produced a response: code revision, prompt text and gate thresholds.
+    """Identify what produced a response: code revision, prompt text, gate thresholds, the models
+    and the reranker calibration.
 
-    Two responses with the same stamp came from the same logic, so a change in behaviour can be
-    traced to a change in one of these three fields.
+    Two responses with the same stamp came from the same logic and models, so a change in
+    behaviour can be traced to a change in one of these fields.
     """
     prompts = sorted((Path(__file__).resolve().parents[1] / "services" / "prompts").glob("*.py"))
     digest = hashlib.sha256()
@@ -168,8 +169,37 @@ def release_stamp() -> Dict[str, str]:
             "CLAIM_VERIFIER_MIN_SUPPORT",
         )
     )
+    from app.scoring.calibrate import get_calibration_store
+
+    backend = settings.resolved_generation_backend()
+    generator = settings.MEDSWIN_MODEL_PATH if backend == "medswin_local" else settings.openai_compat_model() if backend == "openai_compat" else backend
     return {
         "git_sha": _git_sha(),
         "prompt_hash": digest.hexdigest()[:12],
         "gate_hash": hashlib.sha256(gate.encode()).hexdigest()[:12],
+        "generator": f"{backend}:{_model_fingerprint(generator)}",
+        "models_hash": hashlib.sha256(
+            "|".join(
+                _model_fingerprint(path)
+                for path in (settings.EMBEDDING_MODEL_PATH, settings.RERANKER_MODEL_PATH, settings.CLAIM_VERIFIER_PATH)
+            ).encode()
+        ).hexdigest()[:12],
+        "calibration": get_calibration_store().version,
     }
+
+
+def _model_fingerprint(path_or_name: str) -> str:
+    """Name a model by its folder's config and weight files (names and sizes), without reading
+    gigabytes of weights. A hosted model is named as given. A swapped or re-downloaded model with
+    different weights changes the fingerprint, so two traces show whether they used the same model."""
+    folder = Path(path_or_name or "")
+    if not folder.is_dir():
+        return str(path_or_name)
+    digest = hashlib.sha256()
+    for item in sorted(folder.iterdir()):
+        if item.suffix in {".json", ".safetensors", ".bin", ".model", ".txt"} and item.is_file():
+            digest.update(item.name.encode())
+            digest.update(str(item.stat().st_size).encode())
+            if item.suffix == ".json" and item.stat().st_size < 1_000_000:
+                digest.update(item.read_bytes())
+    return f"{folder.name}@{digest.hexdigest()[:10]}"

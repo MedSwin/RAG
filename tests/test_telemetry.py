@@ -23,7 +23,8 @@ def test_metrics_text_counts_requests_and_latency():
 
 def test_release_stamp_names_code_prompts_and_gate():
     stamp = telemetry.release_stamp()
-    assert set(stamp) == {"git_sha", "prompt_hash", "gate_hash"}
+    assert set(stamp) == {"git_sha", "prompt_hash", "gate_hash", "generator", "models_hash", "calibration"}
+    assert all(isinstance(v, str) and v for v in stamp.values())
     assert len(stamp["prompt_hash"]) == 12 and len(stamp["gate_hash"]) == 12
 
 
