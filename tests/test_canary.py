@@ -76,3 +76,14 @@ def test_metrics_report_the_latest_canary(tmp_path, monkeypatch):
     report.write_text(json.dumps({"at": "2026-12-12T00:00:00+00:00", "in_band": False}), encoding="utf-8")
     text = telemetry.render()
     assert "medswin_canary_in_band 0" in text and "medswin_canary_age_seconds" in text
+
+
+def test_a_report_without_a_time_zone_does_not_break_the_metrics_page(tmp_path, monkeypatch):
+    """Review finding: a naive timestamp raised TypeError outside the try and failed /metrics."""
+    from app.core import telemetry
+    from app.core.config import settings
+
+    report = tmp_path / "canary.json"
+    report.write_text('{"at": "2026-12-12T09:00:00", "in_band": true}', encoding="utf-8")
+    monkeypatch.setattr(settings, "CANARY_REPORT_FILE", str(report))
+    assert "medswin_canary_in_band 1" in telemetry.render()

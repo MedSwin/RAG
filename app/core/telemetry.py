@@ -185,9 +185,11 @@ def _canary_lines() -> List[str]:
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
         checked = datetime.fromisoformat(report["at"])
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=timezone.utc)  # a report written without a zone is read as UTC
+        age = max(0.0, (datetime.now(timezone.utc) - checked).total_seconds())
     except Exception:  # noqa: BLE001 - no canary has run, or the file is unreadable: no series
         return []
-    age = max(0.0, (datetime.now(timezone.utc) - checked).total_seconds())
     return [
         "# HELP medswin_canary_in_band 1 when the latest drift canary was within its bands, 0 when out of band or it could not run.",
         "# TYPE medswin_canary_in_band gauge",

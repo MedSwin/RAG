@@ -482,7 +482,12 @@ async def _run_refresh(job: Dict[str, Any], batch_size: int, storage_service: St
     try:
         result = await _refresh_tenant_embeddings(org_id, batch_size, include_charts=True, progress=job)
         job.update({"stale": result.get("stale"), "updated": result.get("updated"), "index_rebuild": "running"})
-        await storage_service.build_hnsw_index_async(force_rebuild=True, org_id=None)
+        built = await storage_service.build_hnsw_index_async(force_rebuild=True, org_id=None)
+        if isinstance(built, dict) and built.get("success") is False:
+            # The build reports some failures by its result, not by raising.
+            logger.error("Index rebuild after the refresh for %s failed: %s", org_id, built.get("message") or built.get("error"))
+            job.update({"state": "failed", "index_rebuild": "failed", "error": "The index rebuild failed; the server log has the reason"})
+            return
         job.update({"state": "done", "index_rebuild": "done"})
     except Exception as exc:  # noqa: BLE001
         logger.error("Embedding refresh for %s failed: %s", org_id, exc, exc_info=True)

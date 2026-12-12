@@ -697,6 +697,45 @@ def test_a_failed_refresh_job_reports_failed_without_internals(monkeypatch):
     assert "org-f" not in storage._REFRESHING
 
 
+def test_a_rebuild_that_reports_failure_fails_the_job(monkeypatch):
+    """Review finding: the build reports some failures by returning success False, not by raising."""
+    import asyncio
+
+    async def _refresh(org_id, batch_size, *, include_charts=True, progress=None):
+        return {"stale": 3, "updated": 3}
+
+    class Storage:
+        async def build_hnsw_index_async(self, **kwargs):
+            return {"success": False, "message": "No chunks with active-dimension embeddings found"}
+
+    monkeypatch.setattr(storage, "_refresh_tenant_embeddings", _refresh)
+    job = {"org_id": "org-g", "state": "running", "completed_at": None}
+    storage._REFRESHING.add("org-g")
+    asyncio.run(storage._run_refresh(job, 10, Storage()))
+    assert job["state"] == "failed" and job["index_rebuild"] == "failed" and "chunks" not in job["error"]
+    assert "org-g" not in storage._REFRESHING
+
+
+def test_the_index_command_follows_a_refresh_that_is_already_running(monkeypatch, capsys):
+    import argparse
+
+    from app.cli import operator
+
+    calls = []
+
+    def fake_http(method, url, timeout=None, payload=None):
+        calls.append(method)
+        if method == "POST":
+            return 409, {"detail": "A refresh for this organisation is already running"}
+        return 200, {"state": "done", "stale": 2, "updated": 2, "index_rebuild": "done"}
+
+    monkeypatch.setattr(operator, "ensure_api", lambda *a, **k: None)
+    monkeypatch.setattr(operator, "http_json", fake_http)
+    args = argparse.Namespace(base_url="http://127.0.0.1:8100", host="127.0.0.1", port=8100, org_id="org-h", timeout=5, json=False)
+    assert operator.cmd_index(args) == 0
+    assert calls == ["POST", "GET"] and "already running; following it" in capsys.readouterr().out
+
+
 def test_the_chunk_read_drops_a_phone_number():
     public = storage._public_chunk(
         {

@@ -186,6 +186,7 @@ def wait_for_refresh(get_status, timeout_s: float, interval_s: float = 5.0, cloc
 def cmd_index(args: argparse.Namespace) -> int:
     ensure_api(args.base_url, host=args.host, port=args.port)
     print(shared_index_notice(args.org_id))
+    status_path = f"/api/v1/storage/embeddings/refresh/{args.org_id}"
     try:
         status, job = http_json(
             "POST",
@@ -193,11 +194,14 @@ def cmd_index(args: argparse.Namespace) -> int:
             timeout=args.timeout,
             payload={"org_id": args.org_id},
         )
-        if status >= 400:
+        if status == 409:
+            # A refresh for this organisation is already running: follow it rather than start another.
+            print("A refresh for this organisation is already running; following it.")
+        elif status >= 400:
             raise RuntimeError(f"HTTP {status}: {job.get('detail') if isinstance(job, dict) else job}")
         # The refresh runs as a job on the server; it rebuilds the shared index when it finishes.
         job = wait_for_refresh(
-            lambda: http_json("GET", join_url(args.base_url, f"/api/v1/storage/embeddings/refresh/{args.org_id}"), timeout=30),
+            lambda: http_json("GET", join_url(args.base_url, status_path), timeout=30),
             timeout_s=args.timeout,
         )
     except Exception as exc:  # noqa: BLE001
@@ -208,7 +212,11 @@ def cmd_index(args: argparse.Namespace) -> int:
     else:
         print(f"refresh {job.get('state')}: {job.get('updated')} of {job.get('stale')} chunks re-embedded; index rebuild {job.get('index_rebuild')}")
     if job.get("state") == "running":
-        print("Still running on the server; check again with the same command later.", file=sys.stderr)
+        print(
+            "Still running on the server. Running this command again while it runs follows the same job; "
+            f"once it has finished it would start a new refresh. Its status: GET {status_path}",
+            file=sys.stderr,
+        )
         return 1
     return 0 if job.get("state") == "done" else 1
 
