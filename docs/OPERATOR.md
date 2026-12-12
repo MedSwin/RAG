@@ -9,3 +9,12 @@ A generator and decision model serve clinicians after an evaluation run of that 
 1. Evaluate it: `.venv/bin/python scripts/eval_quality.py --backend medswin_local --pipelines two-stage ... --label <label>`. Each answer carries the release stamp, and the artefact lists the stamps it saw.
 2. Record the result: `.venv/bin/python scripts/qualify_generator.py artifacts/quality-eval/<label>.json [more artefacts of the same configuration]`. Each gate is judged from the first artefact that measured it, so an accuracy run, a repeat run and a counterfactual run can qualify one configuration together. The record goes into `docs/generator_qualification.json` whatever the verdict; commit it.
 3. At startup the API looks up its own generator and decision model there. A record qualifies when no gate failed and none was missing (a gate that is inconclusive at this sample size does not disqualify). `GENERATOR_QUALIFICATION=enforce` refuses to start without one and names the model; `warn` (the default) logs it; `/metrics` shows `medswin_generator_qualified` as 1 or 0 either way.
+
+## Change gate
+
+Before merging a change to prompts, gates, retrieval or models, run the fixed fast set (story S-gate-1): the first 40 balanced BioASQ yes/no questions and 8 unanswerable ones, through the two-stage pipeline.
+
+1. On main, once per baseline: `scripts/change_gate.sh --record`.
+2. On the change: `scripts/change_gate.sh`. It prints the absolute release gates for information, then compares each question with the baseline (`scripts/compare_runs.py`). Exit 2 fails the change: it shows clinicians more wrong verdicts on the same questions, or withholds fewer unanswerable ones. Movement in abstention or verdicts alone is listed for review, because a deliberate change is expected to move them.
+
+`CHANGE_GATE_BACKEND` and `CHANGE_GATE_MODEL` choose the generator (default FreeRouter `fr-fast`, about 15 minutes). It needs the GPU for retrieval, so do not run it beside another evaluation.
