@@ -59,7 +59,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F6 | No progress, elapsed time or cancel on long runs | Fixed: working message, aria-busy and a Cancel button that stops the server work; no elapsed time |
 | F7 | Patient context use not shown | Fixed: `basis.inputs.patient_chart_used` is true only when chart text was found; the result says "(chart found)" or "(no chart found: general answer)" |
 | F8 | Two different UIs at /app/ | Partly fixed: both pages now behave the same; still two files |
-| F9 | Free-text identity, no authentication | Open |
+| F9 | Free-text identity, no authentication | Fixed in part: with authentication on, both pages sign in with an access token (kept for the browser tab), send it on every request and take the user and organisation from it; a 401 opens the sign-in. Free-text identity is left for an auth-off, single-machine install. Single sign-on with the clinic's identity provider is not built |
 | F10 | No feedback step in the UI | Fixed: Agree, or Disagree with a coded reason and optional comment, under each answer; `POST /api/v1/pipelines/traces/{trace_id}/feedback` stores it in the CDS feedback collection, once per decision, and counts it in the override rate |
 | F11 | "Next steps" read as orders | Fixed: "For the clinician to consider" |
 | F12 | Raw error bodies | Fixed (1fdc791): plain messages, Try again, role="alert" |

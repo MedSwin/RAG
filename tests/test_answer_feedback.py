@@ -66,3 +66,12 @@ def test_both_pages_offer_exactly_the_server_reason_codes():
         block = block[: block.index("];")]
         offered = set(re.findall(r"""\[\s*["']([a-z-]+)["'],\s*["']""", block))
         assert offered == set(fb.OVERRIDE_REASONS), page
+
+
+def test_both_pages_send_the_signed_in_token_and_take_identity_from_it():
+    """UI audit F9."""
+    for page in ("web/src/api.ts", "web/public/index.html"):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        assert "medswin-token" in text and "sessionStorage" in text, page
+        assert "Authorization: `Bearer ${token}`" in text, page
+        assert "claims.org_id ?? claims.org" in text, page

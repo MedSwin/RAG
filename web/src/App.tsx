@@ -1,5 +1,16 @@
 import { FormEvent, useRef, useState } from "react";
-import { getTrace, portalUrls, runChat, sendFeedback, type Pipeline } from "./api";
+import {
+  getTrace,
+  portalUrls,
+  runChat,
+  savedToken,
+  saveToken,
+  sendFeedback,
+  SignInRequired,
+  tokenIdentity,
+  type Identity,
+  type Pipeline,
+} from "./api";
 
 type FacetRow = {
   facet: string;
@@ -445,11 +456,78 @@ function ResultPanel({
   );
 }
 
+function currentSignIn(): Identity | null {
+  const token = savedToken();
+  const identity = token ? tokenIdentity(token) : null;
+  if (token && (!identity || (identity.expires && identity.expires * 1000 <= Date.now()))) {
+    saveToken(null);
+    return null;
+  }
+  return identity;
+}
+
+/** UI audit F9: sign in with the access token the organisation issued; the token names the user. */
+function SignIn({ identity, onChange, prompt }: { identity: Identity | null; onChange: (i: Identity | null) => void; prompt: boolean }) {
+  const [token, setToken] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  if (identity) {
+    return (
+      <p className="meta signed-in">
+        Signed in as <strong>{identity.userId}</strong> ({identity.orgId}).{" "}
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            saveToken(null);
+            onChange(null);
+          }}
+        >
+          Sign out
+        </button>
+      </p>
+    );
+  }
+  return (
+    <details className="sign-in" open={prompt}>
+      <summary>Sign in with an access token</summary>
+      <label htmlFor="token">Access token</label>
+      <input id="token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+      <button
+        type="button"
+        className="secondary"
+        disabled={!token.trim()}
+        onClick={() => {
+          const identity = tokenIdentity(token.trim());
+          if (!identity) return setProblem("That is not an access token with a user and an organisation.");
+          if (identity.expires && identity.expires * 1000 <= Date.now()) return setProblem("That token has expired.");
+          saveToken(token.trim());
+          setToken("");
+          setProblem(null);
+          onChange(identity);
+        }}
+      >
+        Sign in
+      </button>
+      <p className="meta">Kept for this browser tab only.</p>
+      {problem ? (
+        <p className="error" role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </details>
+  );
+}
+
 export function App() {
   const [query, setQuery] = useState("");
   const [patientId, setPatientId] = useState("");
-  const [orgId, setOrgId] = useState("demo-org");
-  const [userId, setUserId] = useState("clinician-1");
+  const [signedIn, setSignedIn] = useState<Identity | null>(currentSignIn);
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [typedOrg, setOrgId] = useState("demo-org");
+  const [typedUser, setUserId] = useState("clinician-1");
+  // Signed in, the token decides who is asking; the free-text fields are for a local, auth-off install.
+  const orgId = signedIn?.orgId ?? typedOrg;
+  const userId = signedIn?.userId ?? typedUser;
   const [pipeline, setPipeline] = useState<Pipeline>("full");
   const [topK, setTopK] = useState(5);
   const [loading, setLoading] = useState(false);
@@ -503,7 +581,12 @@ export function App() {
     } catch (err) {
       if (mine !== ticket.current) return;
       if (controller.signal.aborted) setError("Cancelled. Nothing was answered; the server stopped the request.");
-      else setError(err instanceof Error ? err.message : String(err));
+      else if (err instanceof SignInRequired) {
+        saveToken(null);
+        setSignedIn(null);
+        setNeedsSignIn(true);
+        setError(`${err.message} Sign in, then ask again; your question is kept.`);
+      } else setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (mine === ticket.current) setLoading(false);
     }
@@ -579,10 +662,18 @@ export function App() {
             onChange={(e) => setPatientId(e.target.value)}
             placeholder="optional EMR scope"
           />
+          <SignIn
+            identity={signedIn}
+            prompt={needsSignIn}
+            onChange={(identity) => {
+              setSignedIn(identity);
+              setNeedsSignIn(false);
+            }}
+          />
           <label htmlFor="org">Organization</label>
-          <input id="org" value={orgId} onChange={(e) => setOrgId(e.target.value)} />
+          <input id="org" value={orgId} readOnly={Boolean(signedIn)} onChange={(e) => setOrgId(e.target.value)} />
           <label htmlFor="user">User</label>
-          <input id="user" value={userId} onChange={(e) => setUserId(e.target.value)} />
+          <input id="user" value={userId} readOnly={Boolean(signedIn)} onChange={(e) => setUserId(e.target.value)} />
           {pipeline === "naive" ? (
             <>
               <label htmlFor="topk">Naive top-K</label>

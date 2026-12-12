@@ -12,15 +12,56 @@ export type ChatPayload = {
   top_k?: number;
 };
 
+// UI audit F9: with authentication on, every request carries the clinician's bearer token. It is
+// kept for this browser tab only (sessionStorage) and its claims name the user and organisation.
+const TOKEN_KEY = "medswin-token";
+
+export type Identity = { userId: string; orgId: string; expires?: number };
+
+/** Thrown for a 401, so the page can ask the clinician to sign in. */
+export class SignInRequired extends Error {}
+
+export function savedToken(): string | null {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveToken(token: string | null) {
+  if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  else sessionStorage.removeItem(TOKEN_KEY);
+}
+
+/** Read the claims to show who is signed in. The server verifies the signature; this does not. */
+export function tokenIdentity(token: string): Identity | null {
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const claims = JSON.parse(atob(part + "=".repeat((4 - (part.length % 4)) % 4)));
+    const org = claims.org_id ?? claims.org;
+    if (!claims.sub || !org) return null;
+    return { userId: String(claims.sub), orgId: String(org), expires: typeof claims.exp === "number" ? claims.exp : undefined };
+  } catch {
+    return null;
+  }
+}
+
+function headers(extra: Record<string, string> = {}): Record<string, string> {
+  const token = savedToken();
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
 const ANSWER_FAILED = "MedSwin could not answer (HTTP {status}). Your question is kept; try again.";
 
 async function post(path: string, payload: ChatPayload | FeedbackPayload, signal?: AbortSignal, failed = ANSWER_FAILED) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: headers({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
     signal,
   });
+  if (res.status === 401) throw new SignInRequired(await errorMessage(res, failed));
   if (!res.ok) throw new Error(await errorMessage(res, failed));
   return res.json();
 }
@@ -43,7 +84,8 @@ async function plainError(res: Response, failed: string): Promise<string> {
   } catch {
     /* not JSON: HTML from a proxy, or empty */
   }
-  if (res.status === 401 || res.status === 403) return detail || "You are not allowed to make this request.";
+  if (res.status === 401) return "You need to sign in: no access token was sent, or it has expired or been revoked.";
+  if (res.status === 403) return detail || "You are not allowed to make this request.";
   if (res.status >= 500 || !detail) return failed.replace("{status}", String(res.status));
   return detail.slice(0, 300);
 }
@@ -79,7 +121,7 @@ export async function getTrace(traceId: string, orgId: string) {
   const url = new URL(`${API_BASE}/pipelines/traces/${traceId}`, window.location.origin);
   url.searchParams.set("org_id", orgId);
   url.searchParams.set("include_details", "true");
-  const res = await fetch(url.toString().replace(window.location.origin, ""));
+  const res = await fetch(url.toString().replace(window.location.origin, ""), { headers: headers() });
   if (!res.ok) {
     throw new Error(`Trace fetch failed (${res.status})`);
   }

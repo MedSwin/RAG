@@ -53,6 +53,10 @@
     .feedback { margin-top:14px; padding:10px 14px; border:1px solid var(--line); border-radius:12px; }
     .feedback-actions { display:flex; gap:10px; margin-top:8px; flex-wrap:wrap; }
     .feedback-actions button { margin-top:0; }
+    .sign-in { margin:10px 0; padding:8px 12px; border:1px solid var(--line); border-radius:12px; }
+    .sign-in summary { cursor:pointer; font-weight:600; }
+    .signed-in button.link { background:none; border:none; color:#12483d; text-decoration:underline; padding:0; margin:0; cursor:pointer; }
+    input[readonly] { background:transparent; color:#555; }
     .feedback-form { display:grid; gap:6px; margin-top:8px; }
     .feedback-form textarea { min-height:60px; }
   </style>
@@ -78,6 +82,15 @@
         <p id="query-hint" class="meta">Ctrl or Cmd + Enter to run.</p>
         <label for="patient">Patient ID</label>
         <input id="patient" placeholder="optional EMR scope" />
+        <p class="meta signed-in" id="signed-in" hidden></p>
+        <details class="sign-in" id="sign-in">
+          <summary>Sign in with an access token</summary>
+          <label for="token">Access token</label>
+          <input id="token" type="password" autocomplete="off" />
+          <button type="button" class="secondary" id="sign-in-btn">Sign in</button>
+          <p class="meta">Kept for this browser tab only.</p>
+          <p class="error" id="sign-in-error" role="alert"></p>
+        </details>
         <label for="org">Organization</label>
         <input id="org" value="demo-org" />
         <label for="user">User</label>
@@ -218,7 +231,8 @@
         if (typeof raw === 'string') detail = raw;
         else if (Array.isArray(raw)) detail = 'The request was not valid. Check the question and patient ID.';
       } catch (_) {}
-      if (res.status === 401 || res.status === 403) return detail || 'You are not allowed to make this request.';
+      if (res.status === 401) return 'You need to sign in: no access token was sent, or it has expired or been revoked.';
+      if (res.status === 403) return detail || 'You are not allowed to make this request.';
       if (res.status >= 500 || !detail) return failed.replace('{status}', String(res.status));
       return detail.slice(0, 300);
     }
@@ -251,10 +265,16 @@
         if (asked.pipeline === 'naive') payload.constraints = {top_k: Number(document.getElementById('topk').value) || 5};
         let res;
         try {
-          res = await fetch(pathFor(asked.pipeline), {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload), signal: controller.signal});
+          res = await fetch(pathFor(asked.pipeline), {method: 'POST', headers: authHeaders({'Content-Type':'application/json'}), body: JSON.stringify(payload), signal: controller.signal});
         } catch (_) {
           if (controller.signal.aborted) throw new Error('Cancelled. Nothing was answered; the server stopped the request.');
           throw new Error('Could not reach MedSwin. Your question is kept; try again.');
+        }
+        if (res.status === 401) {
+          const message = await errorMessage(res);
+          signOut();
+          document.getElementById('sign-in').open = true;
+          throw new Error(`${message} Sign in, then ask again; your question is kept.`);
         }
         if (!res.ok) throw new Error(await errorMessage(res));
         const data = await res.json();
@@ -272,7 +292,7 @@
         } else {
           let trace = null;
           try {
-            const tr = await fetch(`/api/v1/pipelines/traces/${encodeURIComponent(data.trace_id)}?org_id=${encodeURIComponent(payload.org_id)}&include_details=true`);
+            const tr = await fetch(`/api/v1/pipelines/traces/${encodeURIComponent(data.trace_id)}?org_id=${encodeURIComponent(payload.org_id)}&include_details=true`, {headers: authHeaders()});
             if (tr.ok) trace = await tr.json();
           } catch (_) {}
           if (mine !== ticket) return;
@@ -329,7 +349,7 @@
       errEl.hidden = true;
       for (const b of box.querySelectorAll('button')) b.disabled = true;
       try {
-        const res = await fetch(`/api/v1/pipelines/traces/${encodeURIComponent(box.dataset.trace)}/feedback`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+        const res = await fetch(`/api/v1/pipelines/traces/${encodeURIComponent(box.dataset.trace)}/feedback`, {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify(body)});
         if (!res.ok) throw new Error(await errorMessage(res, 'Your feedback was not recorded (HTTP {status}). Try again.'));
         box.outerHTML = '<p class="feedback meta" role="status">Your feedback is recorded against this answer.</p>';
       } catch (ex) {
@@ -354,6 +374,56 @@
       e.preventDefault();
       sendFeedback(form.closest('.feedback'), 'overridden');
     });
+
+    // UI audit F9: with authentication on, requests carry the clinician's bearer token, kept for this
+    // tab only; the token's claims name the user and organisation. The server verifies it.
+    const TOKEN_KEY = 'medswin-token';
+    function tokenIdentity(token) {
+      try {
+        const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const claims = JSON.parse(atob(part + '='.repeat((4 - part.length % 4) % 4)));
+        const org = claims.org_id ?? claims.org;
+        if (!claims.sub || !org) return null;
+        return {userId: String(claims.sub), orgId: String(org), expires: typeof claims.exp === 'number' ? claims.exp : null};
+      } catch (_) { return null; }
+    }
+    function authHeaders(extra) {
+      const token = sessionStorage.getItem(TOKEN_KEY);
+      return token ? Object.assign({}, extra || {}, {Authorization: `Bearer ${token}`}) : (extra || {});
+    }
+    function showIdentity() {
+      const token = sessionStorage.getItem(TOKEN_KEY);
+      const who = token ? tokenIdentity(token) : null;
+      if (token && (!who || (who.expires && who.expires * 1000 <= Date.now()))) { sessionStorage.removeItem(TOKEN_KEY); return showIdentity(); }
+      const line = document.getElementById('signed-in');
+      const org = document.getElementById('org');
+      const user = document.getElementById('user');
+      document.getElementById('sign-in').hidden = Boolean(who);
+      line.hidden = !who;
+      org.readOnly = user.readOnly = Boolean(who);
+      if (who) {
+        org.value = who.orgId;
+        user.value = who.userId;
+        line.innerHTML = `Signed in as <strong>${escapeHtml(who.userId)}</strong> (${escapeHtml(who.orgId)}). <button type="button" class="link" id="sign-out">Sign out</button>`;
+        document.getElementById('sign-out').onclick = () => { signOut(); };
+      }
+    }
+    function signOut() {
+      sessionStorage.removeItem(TOKEN_KEY);
+      showIdentity();
+    }
+    document.getElementById('sign-in-btn').onclick = () => {
+      const field = document.getElementById('token');
+      const problem = document.getElementById('sign-in-error');
+      const token = field.value.trim();
+      const who = tokenIdentity(token);
+      problem.textContent = !who ? 'That is not an access token with a user and an organisation.' : (who.expires && who.expires * 1000 <= Date.now()) ? 'That token has expired.' : '';
+      if (problem.textContent) return;
+      sessionStorage.setItem(TOKEN_KEY, token);
+      field.value = '';
+      showIdentity();
+    };
+    showIdentity();
 
     document.getElementById('query').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); }

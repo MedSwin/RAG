@@ -320,3 +320,27 @@ details.uncited > summary {
 .feedback-form textarea {
   min-height: 60px;
 }
+
+.sign-in {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.sign-in summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.signed-in button.link {
+  background: none;
+  border: none;
+  color: var(--sea-deep);
+  text-decoration: underline;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+input[readonly] {
+  background: transparent;
+  color: var(--muted, #555);
+}
