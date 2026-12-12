@@ -175,6 +175,9 @@ class AnswerArtifact(BaseModel):
     # The hosted yes/no decision (ADR 0006): verdict, probability, model, and whether the written
     # answer follows it.
     decision_check: Optional[Dict[str, Any]] = None
+    # How the answer's model call ended: finish_reason ("stop", "length", "time"), whether the
+    # reply was held to the schema, and whether the schema was dropped after a 400 (audit M4).
+    generation: Optional[Dict[str, Any]] = None
 
 
 class RerankScore(BaseModel):

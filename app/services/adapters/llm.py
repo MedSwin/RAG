@@ -621,9 +621,13 @@ class LLMClient:
                 headers=headers,
                 replay_safe=False,
             )
+            response_format_dropped = False
             if getattr(response, "status_code", None) == 400 and "response_format" in payload:
                 # Some routed models reject response_format. The schema stays
-                # in the system message, so one plain retry is safe.
+                # in the system message, so one plain retry is safe. It is logged and
+                # recorded because the reply is then no longer held to the schema (audit M4).
+                logger.warning("%s model %s refused response_format (400); retrying without it", self.backend, self.model)
+                response_format_dropped = True
                 payload.pop("response_format", None)
                 response = await request_with_model_rate_limit(
                     self.client,
@@ -639,8 +643,10 @@ class LLMClient:
 
             content = ""
             token_count = None
+            finish_reason = None
             if "choices" in data and data["choices"]:
                 choice = data["choices"][0]
+                finish_reason = choice.get("finish_reason")
                 if "message" in choice:
                     content = choice["message"].get("content", "")
                 elif "text" in choice:
@@ -649,7 +655,13 @@ class LLMClient:
                 token_count = data["usage"].get("total_tokens")
             if not content:
                 raise RuntimeError("LLM endpoint returned no completion content")
-            return {"content": content, "token_count": token_count, "raw_response": data}
+            generation = {
+                "finish_reason": finish_reason,
+                # True or False from the local server; None when the backend does not say.
+                "schema_constrained": data.get("schema_constrained") if "response_format" in payload else False if json_schema else None,
+                "response_format_dropped": response_format_dropped,
+            }
+            return {"content": content, "token_count": token_count, "raw_response": data, "generation": generation}
         except httpx.HTTPError as exc:
             logger.error("LLM request failed: %s", exc)
             raise

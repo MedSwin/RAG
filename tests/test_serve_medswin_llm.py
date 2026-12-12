@@ -621,3 +621,54 @@ def test_a_request_past_its_deadline_is_not_generated(serve):
     assert serve._remaining_seconds(_time.monotonic() + 2) is None  # too little left to answer
     left = serve._remaining_seconds(_time.monotonic() + 60)
     assert left is not None and 55 < left <= 60
+
+
+def test_the_finish_reason_says_why_generation_stopped(serve):
+    """Agentic audit M4: finish_reason was always "stop", even when cut off."""
+    assert serve._finish_reason([5, 6, 1], 10, 1) == "stop"
+    assert serve._finish_reason([5, 6, 7], 3, 1) == "length"
+    assert serve._finish_reason([5, 6], 10, 1) == "time"
+    assert serve._finish_reason([5, 6, 7], 3, [1, 2], cut_at_template=True) == "stop"
+    assert serve._finish_reason([5, 2], 10, [1, 2]) == "stop"
+
+
+def test_a_schema_request_is_recognised(serve):
+    assert serve._schema_requested({"type": "json_schema", "json_schema": {"schema": {"type": "object"}}})
+    assert not serve._schema_requested({"type": "json_schema", "json_schema": {}})
+    assert not serve._schema_requested(None)
+
+
+def test_a_reply_says_when_the_schema_could_not_be_applied(serve, monkeypatch):
+    """Agentic audit M4: a schema that could not be applied left no trace."""
+    from fastapi.testclient import TestClient
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        vocab_size=256, pad_token_id=0, eos_token_id=1, max_position_embeddings=512,
+    )
+    model = LlamaForCausalLM(config).eval()
+
+    class _Tok(_FakeTokenizer):
+        def decode(self, ids, skip_special_tokens=True):
+            return "hello"
+
+    tokenizer = _Tok()
+    tokenizer.model_max_length = 999999
+    monkeypatch.setattr(serve, "_load", lambda: (tokenizer, model, torch.device("cpu")))
+    monkeypatch.setattr(serve, "_schema_constraint", lambda tok, fmt: None)
+    body = {
+        "model": "medswin",
+        "messages": [{"role": "user", "content": "one"}],
+        "max_tokens": 3,
+        "response_format": {"type": "json_schema", "json_schema": {"schema": {"type": "object"}}},
+    }
+    with TestClient(serve.app) as client:
+        reply = client.post("/v1/chat/completions", json=body).json()
+        assert reply["schema_constrained"] is False
+        assert reply["choices"][0]["finish_reason"] in ("length", "stop")
+        plain = client.post("/v1/chat/completions", json={k: v for k, v in body.items() if k != "response_format"}).json()
+        assert plain["schema_constrained"] is None
+        monkeypatch.setenv("MEDSWIN_REQUIRE_SCHEMA", "1")
+        assert client.post("/v1/chat/completions", json=body).status_code == 503

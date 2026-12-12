@@ -92,6 +92,9 @@ class ChatResponse(BaseModel):
     usage: Usage
     context_window: int
     prompt_truncated: bool = False
+    # None when no schema was requested; False when one was requested but could not be applied, so
+    # the reply was decoded freely (agentic audit M4).
+    schema_constrained: bool | None = None
 
 
 def _marker_revision() -> str:
@@ -695,6 +698,9 @@ async def chat(request: ChatRequest) -> ChatResponse:
     if str(device).startswith("mps"):
         generation_kwargs["logits_processor"] = LogitsProcessorList([_MpsCacheTrim()])
     constraint = _schema_constraint(tokenizer, request.response_format)
+    schema_requested = _schema_requested(request.response_format)
+    if schema_requested and constraint is None and os.getenv("MEDSWIN_REQUIRE_SCHEMA", "0") == "1":
+        raise HTTPException(status_code=503, detail="MedSwin schema constraint required but unavailable")
     if constraint is not None:
         generation_kwargs["prefix_allowed_tokens_fn"] = constraint
     if do_sample:
@@ -736,7 +742,14 @@ async def chat(request: ChatRequest) -> ChatResponse:
             _release_mps_cache(device)
         generated_ids = output[0][prompt_tokens:]
         completion_tokens = int(generated_ids.shape[-1])
-        content = _cut_template_echo(tokenizer.decode(generated_ids, skip_special_tokens=True).strip())
+        decoded = tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
+        content = _cut_template_echo(decoded)
+        finish_reason = _finish_reason(
+            [int(t) for t in generated_ids.tolist()],
+            generation_kwargs["max_new_tokens"],
+            eos_token_id,
+            cut_at_template=len(content) < len(decoded),
+        )
         if content:
             break
         # Greedy decoding can end on the first token. Forbid an immediate stop and retry once.
@@ -751,7 +764,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=500, detail="MedSwin generated an empty completion")
     return ChatResponse(
         model=MODEL_ID,
-        choices=[Choice(message=ChoiceMessage(content=content))],
+        choices=[Choice(message=ChoiceMessage(content=content), finish_reason=finish_reason)],
         usage=Usage(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -760,6 +773,26 @@ async def chat(request: ChatRequest) -> ChatResponse:
         ),
         context_window=context_window,
         prompt_truncated=False,
+        schema_constrained=(constraint is not None) if schema_requested else None,
+    )
+
+
+def _finish_reason(ids: list[int], max_new_tokens: int, eos_token_id: Any, cut_at_template: bool = False) -> str:
+    """Why generation stopped: "stop" (end token or a new template section), "length" (token
+    budget) or "time" (max_time ran out first). It was always "stop" before (agentic audit M4)."""
+    eos = set(eos_token_id if isinstance(eos_token_id, (list, tuple)) else [eos_token_id]) - {None}
+    if cut_at_template or (ids and ids[-1] in eos):
+        return "stop"
+    if len(ids) >= max_new_tokens:
+        return "length"
+    return "time"
+
+
+def _schema_requested(response_format: Any) -> bool:
+    return (
+        isinstance(response_format, dict)
+        and response_format.get("type") == "json_schema"
+        and isinstance((response_format.get("json_schema") or {}).get("schema"), dict)
     )
 
 
@@ -829,6 +862,12 @@ if __name__ == "__main__":
     if not _port_is_free(_host, _port):
         print(f"MedSwin server not started: {_host}:{_port} is already in use.", file=sys.stderr, flush=True)
         raise SystemExit(1)
+    if os.getenv("MEDSWIN_REQUIRE_SCHEMA", "0") == "1":
+        import importlib.util
+
+        if importlib.util.find_spec("lmformatenforcer") is None:
+            print("MedSwin server not started: MEDSWIN_REQUIRE_SCHEMA=1 but lm-format-enforcer is not installed.", file=sys.stderr, flush=True)
+            raise SystemExit(1)
 
     # Pass the app object directly. The filename contains hyphens, so using a
     # module import string such as ``scripts.serve-medswin-llm:app`` is invalid.

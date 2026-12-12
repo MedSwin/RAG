@@ -926,6 +926,69 @@ def test_a_synthesis_abstain_is_the_last_stored_decision():
     assert stored[-1].degraded_mode.get("synthesis") is True
 
 
+
+def test_a_cut_off_answer_is_recorded_on_the_trace():
+    """Agentic audit M4: how the answer's model call ended is on the trace."""
+    import asyncio
+
+    from app.schemas.evidence import AnswerArtifact, AnswerProvenance, EvidenceBundle, PolicyDecision
+
+    stored = []
+
+    class Traces:
+        async def create(self, trace, org_id):
+            stored.append(trace)
+            return {}
+
+    class Sessions:
+        async def create(self, session, org_id):
+            return {}
+
+    class Normalizer:
+        async def normalize(self, query, trace):
+            return QuerySpec(canonical_terms=["treatment"])
+
+        def build_facets(self, query, query_spec, constraints, patient_id):
+            return [ClinicalFacet(name="treatment", required=True, threshold=0.7)]
+
+    passage = CandidatePassage(
+        chunk_id="c1",
+        doc_id="d1",
+        source_type=SourceType.CPG,
+        text="Guideline text.",
+        calibrated_score=0.9,
+    )
+    accept = PolicyDecision(passed=True, action=PolicyAction.ACCEPT, reason="gate passed")
+    bundle = EvidenceBundle(
+        passages=[passage],
+        total_tokens=12,
+        cpg_count=1,
+        emr_count=0,
+        lit_count=0,
+        policy_decision=accept,
+    )
+
+    async def _retrieve(**kwargs):
+        kwargs["trace"].policy_decisions.append(accept)
+        return bundle, type("Check", (), {"iteration": 0, "policy_decision": accept})()
+
+    async def _abstain(*args, **kwargs):
+        generation = {"finish_reason": "length", "schema_constrained": True, "response_format_dropped": False}
+        return "", AnswerProvenance(), AnswerArtifact(content="", rendered_text="", abstained=True, generation=generation)
+
+    orchestrator = MedSwinOrchestrator(
+        embedding_client=FakeEmbeddingClient(), reranker_client=None, pipeline=PipelineId.TWO_STAGE
+    )
+    orchestrator.session_repo = Sessions()
+    orchestrator.trace_repo = Traces()
+    orchestrator.normalizer = Normalizer()
+    orchestrator._retrieve_with_sufficiency = _retrieve
+    orchestrator.synthesis_agent.synthesize_with_artifact = _abstain
+    response = asyncio.run(orchestrator.chat(query="q", user_id="u1", org_id="org1"))
+    calls = [c for c in stored[-1].tool_calls if c.tool_name == "model.answer"]
+    assert calls and calls[0].result["finish_reason"] == "length"
+    assert response.degraded_mode.get("generation") is True
+
 def test_a_saturated_queue_abstains_on_the_same_model():
     import asyncio
 

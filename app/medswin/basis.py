@@ -27,6 +27,7 @@ _DEGRADED_TEXT = {
     "patient_context": "The patient chart could not be read, so the answer is general, not specific to this patient.",
     "premise": "The check of the question's claim against the evidence failed, so the answer was written without it.",
     "decision": "The yes/no decision model was unavailable, so the local model decided alone.",
+    "generation": "The model's reply was cut off or was not held to the answer format.",
 }
 
 

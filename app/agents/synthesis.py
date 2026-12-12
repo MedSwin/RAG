@@ -379,5 +379,6 @@ class SynthesisAgent:
                 if decision
                 else None
             ),
+            generation=response.get("generation") if isinstance(response, dict) else None,
         )
         return rendered, provenance, artifact

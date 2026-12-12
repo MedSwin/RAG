@@ -685,6 +685,11 @@ class MedSwinOrchestrator:
                 trace.tool_calls.append(ToolCall(tool_name="decision.yes_no", parameters={}, result=decided))
                 if decided.get("status") == "error":
                     degraded["decision"] = True
+            generation = answer_artifact.generation
+            if generation:
+                trace.tool_calls.append(ToolCall(tool_name="model.answer", parameters={}, result=generation))
+                if generation.get("finish_reason") in ("length", "time") or generation.get("schema_constrained") is False:
+                    degraded["generation"] = True
             premise = answer_artifact.premise_check
             if premise:
                 trace.tool_calls.append(ToolCall(tool_name="agent.premise", parameters={}, result=premise))

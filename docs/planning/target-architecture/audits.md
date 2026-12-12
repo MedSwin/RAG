@@ -14,7 +14,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | M1 | Passage and chart text can pose as instructions to the 7B | Open: neutralise instruction markers in untrusted text; state that passages are data |
 | M2 | The 7B's self-reported confidence and a default "supports" polarity fed the gate | Fixed (cf75772): MiniCheck support caps each specialist claim; unknown polarity dropped |
 | M3 | The premise step was missing from the trace; the stamp missed app/prompts and uncommitted changes | Fixed (163b1a6) |
-| M4 | Schema-constrained decoding can silently fall back to free decoding | Open: story S-record-2 |
+| M4 | Schema-constrained decoding can silently fall back to free decoding | Built: story S-record-2; true finish_reason, schema_constrained, logged 400 retry, MEDSWIN_REQUIRE_SCHEMA; the live server needs a restart to report them |
 | M5 | No overall request deadline or cancellation | Open: epic request-budget (CAP-13) |
 | L1 | MiniCheck inference was not serialised | Fixed (c949834) |
 | L2 | The verifier failed open on partial results | Fixed (c949834) |
