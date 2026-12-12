@@ -30,9 +30,16 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from transformers import AutoModelForCausalLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    LogitsProcessor,
+    LogitsProcessorList,
+    StoppingCriteria,
+    StoppingCriteriaList,
+)
 from transformers.cache_utils import DynamicCache
 
 MODEL_ID = os.getenv("MEDSWIN_LLM_MODEL", "MedSwin/MedSwin-DaRE-TIES-KD-0.7")
@@ -636,7 +643,7 @@ _GENERATION_LOCK = threading.Lock()
 
 
 @app.post("/v1/chat/completions", response_model=ChatResponse)
-async def chat(request: ChatRequest) -> ChatResponse:
+async def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     # The API stops waiting after MEDSWIN_LLM_TIMEOUT_S (180 s). Work past that point only delays
     # the requests queued behind it, so each request gets a deadline from the moment it arrives.
     deadline = time.monotonic() + float(os.getenv("MEDSWIN_REQUEST_DEADLINE_S", "170"))
@@ -703,12 +710,19 @@ async def chat(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=503, detail="MedSwin schema constraint required but unavailable")
     if constraint is not None:
         generation_kwargs["prefix_allowed_tokens_fn"] = constraint
+    # Story S-budget-2: when the caller has gone (the API cancelled or timed out), a queued request is
+    # not generated and a running one stops at the next token, so abandoned work does not delay the
+    # requests behind it.
+    caller_gone = threading.Event()
+    generation_kwargs["stopping_criteria"] = StoppingCriteriaList([_CallerGoneStop(caller_gone)])
     if do_sample:
         generation_kwargs["temperature"] = max(temperature, 1e-5)
         generation_kwargs["top_p"] = float(request.top_p or 0.95)
 
     def _run_generate() -> tuple[Any, int]:
         with _GENERATION_LOCK, torch.inference_mode():
+            if caller_gone.is_set():
+                raise _CallerGone()
             remaining = _remaining_seconds(deadline)
             if remaining is None:
                 raise _DeadlinePassed()
@@ -727,39 +741,49 @@ async def chat(request: ChatRequest) -> ChatResponse:
     content = ""
     output = None
     cached_tokens = 0
-    for attempt in range(2):
-        try:
-            output, cached_tokens = await asyncio.to_thread(_run_generate)
-        except _DeadlinePassed as exc:
-            print("MedSwin request deadline passed while queued; not generating", flush=True)
-            raise HTTPException(status_code=503, detail="MedSwin request deadline passed while queued") from exc
-        except Exception as exc:
-            if _is_oom_error(exc):
-                _empty_device_cache(device)
-                raise HTTPException(status_code=503, detail="MedSwin generation ran out of GPU memory") from exc
-            raise
-        finally:
-            _release_mps_cache(device)
-        generated_ids = output[0][prompt_tokens:]
-        completion_tokens = int(generated_ids.shape[-1])
-        decoded = tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
-        content = _cut_template_echo(decoded)
-        finish_reason = _finish_reason(
-            [int(t) for t in generated_ids.tolist()],
-            generation_kwargs["max_new_tokens"],
-            eos_token_id,
-            cut_at_template=len(content) < len(decoded),
-        )
-        if content:
-            break
-        # Greedy decoding can end on the first token. Forbid an immediate stop and retry once.
-        # Model text can carry patient details: print it only when prompt capture is switched on.
-        raw = tokenizer.decode(generated_ids, skip_special_tokens=True)[:80] if dump_dir else f"<{completion_tokens} tokens>"
-        print(f"MedSwin empty completion on attempt {attempt + 1}; raw={raw!r}; retrying with min_new_tokens", flush=True)
-        generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)
-        # Seen live: the empty reply is the model re-opening the template ("\n### Instruction: ...").
-        # On the retry it may not start with a newline or a "#" token, so it has to begin the answer.
-        generation_kwargs["begin_suppress_tokens"] = _template_start_token_ids(tokenizer)
+    watcher = asyncio.create_task(_watch_caller(http_request, caller_gone))
+    try:
+        for attempt in range(2):
+            try:
+                output, cached_tokens = await asyncio.to_thread(_run_generate)
+            except _CallerGone as exc:
+                print("MedSwin caller disconnected while queued; not generating", flush=True)
+                raise HTTPException(status_code=499, detail="The caller closed the request") from exc
+            except _DeadlinePassed as exc:
+                print("MedSwin request deadline passed while queued; not generating", flush=True)
+                raise HTTPException(status_code=503, detail="MedSwin request deadline passed while queued") from exc
+            except Exception as exc:
+                if _is_oom_error(exc):
+                    _empty_device_cache(device)
+                    raise HTTPException(status_code=503, detail="MedSwin generation ran out of GPU memory") from exc
+                raise
+            finally:
+                _release_mps_cache(device)
+            generated_ids = output[0][prompt_tokens:]
+            completion_tokens = int(generated_ids.shape[-1])
+            decoded = tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
+            content = _cut_template_echo(decoded)
+            finish_reason = _finish_reason(
+                [int(t) for t in generated_ids.tolist()],
+                generation_kwargs["max_new_tokens"],
+                eos_token_id,
+                cut_at_template=len(content) < len(decoded),
+            )
+            if content:
+                break
+            # Greedy decoding can end on the first token. Forbid an immediate stop and retry once.
+            # Model text can carry patient details: print it only when prompt capture is switched on.
+            raw = tokenizer.decode(generated_ids, skip_special_tokens=True)[:80] if dump_dir else f"<{completion_tokens} tokens>"
+            print(f"MedSwin empty completion on attempt {attempt + 1}; raw={raw!r}; retrying with min_new_tokens", flush=True)
+            generation_kwargs["min_new_tokens"] = min(8, max_new_tokens)
+            # Seen live: the empty reply is the model re-opening the template ("\n### Instruction: ...").
+            # On the retry it may not start with a newline or a "#" token, so it has to begin the answer.
+            generation_kwargs["begin_suppress_tokens"] = _template_start_token_ids(tokenizer)
+    finally:
+        watcher.cancel()
+    if caller_gone.is_set():
+        print("MedSwin caller disconnected during generation; stopped", flush=True)
+        raise HTTPException(status_code=499, detail="The caller closed the request")
     if not content:
         raise HTTPException(status_code=500, detail="MedSwin generated an empty completion")
     return ChatResponse(
@@ -794,6 +818,32 @@ def _schema_requested(response_format: Any) -> bool:
         and response_format.get("type") == "json_schema"
         and isinstance((response_format.get("json_schema") or {}).get("schema"), dict)
     )
+
+
+class _CallerGone(Exception):
+    """The caller disconnected before its turn at the GPU."""
+
+
+class _CallerGoneStop(StoppingCriteria):
+    """Stop generating at the next token once the caller has disconnected."""
+
+    def __init__(self, gone: threading.Event) -> None:
+        self.gone = gone
+
+    def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
+        return self.gone.is_set()
+
+
+async def _watch_caller(http_request: Any, gone: threading.Event, poll_s: float = 0.5) -> None:
+    """Set gone when the HTTP caller disconnects."""
+    try:
+        while not gone.is_set():
+            if await http_request.is_disconnected():
+                gone.set()
+                return
+            await asyncio.sleep(poll_s)
+    except asyncio.CancelledError:
+        return
 
 
 class _DeadlinePassed(Exception):

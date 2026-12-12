@@ -89,7 +89,7 @@ These are starting values, not clinical requirements. Change them in one place i
 
 ## Request budget
 
-Each chat and CDS Hooks request ends within `CHAT_DEADLINE_S` (600 s by default). A request that runs over ends in an abstention with `degraded_mode.deadline` and `degraded_mode.error`, and its trace is stored. Work is not yet cancelled when the caller disconnects.
+Each chat and CDS Hooks request ends within `CHAT_DEADLINE_S` (600 s by default). A request that runs over ends in an abstention with `degraded_mode.deadline` and `degraded_mode.error`, and its trace is stored. When the caller disconnects from a chat, compare, differential or CDS Hooks service call, its model work is cancelled; the local 7B server skips a queued request whose caller has gone and stops a running generation at the next token. A cancelled request stores no trace.
 
 ## Security review (2026-12-11)
 

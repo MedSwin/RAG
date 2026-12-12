@@ -74,6 +74,7 @@
         <label for="topk">Naive top-K</label>
         <input id="topk" type="number" min="1" max="20" value="5" />
         <button id="btn" type="submit">Ask full MedSwin</button>
+        <button id="cancel" type="button" class="secondary" hidden>Cancel</button>
         <div class="error" id="error" role="alert"></div>
       </form>
       <section class="panel">
@@ -116,6 +117,10 @@
     }
     const facetName = (name) => String(name || '').replaceAll('_', ' ');
     let ticket = 0;
+    let inFlight = null;
+    const cancelBtn = document.getElementById('cancel');
+    // Aborting closes the connection; the server then cancels the request's model work.
+    cancelBtn.onclick = () => { if (inFlight) inFlight.abort(); };
     let lastAsked = null;
 
     function askedLine(asked, pipeline) {
@@ -185,12 +190,16 @@
       for (const el of form.querySelectorAll('input, select, textarea')) el.disabled = busy;
       btn.disabled = busy;
       btn.textContent = busy ? 'Running…' : buttonLabel(pipelineEl.value);
+      cancelBtn.hidden = !busy;
       out.setAttribute('aria-busy', String(busy));
     }
 
     async function run(asked) {
       // Each submit gets a ticket; a response for an older ticket is dropped, never shown under a newer question.
       const mine = ++ticket;
+      if (inFlight) inFlight.abort();
+      const controller = new AbortController();
+      inFlight = controller;
       lastAsked = asked;
       err.textContent = '';
       setBusy(true);
@@ -205,8 +214,9 @@
         if (asked.pipeline === 'naive') payload.constraints = {top_k: Number(document.getElementById('topk').value) || 5};
         let res;
         try {
-          res = await fetch(pathFor(asked.pipeline), {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+          res = await fetch(pathFor(asked.pipeline), {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload), signal: controller.signal});
         } catch (_) {
+          if (controller.signal.aborted) throw new Error('Cancelled. Nothing was answered; the server stopped the request.');
           throw new Error('Could not reach MedSwin. Your question is kept; try again.');
         }
         if (!res.ok) throw new Error(await errorMessage(res));

@@ -672,3 +672,29 @@ def test_a_reply_says_when_the_schema_could_not_be_applied(serve, monkeypatch):
         assert plain["schema_constrained"] is None
         monkeypatch.setenv("MEDSWIN_REQUIRE_SCHEMA", "1")
         assert client.post("/v1/chat/completions", json=body).status_code == 503
+
+
+def test_a_caller_who_left_is_not_generated_and_stops_a_running_generation(serve):
+    """Story S-budget-2: abandoned requests do not hold the GPU."""
+    import asyncio as _asyncio
+    import threading as _threading
+
+    gone = _threading.Event()
+    stop = serve._CallerGoneStop(gone)
+    assert stop(None, None) is False
+    gone.set()
+    assert stop(None, None) is True
+
+    class Left:
+        def __init__(self):
+            self.calls = 0
+
+        async def is_disconnected(self):
+            self.calls += 1
+            return self.calls >= 2
+
+    flag = _threading.Event()
+    _asyncio.run(_asyncio.wait_for(serve._watch_caller(Left(), flag, poll_s=0.01), timeout=2))
+    assert flag.is_set()
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "if caller_gone.is_set():\n                raise _CallerGone()" in text

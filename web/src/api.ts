@@ -12,11 +12,12 @@ export type ChatPayload = {
   top_k?: number;
 };
 
-async function post(path: string, payload: ChatPayload) {
+async function post(path: string, payload: ChatPayload, signal?: AbortSignal) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal,
   });
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
@@ -38,11 +39,12 @@ async function errorMessage(res: Response): Promise<string> {
   return detail.slice(0, 300);
 }
 
-export async function runChat(pipeline: Pipeline, payload: ChatPayload) {
+/** Aborting the signal closes the connection; the server then cancels the request's model work. */
+export async function runChat(pipeline: Pipeline, payload: ChatPayload, signal?: AbortSignal) {
   const { top_k, ...rest } = payload;
   const body = top_k ? { ...rest, constraints: { ...(payload.constraints || {}), top_k } } : rest;
-  if (pipeline === "all") return post("/pipelines/compare", body);
-  return post(`/pipelines/${pipeline}/chat`, body);
+  if (pipeline === "all") return post("/pipelines/compare", body, signal);
+  return post(`/pipelines/${pipeline}/chat`, body, signal);
 }
 
 export async function getTrace(traceId: string, orgId: string) {

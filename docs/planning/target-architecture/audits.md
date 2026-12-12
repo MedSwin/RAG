@@ -15,7 +15,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | M2 | The 7B's self-reported confidence and a default "supports" polarity fed the gate | Fixed (cf75772): MiniCheck support caps each specialist claim; unknown polarity dropped |
 | M3 | The premise step was missing from the trace; the stamp missed app/prompts and uncommitted changes | Fixed (163b1a6) |
 | M4 | Schema-constrained decoding can silently fall back to free decoding | Built: story S-record-2; true finish_reason, schema_constrained, logged 400 retry, MEDSWIN_REQUIRE_SCHEMA; the live server needs a restart to report them |
-| M5 | No overall request deadline or cancellation | Partly fixed: CHAT_DEADLINE_S (600 s) ends a request in a stored abstention (S-budget-1); cancel on disconnect open (S-budget-2) |
+| M5 | No overall request deadline or cancellation | Fixed: CHAT_DEADLINE_S (600 s) ends a request in a stored abstention (S-budget-1); a disconnect cancels the model work and the 7B skips or stops it (S-budget-2). The 7B part is not checked live; the running server needs a restart |
 | L1 | MiniCheck inference was not serialised | Fixed (c949834) |
 | L2 | The verifier failed open on partial results | Fixed (c949834) |
 | L3 | Normaliser keywords and weights can widen facet matching | Fixed: model weight clamped to 2; a required facet takes at most six specific model keywords, no generic words. Gate effect not yet measured |
@@ -56,7 +56,7 @@ Three read-only audits ran on 12 December 2026: the API (OWASP API Top 10 2023, 
 | F3 | Naive RAG marked "accept"; ungated defaults | Fixed (1fdc791): "ungated", Full default, Full first |
 | F4 | Withheld sentences, abstention reason and degraded checks invisible | Fixed (1fdc791): count and reasons; text stays in the trace |
 | F5 | "Citations" lists every retrieved passage | Open: story S-basis-3 |
-| F6 | No progress, elapsed time or cancel on long runs | Partly fixed: working message and aria-busy; cancel open (CAP-13) |
+| F6 | No progress, elapsed time or cancel on long runs | Fixed: working message, aria-busy and a Cancel button that stops the server work; no elapsed time |
 | F7 | Patient context use not shown | Partly fixed: the submitted patient is restated; use is not |
 | F8 | Two different UIs at /app/ | Partly fixed: both pages now behave the same; still two files |
 | F9 | Free-text identity, no authentication | Open |

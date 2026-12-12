@@ -329,6 +329,7 @@ export function App() {
   const [asked, setAsked] = useState<Asked | undefined>(undefined);
   // Each submit gets a ticket; a response for an older ticket is dropped, never shown under a newer question.
   const ticket = useRef(0);
+  const inFlight = useRef<AbortController | null>(null);
   const portals = portalUrls();
 
   const buttonLabel =
@@ -336,6 +337,9 @@ export function App() {
 
   async function run(request: Asked) {
     const mine = ++ticket.current;
+    inFlight.current?.abort();
+    const controller = new AbortController();
+    inFlight.current = controller;
     setLoading(true);
     setError(null);
     setTrace(null);
@@ -350,7 +354,7 @@ export function App() {
         patient_id: request.patientId || undefined,
         top_k: request.pipeline === "naive" ? topK : undefined,
       };
-      const data = await runChat(request.pipeline, payload);
+      const data = await runChat(request.pipeline, payload, controller.signal);
       if (mine !== ticket.current) return;
       if (request.pipeline === "all") {
         setCompare(data);
@@ -366,7 +370,9 @@ export function App() {
         }
       }
     } catch (err) {
-      if (mine === ticket.current) setError(err instanceof Error ? err.message : String(err));
+      if (mine !== ticket.current) return;
+      if (controller.signal.aborted) setError("Cancelled. Nothing was answered; the server stopped the request.");
+      else setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (mine === ticket.current) setLoading(false);
     }
@@ -378,6 +384,7 @@ export function App() {
   }
 
   const retry = asked ? () => void run(asked) : undefined;
+  const cancel = () => inFlight.current?.abort();
 
   return (
     <div className="shell">
@@ -462,6 +469,11 @@ export function App() {
           <button type="submit" disabled={loading || !query.trim()}>
             {loading ? "Running…" : buttonLabel}
           </button>
+          {loading ? (
+            <button type="button" className="secondary" onClick={cancel}>
+              Cancel
+            </button>
+          ) : null}
           {error ? (
             <div className="error" role="alert">
               {error}
