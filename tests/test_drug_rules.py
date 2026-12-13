@@ -1,5 +1,7 @@
 """Deterministic medication rules. No model is called."""
 
+from datetime import date
+
 from app.safety.drug_rules import (
     RULES,
     chart_allergies,
@@ -55,7 +57,7 @@ def test_a_negated_or_stopped_drug_is_not_current():
     assert find_drugs("Tranylcypromine was ceased in January 2025 and has not been restarted.") == []
     assert find_drugs("Warfarin (stopped). Taking apixaban.") == ["apixaban"]
     assert find_drugs("Warfarin 5 mg daily, not stopped. Apixaban held.") == ["warfarin"]
-    assert find_drugs("Stopped warfarin last week; now on apixaban.") == ["apixaban"]
+    assert find_drugs("Stopped warfarin 3 months ago; now on apixaban.") == ["apixaban"]
     assert find_drugs("Avoid simvastatin with clarithromycin.") == []
     assert find_drugs("Allergic to penicillin. Taking metoprolol.") == ["metoprolol"]
 
@@ -116,3 +118,16 @@ def test_cards_come_most_severe_first_with_minor_pairs_last():
 
     check = check_medications(["lisinopril", "sertraline", "simvastatin"], ["aspirin", "ibuprofen", "clarithromycin"], [])
     assert [card["indicator"] for card in cards_from_check(check)] == ["critical", "warning", "warning", "info"]
+
+
+def test_a_drug_stopped_within_thirty_days_is_still_current_because_its_interactions_outlast_the_dose():
+    today = date(2026, 12, 13)
+    for text in ("Phenelzine was stopped 10 days ago.", "Stopped phenelzine last week.", "Phenelzine ceased in December 2026.",
+                 "Phenelzine (stopped yesterday).", "Fluoxetine was discontinued 3 weeks ago."):
+        assert find_drugs(text, today=today), text
+    for text in ("Phenelzine was stopped 6 weeks ago.", "Phenelzine was ceased in January 2025.", "Stopped phenelzine in October 2026.",
+                 "Phenelzine was stopped.", "Avoid phenelzine, stopped 2 days ago is not stated here but avoid applies"):
+        assert not find_drugs(text, today=today), text
+    # An allergy or a refusal is never "current", however recent.
+    assert not find_drugs("Allergic to phenelzine, reaction last week.", today=today)
+    assert check_interactions(find_drugs("Phenelzine was stopped 10 days ago.", today=today), ["sertraline"])

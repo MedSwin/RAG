@@ -21,6 +21,7 @@ an alias (rifampicin and rifampin, pethidine and meperidine).
 from __future__ import annotations
 
 import re
+from datetime import date
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
@@ -395,6 +396,35 @@ _STOPPED_AFTER = re.compile(
 )
 
 
+# A drug stopped within this many days still counts as current: interactions outlast the last dose
+# (MAO inhibitors for two weeks, fluoxetine for five). The rule reads only a date the chart states.
+RECENT_STOP_DAYS = 30
+_STOP_WORDS = re.compile(r"\b(?:stop(?:ped|ping)?|cease[ds]?|discontinued?|withdrawn|held|on\s+hold|no\s+longer)\b")
+_MONTHS = {m: i for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"], 1)}
+_AGO = re.compile(r"\b(\d{1,3})\s*(day|week|month)s?\s+ago\b")
+_LAST = re.compile(r"\b(yesterday|today|this\s+(?:week|morning)|last\s+(?:night|week|fortnight|month))\b")
+_MONTH_YEAR = re.compile(r"\b(" + "|".join(_MONTHS) + r")\s+(\d{4})\b")
+
+
+def _stopped_recently(window: str, today: date) -> bool:
+    """Whether a date the text gives for a stop is within RECENT_STOP_DAYS of today. Undated is not recent."""
+    days: Optional[float] = None
+    found = _AGO.search(window)
+    if found:
+        days = int(found.group(1)) * {"day": 1, "week": 7, "month": 30}[found.group(2)]
+    elif _LAST.search(window):
+        word = _LAST.search(window).group(1)  # type: ignore[union-attr]
+        days = 0 if word in ("yesterday", "today") or word.startswith("this") or word == "last night" else 14 if "fortnight" in word else 7 if "week" in word else 30
+    else:
+        found = _MONTH_YEAR.search(window)
+        if found:
+            year, month = int(found.group(2)), _MONTHS[found.group(1)]
+            end = date(year + month // 12, month % 12 + 1, 1)  # the first day after that month
+            days = max(0, (today - end).days)
+    return days is not None and days <= RECENT_STOP_DAYS
+
+
 def canonical(name: str) -> str:
     key = " ".join(str(name or "").lower().replace("’", "'").split())
     return ALIASES.get(key, key)
@@ -405,23 +435,28 @@ def canonical(name: str) -> str:
 _BARE_ELEMENTS = frozenset({"calcium", "potassium", "iron", "zinc", "magnesium"})
 
 
-def find_drugs(text: str, *, skip_negated: bool = True, structured: bool = False) -> List[str]:
+def find_drugs(text: str, *, skip_negated: bool = True, structured: bool = False, today: Optional[date] = None) -> List[str]:
     """Return canonical drug names named in ``text``, in order of first mention.
 
     A mention that follows a negation or an allergy word in the same clause is
     skipped when ``skip_negated`` is true: "stopped warfarin" is not a current
-    drug, and "avoid simvastatin" is not a recommendation.
+    drug, and "avoid simvastatin" is not a recommendation. A drug the text says
+    was stopped within the last RECENT_STOP_DAYS days ("stopped phenelzine 10
+    days ago", "ceased fluoxetine in December 2026") is kept, because its
+    interactions outlast the last dose.
     """
     lowered = str(text or "").lower().replace("’", "'")
+    today = today or date.today()
     found: List[str] = []
     for match in _NAME_PATTERN.finditer(lowered):
         if skip_negated:
             clause_start = max(lowered.rfind(".", 0, match.start()), lowered.rfind(";", 0, match.start()), lowered.rfind("\n", 0, match.start()))
             head = lowered[clause_start + 1: match.start()]
-            if _NEGATION.search(head):
+            window = head + " " + lowered[match.end():match.end() + 60]
+            if _NEGATION.search(head) and not (_STOP_WORDS.search(head) and _stopped_recently(window, today)):
                 continue
-        if skip_negated and _STOPPED_AFTER.match(lowered[match.end():match.end() + 60]):
-            continue
+            if _STOPPED_AFTER.match(lowered[match.end():match.end() + 60]) and not _stopped_recently(window, today):
+                continue
         name = canonical(match.group(1))
         if not structured and name in _BARE_ELEMENTS:
             continue
