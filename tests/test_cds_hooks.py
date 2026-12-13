@@ -911,3 +911,11 @@ def test_a_card_says_when_its_yes_or_no_was_not_independently_checked():
     refused = _response(accepted=False)
     refused.answer_artifact.decision_check = {"status": "not_checked", "reason": "patient_specific", "verdict": None}
     assert "independent" not in cards_from_chat(refused)[0]["detail"]
+
+
+def test_a_verdict_decided_from_the_patient_fact_list_says_the_chart_was_not_sent():
+    from app.medswin.cds import _verdict_check_line
+
+    line = _verdict_check_line({"status": "decided", "verdict": "no", "probability": 0.9, "basis": "patient_facts"})
+    assert 'decided "no"' in line and "not the chart" in line
+    assert "not the chart" not in _verdict_check_line({"status": "decided", "verdict": "no", "probability": 0.9})

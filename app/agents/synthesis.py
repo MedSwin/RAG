@@ -381,8 +381,12 @@ class SynthesisAgent:
             )
         premise: Optional[Dict[str, Any]] = None
         decision: Optional[Dict[str, Any]] = None
+        patient = None if yes_no_decision.applies(query, evidence_bundle.passages) else yes_no_decision.patient_request(query, evidence_bundle.passages)
         if yes_no_decision.applies(query, evidence_bundle.passages):
             decision = await yes_no_decision.decide_yes_no(query, evidence_bundle.passages)
+            user_content += yes_no_decision.guidance(decision)
+        elif patient:
+            decision = await yes_no_decision.decide_yes_no(patient["question"], patient["passages"], facts=patient["facts"])
             user_content += yes_no_decision.guidance(decision)
         elif settings.PREMISE_CHECK_ENABLED and is_yes_no_question(query) and premise_passages:
             premise = await check_premise(self.client, query, evidence_text, premise_passages)

@@ -18,7 +18,7 @@ Verify: on the m7b-yn200d rows where decision_text_agreement is false, the repai
 Depends on: S-verdict-2
 The repair and its tests are written (12 December 2026). On the 14 decided rows whose text contradicted the verdict, no contradiction was shown on the new code, but none was repaired (7 withheld as unrepairable). The repair now records why it failed; the 26 rows whose first word disagreed (14 decided, 12 not settled) are to be re-asked to find out, before the story can move to built.
 
-## Story S-verdict-4: Decide patient-specific yes/no questions locally
-Status: draft
-Verify: a patient-scoped yes/no question is decided by a local step whose accuracy on a patient-framed set is measured and recorded; no chart text leaves the machine.
-Probe (12 December 2026, EVALUATION.md): MiniCheck scoring a yes and a no statement is right on 0.97 of gold-yes but 0.41 of gold-no questions, so it is not adopted. Until a local step measures well, these verdicts are labelled as the local model's alone (decision_check not_checked). Open with the product owner: withhold them, or try a stronger local model.
+## Story S-verdict-4: Decide patient-specific yes/no questions without sending the chart
+Status: built
+Verify: a patient-scoped yes/no question carrying a chart is decided by fr-decider from a locally extracted fact list (age band, sex, current medicines, allergies); the request body shows no chart text or identifier, and the trace shows decision.yes_no with basis patient_facts. When nothing can be extracted, or the question names the patient, the verdict stays the local model's and says so.
+Measured on synthetic charts (EVALUATION.md, 13 December 2026): right on 103 of 110 decided (0.936), no identifiers in 362 payloads. The local MiniCheck alternative failed (0.41 on gold-no) and is not used. ADR 0006 amended; DECISION_PATIENT_FACTS_ENABLED turns it off. It does not decide "no interaction found": medication alerts stay deterministic.

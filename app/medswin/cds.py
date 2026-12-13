@@ -482,14 +482,15 @@ def _has_unresolved_caution(decision: Any, contradictions: List[Any]) -> bool:
 def _verdict_check_line(check: Dict[str, Any] | None) -> str:
     """Whether an independent check read the evidence for a yes/no verdict (ADR 0006).
 
-    A CDS card is usually about one patient, and patient-specific questions are never sent out,
-    so the card must say when a yes or no is the local model's alone. Same wording as the pages.
+    A CDS card is usually about one patient. A patient-specific question is sent only as a fact list
+    (ADR 0006 amendment), or not at all, so the card must say which, and when a yes or no is the local model's alone. Same wording as the pages.
     """
     status = (check or {}).get("status")
     if status == "decided":
         probability = check.get("probability")
         shown = f" (probability {probability:.2f})" if isinstance(probability, (int, float)) else ""
-        return f'Verdict checked: an independent model read the same evidence and decided "{check.get("verdict")}"{shown}.'
+        note = " It was given the patient's age band, sex, medicines and allergies, not the chart." if check.get("basis") == "patient_facts" else ""
+        return f'Verdict checked: an independent model read the same evidence and decided "{check.get("verdict")}"{shown}.{note}'
     if status == "not_settled":
         return "No yes or no is given: an independent check of the same evidence could not settle it."
     if status in {"error", "not_checked"}:

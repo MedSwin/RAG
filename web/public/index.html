@@ -134,7 +134,8 @@
       if (!check || !check.status) return null;
       if (check.status === 'decided') {
         const p = typeof check.probability === 'number' ? ` (probability ${check.probability.toFixed(2)})` : '';
-        return {text: `Verdict checked: an independent model read the same evidence and decided "${check.verdict}"${p}.`, warn: false};
+        const facts = check.basis === 'patient_facts' ? " It was given the patient's age band, sex, medicines and allergies, not the chart." : '';
+        return {text: `Verdict checked: an independent model read the same evidence and decided "${check.verdict}"${p}.${facts}`, warn: false};
       }
       if (check.status === 'not_settled') return {text: "No yes or no is given: an independent check of the same evidence could not settle it.", warn: false};
       if (check.status === 'error') return {text: "The independent verdict check failed, so any yes or no here is the local model's alone. Read the evidence before relying on it.", warn: true};

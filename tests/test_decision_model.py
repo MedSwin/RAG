@@ -236,3 +236,65 @@ def test_with_the_check_off_a_general_yes_no_verdict_says_so():
     client = Client(_reply("Yes. Lithium slowed ALS progression [lit-1]."))
     _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle()))
     assert artifact.decision_check["status"] == "not_checked" and artifact.decision_check["reason"] == "check_off"
+
+
+CHART = (
+    "Name: Bronwyn Fitzwilliam    DOB: 04/07/1941    MRN: 7923482\n"
+    "Address: 72 Ironbark Road, Launceston TAS 7250    Phone: 0491 570 737\n"
+    "Next of kin: Kwame Abernethy    GP: Dr Thanh Nguyen-Price\n"
+    "85-year-old male. Problems: hypothyroidism; benign prostatic hyperplasia.\n"
+    "Allergies: penicillin\n"
+    "Current medicines:\n- phenelzine 15 mg\n- tranylcypromine was ceased in January 2025 and has not been restarted.\n"
+)
+
+
+def _patient_query(question="Does the evidence show an interaction between sertraline and this patient's medicines?"):
+    return f"{question}\n\nPatient chart:\n{CHART}\nThe patient chart is context. Cite only a chunk_id from the evidence."
+
+
+def test_the_chart_is_reduced_to_a_fixed_fact_list(decision_on):
+    question, chart = decision.split_patient_query(_patient_query())
+    assert question.startswith("Does the evidence show") and "Bronwyn" in chart and "patient chart is context" not in chart
+    facts = decision.patient_facts(chart)
+    assert facts == "- Age: 80-89\n- Sex: male\n- Current medicines: phenelzine\n- Allergies: penicillin"
+    assert decision.patient_facts("Problems: hypothyroidism.") is None  # nothing readable: nothing to send
+
+
+def test_a_patient_question_is_sent_without_the_chart_and_says_so(decision_on):
+    request = decision.patient_request(_patient_query(), _bundle().passages)
+    assert request and request["question"].startswith("Does the evidence show")
+    seen = []
+    result = asyncio.run(decision.decide_yes_no(request["question"], request["passages"], _transport([(200, _answer("supports", 0.95))], seen), facts=request["facts"]))
+    assert result["status"] == "decided" and result["verdict"] == "yes" and result["basis"] == "patient_facts"
+    sent = seen[0]["input"]
+    assert "PATIENT FACTS:" in sent and "phenelzine" in sent
+    for identifier in ("Bronwyn", "Fitzwilliam", "04/07/1941", "7923482", "Ironbark", "0491", "Abernethy", "Nguyen-Price", "hypothyroidism"):
+        assert identifier not in sent
+
+
+def test_a_patient_question_stays_local_when_it_cannot_be_sent_safely(decision_on, monkeypatch):
+    passages = _bundle().passages
+    assert decision.patient_request("Is lithium effective for ALS?", passages) is None  # not a patient question
+    assert decision.patient_request(_patient_query("Is Bronwyn Fitzwilliam on a drug that interacts with sertraline?"), passages) is None
+    assert decision.patient_request(_patient_query("Is Kwame's mother on a drug that interacts with sertraline?"), passages) is None
+    assert decision.patient_request(_patient_query("Tell me about sertraline."), passages) is None  # not yes/no
+    assert decision.patient_request(_patient_query().replace("85-year-old male", "").replace("phenelzine", "x").replace("Allergies: penicillin", ""), passages) is None
+    assert decision.patient_request(_patient_query(), _bundle(SourceType.EMR).passages) is None  # only chart evidence
+    monkeypatch.setattr(settings, "DECISION_PATIENT_FACTS_ENABLED", False)
+    assert decision.patient_request(_patient_query(), passages) is None
+
+
+def test_a_patient_question_is_decided_from_the_fact_list_end_to_end(decision_on):
+    seen = []
+    original = decision.decide_yes_no
+
+    async def wrapped(query, passages, transport=None, facts=None):
+        return await original(query, passages, _transport([(200, _answer("refutes", 0.9))], seen), facts=facts)
+
+    import unittest.mock as mock
+
+    with mock.patch.object(decision, "decide_yes_no", wrapped):
+        client = Replies(_reply("No. Sertraline with phenelzine is contraindicated [lit-1]."))
+        _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact(_patient_query(), _bundle(), benchmark=True))
+    assert artifact.decision_check["status"] == "decided" and artifact.decision_check["verdict"] == "no"
+    assert "Bronwyn" not in seen[0]["input"] and "PATIENT FACTS:" in seen[0]["input"]

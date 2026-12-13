@@ -7,8 +7,10 @@ answers, and in 104 of 110 when its chosen answer had probability 0.8 or more. O
 call, both it and the 7B were at chance, so the verdict there is withheld.
 
 What leaves the machine (ADR 0006): the question and up to six evidence passages, PHI-redacted.
-Patient-specific questions are not sent: the chart would leave the machine, and a decision made
-without it could contradict the patient's own results. Those stay with the local model.
+A patient-specific question is sent without its chart (ADR 0006 amendment, 13 December 2026): the chart
+is read here, reduced to a fixed list of facts (age band, sex, current medicines, allergies), and only
+that list leaves. When nothing can be extracted, or the question carries a name from the chart, the
+question stays with the local model.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import httpx
 
 from app.core.config import settings
+from app.safety import drug_rules
 from app.services.medswin.governance import redact_phi_text
 from app.services.prompts import decision as prompt
 
@@ -56,7 +59,82 @@ def verdict_of(answer: Dict[str, Any]) -> tuple[Optional[str], float, Dict[str, 
     return verdict, probability, probabilities
 
 
-async def decide_yes_no(query: str, passages: Sequence[Any], transport: Optional[httpx.AsyncBaseTransport] = None) -> Dict[str, Any]:
+_CHART_MARK = "\n\nPatient chart:"
+_CHART_END = "\nThe patient chart is context."
+_AGE = re.compile(r"\b(\d{1,3})[\s-]*(?:year[\s-]*old|yo|y/o|yrs?\b|years?\s+old)|\baged?\s+(\d{1,3})\b", re.IGNORECASE)
+_SEX = re.compile(r"\b(female|woman|man|male|boy|girl)\b", re.IGNORECASE)
+_NAME_LINE = re.compile(r"(?im)^\W*(?:patient\s+)?(?:name|next\s+of\s+kin|nok|gp|doctor|carer|guardian)\s*[:\-]\s*(.+)$")
+
+
+def split_patient_query(query: str) -> tuple[str, str]:
+    """The clinician's question and the chart that the orchestrator appended to it ("" when none)."""
+    text = query or ""
+    if _CHART_MARK not in text:
+        return text, ""
+    question, rest = text.split(_CHART_MARK, 1)
+    return question.strip(), rest.split(_CHART_END, 1)[0].strip()
+
+
+def patient_facts(chart: str, today: Optional[Any] = None) -> Optional[str]:
+    """An identifier-free list of what the decision may be given about the patient, read locally:
+    age in a ten-year band, sex, current medicines and allergies as generic names. None when none of
+    it could be read, because a decision without the patient would ignore the patient."""
+    lines: List[str] = []
+    found = _AGE.search(chart or "")
+    age = int(next(g for g in found.groups() if g)) if found else None
+    if age is not None and 0 <= age <= 120:
+        lines.append(f"- Age: {age // 10 * 10}-{age // 10 * 10 + 9}")
+    sex = _SEX.search(chart or "")
+    if sex:
+        lines.append(f"- Sex: {'female' if sex.group(1).lower() in ('female', 'woman', 'girl') else 'male'}")
+    medicines = drug_rules.find_drugs(chart or "", today=today)
+    if medicines:
+        lines.append(f"- Current medicines: {', '.join(medicines)}")
+    allergens = sorted({d for phrase in drug_rules.chart_allergies(chart or "") for d in drug_rules.find_drugs(phrase, skip_negated=False)})
+    if allergens:
+        lines.append(f"- Allergies: {', '.join(allergens)}")
+    return "\n".join(lines) if lines else None
+
+
+def question_names_the_patient(question: str, chart: str) -> bool:
+    """True when the question repeats a word from a name, next-of-kin or GP line of the chart."""
+    lowered = (question or "").lower()
+    for line in _NAME_LINE.findall(chart or ""):
+        for word in re.findall(r"[A-Za-z][A-Za-z'\-]{2,}", line):
+            if re.search(rf"(?<![a-z]){re.escape(word.lower())}(?![a-z])", lowered):
+                return True
+    return False
+
+
+def patient_request(query: str, passages: Sequence[Any]) -> Optional[Dict[str, Any]]:
+    """What may be sent for a patient-specific yes/no question: {"question", "facts", "passages"}, or
+    None when it must stay with the local model (ADR 0006 amendment)."""
+    from app.agents.premise import is_yes_no_question
+
+    if not (decision_available() and settings.DECISION_PATIENT_FACTS_ENABLED):
+        return None
+    question, chart = split_patient_query(query)
+    evidence = [p for p in passages if not _is_chart_passage(p)]
+    if not chart and len(evidence) == len(list(passages)):
+        return None  # not a patient-specific question
+    if not is_yes_no_question(question) or not evidence or len(question) > 400:
+        return None
+    facts = patient_facts(chart)
+    if not facts or question_names_the_patient(question, chart):
+        return None
+    return {"question": question, "facts": facts, "passages": evidence}
+
+
+def _is_chart_passage(passage: Any) -> bool:
+    return str(getattr(getattr(passage, "source_type", ""), "value", getattr(passage, "source_type", ""))).upper() == "EMR"
+
+
+async def decide_yes_no(
+    query: str,
+    passages: Sequence[Any],
+    transport: Optional[httpx.AsyncBaseTransport] = None,
+    facts: Optional[str] = None,
+) -> Dict[str, Any]:
     """Return {"status": decided|not_settled|error, "verdict", "choice", "probability", ...}.
 
     `query` must be the clinician's question without the patient chart. An error leaves the
@@ -64,7 +142,11 @@ async def decide_yes_no(query: str, passages: Sequence[Any], transport: Optional
     """
     body = {
         "model": settings.DECISION_MODEL,
-        "input": f"QUESTION: {redact_phi_text(query)}\n\nEVIDENCE:\n{_evidence(passages)}",
+        "input": (
+            f"QUESTION: {redact_phi_text(query)}\n\n"
+            + (f"PATIENT FACTS:\n{facts}\n\n" if facts else "")
+            + f"EVIDENCE:\n{_evidence(passages)}"
+        ),
         "questions": [{"type": "choice", "name": "stance", "instructions": prompt.INSTRUCTIONS, "choices": prompt.CHOICES}],
     }
     url = f"{str(settings.FREE_ROUTER_API_URL).rstrip('/')}/decisions"
@@ -94,6 +176,7 @@ async def decide_yes_no(query: str, passages: Sequence[Any], transport: Optional
                     "model": settings.DECISION_MODEL,
                     "resolved_model": resp.headers.get("x-freerouter-resolved-model"),
                     "min_probability": settings.DECISION_MIN_PROBABILITY,
+                    **({"basis": "patient_facts"} if facts else {}),
                 }
             error = f"HTTP {resp.status_code}"
             if resp.status_code not in _RETRYABLE:
@@ -155,4 +238,7 @@ def text_agreement(decision: Optional[Dict[str, Any]], answer_text: str) -> Opti
     return lead == verdict if lead else None
 
 
-__all__: List[str] = ["applies", "decide_yes_no", "decision_available", "guidance", "not_checked", "text_agreement", "verdict_of"]
+__all__: List[str] = [
+    "applies", "decide_yes_no", "decision_available", "guidance", "not_checked", "patient_facts", "patient_request",
+    "question_names_the_patient", "split_patient_query", "text_agreement", "verdict_of",
+]

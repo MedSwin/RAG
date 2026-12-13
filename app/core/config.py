@@ -202,6 +202,9 @@ class Settings(BaseSettings):
     # Below DECISION_MIN_PROBABILITY the verdict is withheld (104 of 110 right at 0.8 or more).
     # Off when FREE_ROUTER_API_URL or FREE_ROUTER_API_KEY is missing.
     DECISION_MODEL_ENABLED: bool = True
+    # A patient-specific yes/no question is sent without its chart: age band, sex, current medicines
+    # and allergies read locally (ADR 0006 amendment, 13 December 2026). False keeps them local.
+    DECISION_PATIENT_FACTS_ENABLED: bool = True
     DECISION_MODEL: str = "fr-decider"
     DECISION_MIN_PROBABILITY: float = 0.8
     DECISION_TIMEOUT_S: float = 60.0
