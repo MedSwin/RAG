@@ -524,8 +524,18 @@ def _redact_place_label(match: "re.Match[str]") -> str:
     return match.group(0)[: match.start("value") - match.start()] + mark
 
 
+_ADDRESS_NEXT = re.compile(r",?[ \t]+(?:of|from|at)[ \t]+\[REDACTED_ADDRESS\]")
+_ASKED_ABOUT = re.compile(r"\b(?:can|could|should|may|will|would|does|did)[ \t]+$", re.IGNORECASE)
+_PERSON_VERB = re.compile(r"[ \t]+(?:take|have|receive|start|drink)\b")
+
+
 def _redact_unlabelled_given_names(text: str) -> str:
-    """Redact a capitalised given name that has no label, title or sentence cue, with its surname."""
+    """Redact a capitalised given name that has no label, title or sentence cue.
+
+    The next words go too only when the sentence shows they are a surname: a particle ("van der"), an
+    address right after ("... of 5 High Street") or a person as the subject ("Can ... take"). A capitalised
+    word alone may as well be a brand ("Give Thomas Clexane"), and losing the medicine is worse.
+    """
     particles = "|".join(sorted(_PARTICLES))
     surname = re.compile(rf"(?:[ \t]+(?:{particles}))*[ \t]+({_CAP})")
     out, done = [], 0
@@ -535,6 +545,7 @@ def _redact_unlabelled_given_names(text: str) -> str:
         if match.start() < done or bare not in _GIVEN_NAME or bare in _NOT_NAME or _is_clinical(word):
             continue
         end = match.end()
+        particle = False
         for _ in range(2):  # a middle name and a surname
             follows = surname.match(text, end)
             # Abbreviations (INR), clinical words and ordinary words are not part of the name.
@@ -542,7 +553,14 @@ def _redact_unlabelled_given_names(text: str) -> str:
                 break
             if _bare(follows.group(1)) in _NOT_NAME or _is_clinical(follows.group(1)):
                 break
+            particle = particle or follows.start(1) - follows.start() > 1
             end = follows.end()
+        if end > match.end() and not (
+            particle
+            or _ADDRESS_NEXT.match(text, end)
+            or (_ASKED_ABOUT.search(text, max(0, match.start() - 8), match.start()) and _PERSON_VERB.match(text, end))
+        ):
+            end = match.end()
         out += [text[done : match.start()], _NAME_MARK]
         done = end
     return "".join(out) + text[done:]

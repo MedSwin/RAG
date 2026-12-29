@@ -67,3 +67,11 @@ def test_a_listed_given_name_takes_its_surname_with_it():
     assert deidentify_patient_text("Is Pieter van der Merwe on warfarin?") == "Is [REDACTED_NAME] on warfarin?"
     # Clinical words and abbreviations after a name stay.
     assert deidentify_patient_text("Does Margaret Warfarin INR need checking?") == "Does [REDACTED_NAME] Warfarin INR need checking?"
+
+
+def test_a_brand_after_a_given_name_is_not_taken_for_a_surname():
+    from app.safety.deidentify import deidentify_patient_text
+
+    for brand in ("Clexane", "Ventolin", "Jardiance", "Ozempic", "Nexium"):
+        for text in (f"Give Thomas {brand} 40 mg.", f"Can Thomas {brand} be continued?", f"Is Thomas {brand} use still needed?"):
+            assert brand in deidentify_patient_text(text), text
