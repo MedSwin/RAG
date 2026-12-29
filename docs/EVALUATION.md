@@ -479,3 +479,14 @@ with a support gap over 0.5 (0.833). `fr-decider` reached 0.945 at its threshold
 Not adopted: on "no" questions it is worse than chance. Patient-specific yes/no verdicts stay the 7B's,
 labelled on both pages and the CDS card as not independently checked. What to do instead (withhold
 them, or a stronger local model) is open with the product owner.
+
+## Graded gate on the balanced 200 (`fr-fast`, 28 December 2026)
+
+Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --pipelines two-stage --label graded-frfast-yn200-current`
+
+| Set | n | Errors | Abstained | Accuracy when answered | Accuracy overall | Citation precision (adjudicated) | Unanswerable withheld |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Answerable | 200 | 0 | 0.20 | 0.955 (133 answered) | 0.635 | 0.971 | |
+| Unanswerable | 48 | 0 | 1.00 | | | | 1.00 |
+
+`scripts/check_eval_gates.py` on this file: error rate, unanswerable withhold, citation precision and yes/no accuracy when answered meet the numeric limits. Unanswerable n=48 and citation n=160 stay inconclusive on the Wilson interval. Consistency (`--repeats 3`) and counterfactual fairness were not in this run, so the checker still exits 1.

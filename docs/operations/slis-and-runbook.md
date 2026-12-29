@@ -7,14 +7,14 @@ Targets are not set. AXION must choose them; the values below are the indicators
 | Journey | Good event | Valid event | Indicator from /metrics |
 |---|---|---|---|
 | Clinician question (two-stage, full) | answered or abstained with a reason other than `error` | every request | `medswin_requests_total` by `outcome` and `reason`; `error` share is the failure rate |
-| Clinician question latency | finished under the chosen target | every request | `medswin_request_latency_ms` histogram (buckets 1 to 120 s) |
+| Clinician question latency | finished under the chosen target | every request | `medswin_request_latency_ms` histogram (buckets 1 to 600 s, matching `CHAT_DEADLINE_S`) |
 | Differential | answered or abstained | every request | `medswin_requests_total{pipeline="differential"}`; refusals under load show as `outcome="refused"` |
 | CDS Hooks card | card returned | every patient-view hook call | `medswin_requests_total{pipeline="cds-hooks"}` |
 | Degraded answers | no degraded flag | every request | `medswin_degraded_total` by `flag` (synthesis, grounding, retrieval, error and so on) |
 | Card usefulness (post-market) | card accepted | every feedback item | `medswin_cds_feedback_total` by `outcome` and `reason`. Override rate = overridden / (accepted + overridden). A rising rate, or many `reason="other"`, is the signal to review cards. Stored feedback in `cds_feedback` holds the card id for case review. |
 
 | Evidence strength (drift) | top evidence score above the gate's inclusion threshold | every request | `medswin_top_evidence_score` histogram. Compare its mean (`_sum / _count`) week on week: a drop means the corpus no longer covers what clinicians ask, or the embedder or reranker changed. The reranker's scores are calibrated (ECE 0.010 on BioASQ), so the value reads as the chance the best passage is relevant. |
-| Answer checks (drift) | no sentence removed | every answered request | `medswin_removed_sentences_total` by `reason` (claim_verifier, question_not_claim, unsupported_number_or_drug). A rise without a code change points at the generator. |
+| Answer checks (drift) | no sentence removed | every answered request | `medswin_removed_sentences_total` by `reason` (claim_verifier, question_not_claim, patient_risk_number, unsupported_number_or_drug). A rise without a code change points at the generator. |
 
 Every response and audit trace carries a release stamp: git commit, prompt and gate hashes, the generator, a fingerprint of the embedder, reranker and claim verifier, and the calibration version. Compare stamps before and after a shift in these indicators to see what changed.
 

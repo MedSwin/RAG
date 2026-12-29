@@ -1,0 +1,131 @@
+{
+  "surface": "web",
+  "start": "idle",
+  "not_applicable": {
+    "tool_running": "The clinician never sees separate tools. The evidence search and checks are read-only stages of one request, named in the thinking state.",
+    "awaiting_approval": "No action has side effects outside MedSwin, so there is nothing to approve."
+  },
+  "states": [
+    {
+      "id": "idle",
+      "kind": "idle",
+      "visible": "Patient ID field, a short explanation of what MedSwin answers, and an empty question box",
+      "actions": ["send", "set patient", "sign in"],
+      "transitions": [{"on": "send", "to": "thinking"}]
+    },
+    {
+      "id": "thinking",
+      "kind": "thinking",
+      "visible": "The question, then the current stage in words (for example 'Searching the evidence') with seconds elapsed, and a Stop button",
+      "announcement": "MedSwin is working on your question.",
+      "live": "polite",
+      "actions": ["stop"],
+      "transitions": [
+        {"on": "delta", "to": "streaming"},
+        {"on": "final", "to": "done"},
+        {"on": "stop", "to": "cancelled", "cancels_server": true},
+        {"on": "reload", "to": "thinking"},
+        {"on": "error", "to": "error"},
+        {"on": "rate_limited", "to": "rate_limited"},
+        {"on": "offline", "to": "offline"},
+        {"on": "unauthorised", "to": "signed_out"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    },
+    {
+      "id": "streaming",
+      "kind": "streaming",
+      "visible": "The checked answer appears below the question, labelled 'Checked answer' with a note that the final record is still being saved; any medication alert is at the top; Stop stays in place",
+      "announcement": "The answer is being written.",
+      "live": "polite",
+      "actions": ["stop"],
+      "transitions": [
+        {"on": "final", "to": "done"},
+        {"on": "stop", "to": "cancelled", "cancels_server": true},
+        {"on": "reload", "to": "streaming"},
+        {"on": "error", "to": "error"},
+        {"on": "rate_limited", "to": "rate_limited"},
+        {"on": "offline", "to": "offline"},
+        {"on": "unauthorised", "to": "signed_out"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    },
+    {
+      "id": "error",
+      "kind": "error",
+      "visible": "What failed, in a sentence, with any checked sentences kept and marked incomplete, and 'Your question is kept'",
+      "announcement": "MedSwin could not finish this answer. The reason is given with it.",
+      "live": "assertive",
+      "actions": ["retry", "edit question"],
+      "transitions": [
+        {"on": "retry", "to": "thinking"},
+        {"on": "send", "to": "thinking"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    },
+    {
+      "id": "rate_limited",
+      "kind": "rate_limited",
+      "visible": "MedSwin is answering other questions. You can try again in {seconds} seconds. The question is kept.",
+      "announcement": "MedSwin is busy. The wait time is shown.",
+      "live": "assertive",
+      "retry_after": true,
+      "actions": ["retry", "edit question"],
+      "transitions": [
+        {"on": "retry", "to": "thinking"},
+        {"on": "send", "to": "thinking"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    },
+    {
+      "id": "offline",
+      "kind": "offline",
+      "visible": "Could not reach MedSwin. The question is kept; check the connection and try again. Nothing is sent automatically.",
+      "announcement": "Could not reach MedSwin. Your question is kept.",
+      "live": "assertive",
+      "actions": ["retry", "edit question"],
+      "transitions": [
+        {"on": "retry", "to": "thinking"},
+        {"on": "send", "to": "thinking"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    },
+    {
+      "id": "signed_out",
+      "kind": "signed_out",
+      "visible": "Sign-in needed. Earlier answers are cleared from the screen, the question is kept, and the sign-in form opens.",
+      "announcement": "You need to sign in.",
+      "live": "assertive",
+      "actions": ["sign in", "retry"],
+      "transitions": [
+        {"on": "retry", "to": "thinking"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    },
+    {
+      "id": "cancelled",
+      "kind": "cancelled",
+      "visible": "The partial answer is kept, marked 'Stop requested: incomplete answer', with a warning that the medication check may not have run",
+      "announcement": "Stop requested. The answer is incomplete.",
+      "live": "polite",
+      "actions": ["ask again", "edit question"],
+      "transitions": [
+        {"on": "ask again", "to": "thinking"},
+        {"on": "send", "to": "thinking"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    },
+    {
+      "id": "done",
+      "kind": "done",
+      "visible": "Medication alerts first, then the evidence grade in plain words, the answer with numbered source links, gaps and limits, sources, feedback, and a collapsed 'Evidence and checks' section",
+      "announcement": "The answer is ready.",
+      "live": "polite",
+      "actions": ["copy", "feedback", "ask a follow-up", "new conversation"],
+      "transitions": [
+        {"on": "send", "to": "thinking"},
+        {"on": "new conversation", "to": "idle"}
+      ]
+    }
+  ]
+}

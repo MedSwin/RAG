@@ -3,6 +3,9 @@
 | Method | Route | Purpose |
 | --- | --- | --- |
 | POST | `/api/v1/pipelines/{naive|two-stage|full}/chat` | Typed pipeline execution |
+| POST | `/api/v1/pipelines/{naive|two-stage|full}/chat/stream` | Same chat as server-sent events: status, one checked answer delta after claim and medication checks, then one final ChatResponse. A `run_id` keeps the run if the caller reloads |
+| GET | `/api/v1/pipelines/{naive|two-stage|full}/chat/runs/{run_id}` | Reattach to a numbered stream after reload |
+| POST | `/api/v1/pipelines/{naive|two-stage|full}/chat/runs/{run_id}/cancel` | Stop a numbered run. Closing the tab is not enough once a `run_id` was sent |
 | POST | `/api/v1/pipelines/compare` | Generic comparison |
 | GET | `/api/v1/pipelines/ready` | v2 profile readiness |
 | GET | `/api/v1/pipelines/traces/{trace_id}` | Redacted trace |
@@ -36,7 +39,7 @@ The verifier is on by default (`CLAIM_VERIFIER_ENABLED=true`, since 2026-12-11) 
 
 ## Differential
 
-`POST /api/v1/differential` takes `presentation`, `user_id` and `org_id`, and optionally `patient_id` and `session_id`.
+`POST /api/v1/differential` takes `presentation`, `user_id` and `org_id`, and optionally `patient_id` and `session_id`. With authentication on, a named `patient_id` is allowed only when the clinician is on that patient's care team. The same care-team check applies to chat, streamed chat, and the CDS Hooks cards.
 
 1. The model writes a one-sentence problem representation, key findings and 3 to 5 candidate diagnoses.
 2. Evidence is retrieved for each candidate and finding, merged round-robin.
@@ -114,12 +117,12 @@ Every 4xx and 5xx response is `application/problem+json` (RFC 9457):
 - The chat response carries `session_id`, the session the server used or created; send it back to continue the conversation.
 - `upload-and-chunk` advertises and accepts `.csv` and `.json` only (it advertised `.txt` and `.pdf` and refused them). A second dataset ingest or model download while one runs gets 409.
 - Status codes corrected in the same change: an over-long `GET /retrieval/search` query is 422 (was 500), an unknown dataset is 404 (was 500), a failed index build is 500 (was 200 with `success: false`), a failed ingest start is 500 (was 200 with `success: false`), and dataset statistics that fail or time out are 503 (were 200 with empty statistics).
-- `/openapi.json` is public, as `/docs` already was (it holds no data). The spec documents 401, 403, 404, 413, 422 and 500 as problem JSON on every route, 429 with `Retry-After` on `/differential` and 409 on embedding refresh.
+- `/openapi.json` is public, as `/docs` already was (it holds no data). The spec documents 401, 403, 404, 413, 422 and 500 as problem JSON on every route, 429 with `Retry-After` on chat, `/differential`, retrieval search and embedding, and 409 on embedding refresh. `GET /metrics` is listed in the spec.
 
 ## Versioning and deprecation
 
 - The API version a client depends on is the URL's major version, `/api/v1`. Additions (a new field, route or optional parameter) keep it. Removing or renaming a field or route, or changing what a value means, is breaking and would come with `/api/v2` served beside `/api/v1`.
-- `contract_version` in `/health` and `/pipelines/ready` is the chat response schema's revision within `/api/v1`. Its minor rises for an addition: 2.1 adds `session_id` to the chat response.
+- `contract_version` in `/health` and `/pipelines/ready` is the chat response schema's revision within `/api/v1`. Its minor rises for an addition: 2.1 adds `session_id` to the chat response; 2.2 adds `answer_artifact.sentence_support`.
 - `version` in `/health` and the spec's `info.version` name the release (build), not the API.
 - A deprecated route keeps working, is marked `deprecated` in the spec, and answers with `Deprecation` (RFC 9745) and a `Link` to its successor. Once a removal date is set it also sends `Sunset` (RFC 8594), at least one release ahead.
 - Deprecated now: `GET /api/v1/preprocessing/preprocessing/info`, replaced by `GET /api/v1/preprocessing/info`. No removal date is set.
@@ -127,17 +130,17 @@ Every 4xx and 5xx response is `application/problem+json` (RFC 9457):
 
 ## Request budget
 
-Each chat and CDS Hooks request ends within `CHAT_DEADLINE_S` (600 s by default). A request that runs over ends in an abstention with `degraded_mode.deadline` and `degraded_mode.error`, and its trace is stored. When the caller disconnects from a chat, compare, differential or CDS Hooks service call, its model work is cancelled; the local 7B server skips a queued request whose caller has gone and stops a running generation at the next token. A cancelled request stores no trace.
+Each chat, differential and CDS Hooks request ends within `CHAT_DEADLINE_S` (600 s by default). A request that runs over ends in an abstention with `degraded_mode.deadline` and `degraded_mode.error`, and its trace is stored. When the caller disconnects from a chat, compare, differential or CDS Hooks service call, its model work is cancelled; the local 7B server skips a queued request whose caller has gone and stops a running generation at the next token. A cancelled request stores no trace.
 
-At most `CHAT_MAX_CONCURRENCY` (4) chat, compare and CDS Hooks evidence requests run at once; another is refused at once with 429 and `Retry-After: 60` rather than queued behind the one generator. Compare holds one slot for all its arms. Differentials have their own pool of `DIFFERENTIAL_MAX_CONCURRENCY` (4) with `Retry-After: 30`. Refusals are counted in `/metrics` with outcome `refused` and reason `busy`.
+At most `CHAT_MAX_CONCURRENCY` (4) chat, compare and CDS Hooks evidence requests run at once; another is refused at once with 429 and `Retry-After: 60` rather than queued behind the one generator. Compare holds one slot for all its arms. Differentials have their own pool of `DIFFERENTIAL_MAX_CONCURRENCY` (4) with `Retry-After: 30`. Each caller (`user_id`) may start at most `CHAT_PER_CALLER_PER_MINUTE` (20) of those requests in a minute; another is 429 with `Retry-After`. Retrieval search and embedding use the same per-caller quota. `0` turns the per-caller quota off. Refusals are counted in `/metrics` with outcome `refused` and reason `busy` or `quota`.
 
 ## Security review (2026-12-11)
 
 OWASP API Top 10 2023, read from the code and the generated OpenAPI spec. Nothing was tested against a running service with authentication on.
 
-- API1 object-level authorisation: traces, audit events and sessions are bound to the token's organisation and owner, and return 404 to anyone else.
+- API1 object-level authorisation: traces, audit events and sessions are bound to the token's organisation and owner, and return 404 to anyone else. With authentication on, chat, streamed chat, CDS Hooks and differential may read a named patient chart only when the clinician is on that patient's care team.
 - API2 authentication: HS256 only, `alg: none` refused, expiry, not-before, audience and issuer checked; tokens valid for more than 7 days are refused. Authentication is off unless `ENABLE_AUTH=true`, which suits a single local machine only.
-- API4 resource consumption: input limits above; differentials are capped by `DIFFERENTIAL_MAX_CONCURRENCY` with a 429 and `Retry-After`. There is no per-user rate limit on chat.
-- API5 function-level authorisation: every route that writes, deletes, ingests, rebuilds or downloads requires the operator role. The routes without it (embed, chunk, validate, search) only compute.
+- API4 resource consumption: input limits above; chat, compare, CDS evidence, retrieval search and embedding share `CHAT_PER_CALLER_PER_MINUTE` with a 429 and `Retry-After`. Differentials are capped by `DIFFERENTIAL_MAX_CONCURRENCY`.
+- API5 function-level authorisation: delete, index rebuild, embedding refresh, benchmark reset, and storing a chart, guideline or safety source require the operator role. A clinician may store literature chunks; the server then assigns reliability, grade and time, so a planted trust score is dropped. Embed, validate and search only compute.
 - API6 mass assignment: the chat request rejects unknown fields.
-- Open: no per-user rate limit on chat or retrieval; the OpenAPI spec does not declare the bearer scheme, so generated clients do not know a token is needed.
+- Auth off admits only this machine. A shared or clinic deployment must set `ENABLE_AUTH=true`. The generated OpenAPI document declares `bearerAuth`.

@@ -1,0 +1,31 @@
+# 0007. Hosted generation through FreeRouter, after redaction
+
+Status: Accepted (28 December 2026, decided by the product owner). Supersedes ADR 0001 for generation once implemented. ADR 0001 still describes the code until the checks below pass.
+
+## Context
+ADR 0001 kept every generated answer on the local 7B and allowed hosted generation only in evaluation runs. The local 7B is slow and its judgement is weak (`docs/EVALUATION.md`), and it cannot give clinicians a streamed, conversational answer of good quality.
+
+FreeRouter forwards prompts to outside model providers. In the 13 December 2026 probe, the production redactor left names, addresses, next of kin, GP, hospital and admission dates in all 362 synthetic chart payloads.
+
+## Decision
+- FreeRouter may generate answers to general and patient-specific questions. Patient text is redacted first.
+- The gateway is the address already set in `FREE_ROUTER_API_URL`. It is a hosted address, not a local one.
+- The options offered were general questions only, testing only, or everything after redaction. The product owner chose everything after redaction, having been told that the redactor missed names and addresses.
+
+## Order of work
+1. The redactor covers the identifier classes above, proven by tests on synthetic charts.
+2. Every hosted call that carries patient text goes through it, proven by a test that inspects the outgoing payload.
+3. Only then is hosted generation enabled outside evaluation runs. Until then live probes use public or synthetic data.
+
+### Progress, 28 December 2026
+- Step 1 is written: `app/safety/deidentify.py`, `tests/test_phi_deidentification.py`.
+- Step 2 is written: `app/safety/patient_text.py`, `tests/test_patient_text_wiring.py`. Names are read from the whole chart before the first model call. If the chart cannot be read, nothing is sent and no answer is given.
+- Hosted embedding and rerank also pass the query and rerank passages through the same de-identification when a request is bound for a hosted model (`tests/test_embed_deidentify.py`).
+- On 28 December 2026 the backend suite passed in the project environment (962 passed). Step 3 has not started: hosted generation stays off outside evaluation until a live probe with redaction on has been run.
+- On 29 December 2026 patient-text redaction also removes a capitalised given name from a fixed list when the chart never labelled it, such as "Margaret needs a dose". Names outside that list, misspellings and initials can still remain.
+
+## Consequences
+- With hosted generation the model does not see stop dates. A medicine that only its date kept relevant is named to the model without the date. The fixed medication rules still read the original chart and question.
+- Redacted patient text leaves the machine, which raises Australian Privacy Principle 8 (cross-border disclosure). Pattern-based redaction reduces the risk of identification; it does not remove it.
+- Answers depend on the gateway and on the model it routes to. The trace must record the model that answered.
+- `ALLOW_HOSTED_MODELS`, `enforce_local_models` and `tests/test_local_failure_stays_local.py` encode ADR 0001 and must change with this decision, not be bypassed.
