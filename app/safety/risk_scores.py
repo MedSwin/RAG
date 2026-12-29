@@ -21,24 +21,43 @@ _SEX_F = re.compile(r"\b(?:sex\s*[:=]?\s*)?(?:female|woman|girl)\b", re.I)
 _SEX_M = re.compile(r"\b(?:sex\s*[:=]?\s*)?(?:male|man|boy)\b", re.I)
 
 
+def _about_someone_else(text: str, start: int) -> bool:
+    """True when the words at ``start`` sit in a clause about a relative or another person."""
+    sentence = re.split(r"[.;!?\n](?!\d)", text[:start])[-1]
+    named = list(re.finditer(rf"\b{KIN}(?:'s)?\b", sentence, re.I))
+    return bool(named) and not re.search(r"\b(?:patient|he|she)\b", sentence[named[-1].end():], re.I)
+
+
 def _age_from_chart(text: str) -> Optional[int]:
-    match = _AGE.search(text or "")
-    if match:
-        return int(match.group(1) or match.group(2) or match.group(3))
-    compact = _COMPACT_AGE_SEX.search(text or "")
-    if compact:
-        return int(compact.group(1))
-    return None
+    """The patient's age, or None when none is stated or two different ones are."""
+    text = text or ""
+    ages = set()
+    for pattern in (_AGE, _COMPACT_AGE_SEX):
+        for match in pattern.finditer(text):
+            # "her 80-year-old mother": the age comes before the relative it belongs to.
+            theirs = re.search(r"\b(?:his|her|their)\s+$", text[: match.start()], re.I) and re.match(
+                rf"[\s-]*{KIN}\b", text[match.end():], re.I
+            )
+            if theirs or _about_someone_else(text, match.start()):
+                continue
+            ages.add(int(next(group for group in match.groups() if group and group.isdigit())))
+    return ages.pop() if len(ages) == 1 else None
 
 
 def _sex_from_chart(text: str) -> Optional[str]:
-    female = bool(_SEX_F.search(text or ""))
-    male = bool(_SEX_M.search(text or ""))
-    compact = _COMPACT_AGE_SEX.search(text or "")
-    if compact:
-        letter = compact.group(2).upper()
-        female = female or letter == "F"
-        male = male or letter == "M"
+    text = text or ""
+
+    def stated(pattern: re.Pattern[str]) -> bool:
+        return any(
+            match.group().lower().startswith("sex") or not _about_someone_else(text, match.start())
+            for match in pattern.finditer(text)
+        )
+
+    female, male = stated(_SEX_F), stated(_SEX_M)
+    for compact in _COMPACT_AGE_SEX.finditer(text):
+        if not _about_someone_else(text, compact.start()):
+            female = female or compact.group(2).upper() == "F"
+            male = male or compact.group(2).upper() == "M"
     if female == male:
         return None
     return "female" if female else "male"
@@ -163,7 +182,7 @@ def cha2ds2_vasc_from_chart(chart: str) -> Optional[int]:
     )
     diabetes = _stated_flag(
         text,
-        re.compile(r"\b(?:diabetes|diabetic|dm2?|t2dm)\b", re.I),
+        re.compile(r"\b(?:diabetes(?!\s+insipidus)|diabetic|dm2?|t2dm)\b", re.I),
         re.compile(r"\b(?:no|without|denies)\s+(?:diabetes|dm2?)\b", re.I),
     )
     stroke = _stated_flag(

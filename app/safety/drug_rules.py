@@ -54,6 +54,31 @@ ALIASES: Dict[str, str] = {
     "folate": "folic acid",
     "salbutamol": "salbutamol",
     "frusemide": "furosemide",
+    # Brand names a chart or an answer may use instead of the generic (Australian first).
+    "nardil": "phenelzine",
+    "parnate": "tranylcypromine",
+    "marplan": "isocarboxazid",
+    "aurorix": "moclobemide",
+    "zocor": "simvastatin",
+    "lipex": "simvastatin",
+    "lipitor": "atorvastatin",
+    "crestor": "rosuvastatin",
+    "coumadin": "warfarin",
+    "marevan": "warfarin",
+    "eliquis": "apixaban",
+    "xarelto": "rivaroxaban",
+    "pradaxa": "dabigatran",
+    "augmentin": "amoxicillin",
+    "amoxil": "amoxicillin",
+    "tazocin": "piperacillin",
+    "staphylex": "flucloxacillin",
+    "keflex": "cephalexin",
+    "bactrim": "co-trimoxazole",
+    "septrin": "co-trimoxazole",
+    "klacid": "clarithromycin",
+    "imigran": "sumatriptan",
+    "nurofen": "ibuprofen",
+    "voltaren": "diclofenac",
 }
 
 CLASSES: Dict[str, FrozenSet[str]] = {
@@ -241,6 +266,7 @@ ALLERGY_CLASS_WORDS: Dict[str, str] = {
     "penicillin": "penicillin",
     "penicillins": "penicillin",
     "beta-lactam": "penicillin",
+    "pcn": "penicillin",
     "cephalosporin": "cephalosporin",
     "cephalosporins": "cephalosporin",
     "sulfa": "sulfonamide_antibiotic",
@@ -384,7 +410,13 @@ _NAME_PATTERN = re.compile(
 _NEGATION = re.compile(
     r"\b(no|not|never|stop|stopped|stopping|cease|ceased|discontinue|discontinued|held|hold|avoid|avoided|"
     r"without|allergy|allergic|allergies|intolerant|intolerance|declined|instead of|rather than|switch from|"
-    r"switched from|contraindicated)\b[^.;\n]{0,40}$"
+    r"switched from|contraindicated|(?:anaphylaxis|anaphylactic|hypersensitivity)(?:\s+reaction)?\s+to)\b[^.;\n]{0,40}$"
+)
+# Words that look like a negation but leave the drug in use.
+_NOT_A_NEGATION = re.compile(
+    r"\b(?:not|no(?:\s+known)?(?:\s+drug)?)\s+allerg(?:y|ies|ic)\b[\s,]*(?:and\s+|but\s+)?(?=(?:is\s+)?(?:taking|takes|using|uses|receiving|on)\b)"
+    r"|\b(?:never|do not|don't|should not)\s+(?:stop|cease|discontinue)\b"
+    r"|\bswitch(?:ed|ing)?\s+from\b[^.;\n]*?\bto\b"
 )
 
 
@@ -464,7 +496,7 @@ def find_drugs(
             continue
         if skip_negated:
             clause_start = max(lowered.rfind(".", 0, match.start()), lowered.rfind(";", 0, match.start()), lowered.rfind("\n", 0, match.start()))
-            head = lowered[clause_start + 1: match.start()]
+            head = _NOT_A_NEGATION.sub(" ", lowered[clause_start + 1: match.start()])
             window = head + " " + lowered[match.end():match.end() + 60]
             if _NEGATION.search(head) and not (_STOP_WORDS.search(head) and _stopped_recently(window, today)):
                 continue
@@ -574,12 +606,26 @@ _ALLERGENS = "|".join(re.escape(w) for w in sorted({*ALLERGY_CLASS_WORDS, *_NAME
 # is read only behind "to" or a colon, so "allergy means amoxicillin should not be used" records nothing.
 _ALLERGY_LINE = re.compile(
     r"(?:(?:allerg(?:y|ies|ic)|intoleran(?:t|ce))(?:\s+to\b|\s*[:\-])"
-    rf"|allerg(?:y|ies|ic)(?=\s+(?:{_ALLERGENS})\b))\s*([^.;?\n]+)",
+    rf"|allerg(?:y|ies|ic)(?=\s+(?:{_ALLERGENS})\b)"
+    r"|(?:anaphylaxis|anaphylactic(?:\s+reaction)?|hypersensitivity)\s+to\b)\s*([^.;?\n]+)",
     re.IGNORECASE,
 )
 # "penicillin allergy", "penicillin-allergic".
 _ALLERGEN_FIRST = re.compile(
     rf"(?<![a-z0-9])({_ALLERGENS})[\s-]+(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|hypersensitivity|anaphylaxis)\b",
+    re.IGNORECASE,
+)
+# "NKDA except penicillin", "Allergies: none apart from sulfa": the exception is an allergy.
+_ALLERGY_EXCEPT = re.compile(
+    r"(?:\bnkda\b|\bno\s+known(?:\s+drug)?\s+allerg(?:y|ies)\b|\ballerg(?:y|ies)\s*[:\-]\s*(?:nil|none)\b)"
+    r"[\s,]*(?:except|apart\s+from|other\s+than|besides|but)\s+(?:for\s+)?([^.;?\n]+)",
+    re.IGNORECASE,
+)
+# A question about allergy itself is not a statement that this patient has one.
+_ABOUT_ALLERGY = re.compile(
+    r"^\s*(?:how\s+(?:should|is|can|do(?:es)?\s+(?:you|we|one))(?:\s+(?:we|you|i|one))?"
+    r"(?:\s+(?:assess|test(?:\s+for)?|diagnose|confirm|evaluate|delabel))?"
+    r"|what\s+(?:counts\s+as|is|defines))\s+(?:an?\s+)?$",
     re.IGNORECASE,
 )
 _ALLERGY_DENIED = re.compile(r"\b(?:no|not|never|denies|without)\b[^.;,?\n]{0,30}$", re.IGNORECASE)
@@ -588,7 +634,8 @@ _ALLERGY_DENIED = re.compile(r"\b(?:no|not|never|denies|without)\b[^.;,?\n]{0,30
 # People a chart mentions whose conditions and allergies are not the patient's.
 KIN = (
     r"(?:mother|father|mum|mom|dad|maternal|paternal|sister|brother|sibling|parent|son|daughter"
-    r"|grandmother|grandfather|aunt|uncle|wife|husband|partner|spouse)"
+    r"|grandmother|grandfather|aunt|uncle|wife|husband|partner|spouse|cousin|nephew|niece"
+    r"|flatmate|roommate|friend|twin(?!\s+(?:pregnancy|gestation)))"
 )
 _RELATIVE_ALLERGY = re.compile(
     rf"\b(?:family history|fhx)\b|\b{KIN}(?:'s)?\s+(?:(?:has|had|with|is)\s+)?(?:an?\s+)?$",
@@ -612,6 +659,8 @@ def _not_the_patients_allergy(source: str, match: re.Match[str]) -> bool:
         return True
     if _RULED_OUT_BEFORE.search(before) or _RULED_OUT_AFTER.match(after):
         return True
+    if after.endswith("?") and _ABOUT_ALLERGY.match(before):
+        return True
     return after.endswith("?") and bool(_YES_NO.match(before + match.group())) and not _GIVEN_ALLERGY.search(before)
 
 
@@ -627,6 +676,7 @@ def chart_allergies(text: str) -> List[str]:
             if re.match(r"(?i)(nil|none|nkda|no known)", phrase):
                 continue
             found.append(phrase)
+    found += [match.group(1).strip() for match in _ALLERGY_EXCEPT.finditer(source)]
     return list(dict.fromkeys(found))
 
 

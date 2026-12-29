@@ -1,0 +1,125 @@
+"""Ordinary chart wording that must raise a medication alert, or must not reach the patient."""
+
+import pytest
+
+from app.medswin.orchestrator import run_medication_check
+from app.safety.drug_rules import chart_allergies, find_drugs
+from app.safety.risk_scores import cha2ds2_vasc_from_chart, curb65_from_chart
+
+
+def _alerted(chart: str, answer: str, query: str = "Which antibiotic?") -> bool:
+    return bool(run_medication_check(query, answer, [chart]).alerts)
+
+
+@pytest.mark.parametrize(
+    "chart",
+    [
+        "No known drug allergies except penicillin.",
+        "Allergies: none except penicillin",
+        "NKDA except penicillin",
+        "NKDA apart from penicillin.",
+        "Anaphylaxis to penicillin.",
+        "Patient reports anaphylaxis to penicillin.",
+        "Allergies: PCN",
+        "PCN allergy.",
+    ],
+)
+def test_a_penicillin_allergy_in_any_wording_alerts_on_amoxicillin(chart):
+    assert _alerted(chart, "Give amoxicillin 500 mg.")
+
+
+def test_an_anaphylaxis_drug_is_not_a_current_medicine():
+    assert find_drugs("Anaphylaxis to penicillin.") == []
+
+
+def test_adrenaline_advice_after_anaphylaxis_is_still_read():
+    assert find_drugs("Anaphylaxis: give amoxicillin never.") == ["amoxicillin"]
+
+
+@pytest.mark.parametrize(
+    "chart",
+    ["No known drug allergies.", "Allergies: none", "No anaphylaxis to penicillin.", "NKDA"],
+)
+def test_no_allergy_stays_no_allergy(chart):
+    assert chart_allergies(chart) == []
+
+
+@pytest.mark.parametrize(
+    "chart,answer",
+    [
+        ("Medications: Nardil 15 mg bd.", "Start sumatriptan."),
+        ("Medications: Zocor 40 mg", "Start clarithromycin."),
+        ("Medications: Lipex 40 mg", "Start clarithromycin."),
+        ("Allergies: penicillin", "Give Augmentin."),
+        ("Allergies: penicillin", "Give Tazocin."),
+        ("Allergies: penicillin", "Give Staphylex."),
+        ("Allergies: Augmentin", "Give amoxicillin."),
+        ("Allergies: Keflex", "Give cephalexin."),
+        ("Allergies: Bactrim", "Give co-trimoxazole."),
+    ],
+)
+def test_a_brand_name_is_checked_like_its_generic(chart, answer):
+    assert _alerted(chart, answer)
+
+
+@pytest.mark.parametrize(
+    "brand,generic",
+    [("Coumadin", "warfarin"), ("Marevan", "warfarin"), ("Eliquis", "apixaban"), ("Parnate", "tranylcypromine"), ("Marplan", "isocarboxazid")],
+)
+def test_brand_names_read_as_generics(brand, generic):
+    assert find_drugs(f"Takes {brand} daily.") == [generic]
+
+
+def test_not_allergic_and_taking_the_drug_keeps_it_current():
+    assert find_drugs("Not allergic, taking penicillin.") == ["penicillin"]
+
+
+def test_the_drug_switched_to_is_still_proposed():
+    assert find_drugs("Switch from warfarin to apixaban.", proposing=True) == ["apixaban"]
+
+
+def test_never_stop_keeps_the_drug():
+    assert find_drugs("Never stop warfarin abruptly.") == ["warfarin"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["How should penicillin allergy be assessed?", "What counts as penicillin allergy?"],
+)
+def test_a_general_question_about_an_allergy_records_none(question):
+    assert chart_allergies(question) == []
+
+
+def test_choosing_a_drug_for_an_allergic_patient_still_records_it():
+    assert chart_allergies("Which antibiotic is safe in penicillin allergy?") == ["penicillin"]
+
+
+@pytest.mark.parametrize("who", ["Twin", "Flatmate", "Cousin", "Nephew"])
+def test_another_persons_allergy_is_not_the_patients(who):
+    assert chart_allergies(f"{who} has a penicillin allergy.") == []
+
+
+CHADS = "{} No heart failure. Hypertension. {} No prior stroke. No vascular disease."
+
+
+@pytest.mark.parametrize("who", ["Twin", "Flatmate"])
+def test_another_persons_diabetes_is_not_scored(who):
+    assert cha2ds2_vasc_from_chart(CHADS.format("Age 72. Sex: female.", f"{who} has diabetes.")) is None
+
+
+def test_a_relatives_age_is_not_the_patients():
+    assert cha2ds2_vasc_from_chart("Mother aged 80. " + CHADS.format("Age 72. Sex: female.", "Diabetes.")) == 4
+    assert curb65_from_chart("Mother aged 80. Age 50. No confusion. Urea 5 mmol/L. Respiratory rate 18. BP 120/80.") == 0
+    assert cha2ds2_vasc_from_chart("Her 80-year-old mother visits. " + CHADS.format("Age 72. Sex: female.", "Diabetes.")) == 4
+
+
+def test_two_different_patient_ages_give_no_score():
+    assert cha2ds2_vasc_from_chart("Age 60. " + CHADS.format("Age 72. Sex: female.", "Diabetes.")) is None
+
+
+def test_a_relatives_sex_is_not_the_patients():
+    assert cha2ds2_vasc_from_chart(CHADS.format("Age 72. Wife is female.", "No diabetes.")) is None
+
+
+def test_diabetes_insipidus_is_not_diabetes_mellitus():
+    assert cha2ds2_vasc_from_chart(CHADS.format("Age 72. Sex: female.", "Diabetes insipidus. No diabetes mellitus.")) != 4
