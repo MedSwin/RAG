@@ -35,8 +35,9 @@ def _age_from_chart(text: str) -> Optional[int]:
     for pattern in (_AGE, _COMPACT_AGE_SEX):
         for match in pattern.finditer(text):
             # "her 80-year-old mother": the age comes before the relative it belongs to.
-            theirs = re.search(r"\b(?:his|her|their)\s+$", text[: match.start()], re.I) and re.match(
-                rf"[\s-]*{KIN}\b", text[match.end():], re.I
+            # "a 72 year old mother of three" is the patient; "the 80 year old mother" is not.
+            theirs = re.search(r"\b(?:the|his|her|their|my)\s+$", text[: match.start()], re.I) and re.match(
+                rf"[\s-]*(?:(?:years?|yrs?)[\s-]*)?(?:old[\s-]*)?{KIN}\b(?!\s+of\b)", text[match.end():], re.I
             )
             if theirs or _about_someone_else(text, match.start()):
                 continue
@@ -258,9 +259,18 @@ def has_bled(
     return score
 
 
+_ANTIPLATELET = r"(?:aspirin|nsaids?|ibuprofen|clopidogrel)"
+_ANTIPLATELET_ALLERGY = re.compile(
+    rf"\b{_ANTIPLATELET}[\s-]+(?:allerg\w*|intoleran\w*|hypersensitivity)\b"
+    rf"|\b(?:allerg\w*|intoleran\w*)(?:\s+to\b|\s*:)\s*{_ANTIPLATELET}\b",
+    re.I,
+)
+
+
 def has_bled_from_chart(chart: str) -> Optional[int]:
     """Score a chart only when age and every HAS-BLED item are explicit."""
-    text = chart or ""
+    # "aspirin allergy" records a reaction, not a drug being taken.
+    text = _ANTIPLATELET_ALLERGY.sub(" ", chart or "")
     age = _age_from_chart(text)
     if age is None:
         return None

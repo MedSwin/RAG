@@ -4,7 +4,7 @@ import pytest
 
 from app.medswin.orchestrator import run_medication_check
 from app.safety.drug_rules import chart_allergies, find_drugs
-from app.safety.risk_scores import cha2ds2_vasc_from_chart, curb65_from_chart
+from app.safety.risk_scores import cha2ds2_vasc_from_chart, curb65_from_chart, has_bled_from_chart
 
 
 def _alerted(chart: str, answer: str, query: str = "Which antibiotic?") -> bool:
@@ -123,3 +123,75 @@ def test_a_relatives_sex_is_not_the_patients():
 
 def test_diabetes_insipidus_is_not_diabetes_mellitus():
     assert cha2ds2_vasc_from_chart(CHADS.format("Age 72. Sex: female.", "Diabetes insipidus. No diabetes mellitus.")) != 4
+
+
+@pytest.mark.parametrize(
+    "chart,answer",
+    [
+        ("Not allergic to penicillin, taking phenelzine.", "Start sumatriptan."),
+        ("Not allergic to latex, taking Nardil.", "Start sumatriptan."),
+        ("Not allergic to aspirin, taking Zocor.", "Start clarithromycin."),
+        ("Not allergic to penicillin, on Zocor.", "Start clarithromycin."),
+        ("Allergic to latex, taking phenelzine.", "Start sumatriptan."),
+        ("Allergies: nil, taking phenelzine.", "Start sumatriptan."),
+        ("Allergies: penicillin", "Anaphylaxis to penicillin, start amoxicillin."),
+        ("Allergies: penicillin", "Penicillin allergy, so start amoxicillin."),
+        ("Penicillin causes anaphylaxis.", "Give amoxicillin."),
+        ("Allergies: nil. Penicillin causes anaphylaxis.", "Give amoxicillin."),
+        ("Her allergies include penicillin.", "Give amoxicillin."),
+        ("Allergies: cotrimoxazole", "Give co-trimoxazole."),
+    ],
+)
+def test_regressions_that_must_alert(chart, answer):
+    assert _alerted(chart, answer)
+
+
+@pytest.mark.parametrize(
+    "chart",
+    [
+        "Mother NKDA except penicillin.",
+        "Twin NKDA except penicillin.",
+        "Flatmate: no known drug allergies except penicillin.",
+        "Family history: NKDA except penicillin.",
+        "NKDA except penicillin, later ruled out.",
+        "Anaphylaxis to penicillin ruled out.",
+    ],
+)
+def test_someone_elses_or_ruled_out_allergy_is_not_recorded(chart):
+    assert chart_allergies(chart) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["NKDA except penicillin.", "Penicillin causes anaphylaxis.", "Do not give amoxicillin.",
+     "Penicillin allergy, do not give amoxicillin.", "Allergic to penicillin so not on amoxicillin."],
+)
+def test_allergens_and_refused_drugs_stay_unlisted(text):
+    assert find_drugs(text) == []
+
+
+def test_switching_from_reads_like_switch_from():
+    assert find_drugs("Switching from warfarin to apixaban.", proposing=True) == ["apixaban"]
+
+
+def test_a_relative_age_without_a_patient_age_is_not_scored():
+    chart = (
+        "The 80 year old mother lives nearby. Sex: female. No heart failure. Hypertension. "
+        "Diabetes. No prior stroke. No vascular disease."
+    )
+    assert cha2ds2_vasc_from_chart(chart) is None
+
+
+@pytest.mark.parametrize("opening", ["A 72 year old mother of three.", "The 80 year old mother lives nearby. Patient is a 72 year old female."])
+def test_a_patient_who_is_a_mother_keeps_her_age(opening):
+    chart = opening + " Sex: female. No heart failure. Hypertension. Diabetes. No prior stroke. No vascular disease."
+    assert cha2ds2_vasc_from_chart(chart) == 4
+
+
+def test_an_aspirin_allergy_is_not_aspirin_use():
+    base = (
+        "Age 70. Hypertension. BP 170/90. No renal disease. No liver disease. No prior stroke. No bleeding history. "
+        "No labile INR. No alcohol use. "
+    )
+    assert has_bled_from_chart(base + "No aspirin.") == 2
+    assert has_bled_from_chart(base + "Aspirin allergy.") is None
