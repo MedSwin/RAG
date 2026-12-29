@@ -425,6 +425,12 @@ def _stopped_recently(window: str, today: date) -> bool:
     return days is not None and days <= RECENT_STOP_DAYS
 
 
+# "penicillin allergy", "amoxicillin-intolerant": the drug is what the patient reacts to, not one being taken.
+_ALLERGEN_AFTER = re.compile(r"^[\s-]+(?:allerg|intoleran|hypersensitivity|anaphylaxis)")
+# "doxycycline in place of amoxicillin": the replaced drug is not proposed. It may still be a current drug.
+_REPLACED = re.compile(r"\b(?:in place of|alternatives? to|substitutes? for|replacement for)\s+(?:an?\s+|the\s+|oral\s+)?$")
+
+
 def canonical(name: str) -> str:
     key = " ".join(str(name or "").lower().replace("’", "'").split())
     return ALIASES.get(key, key)
@@ -435,7 +441,9 @@ def canonical(name: str) -> str:
 _BARE_ELEMENTS = frozenset({"calcium", "potassium", "iron", "zinc", "magnesium"})
 
 
-def find_drugs(text: str, *, skip_negated: bool = True, structured: bool = False, today: Optional[date] = None) -> List[str]:
+def find_drugs(
+    text: str, *, skip_negated: bool = True, structured: bool = False, proposing: bool = False, today: Optional[date] = None
+) -> List[str]:
     """Return canonical drug names named in ``text``, in order of first mention.
 
     A mention that follows a negation or an allergy word in the same clause is
@@ -443,12 +451,17 @@ def find_drugs(text: str, *, skip_negated: bool = True, structured: bool = False
     drug, and "avoid simvastatin" is not a recommendation. A drug the text says
     was stopped within the last RECENT_STOP_DAYS days ("stopped phenelzine 10
     days ago", "ceased fluoxetine in December 2026") is kept, because its
-    interactions outlast the last dose.
+    interactions outlast the last dose. A drug named as an allergen is skipped
+    with the negated ones, and ``proposing`` also skips a drug being replaced.
     """
     lowered = str(text or "").lower().replace("’", "'")
     today = today or date.today()
     found: List[str] = []
     for match in _NAME_PATTERN.finditer(lowered):
+        if skip_negated and _ALLERGEN_AFTER.match(lowered[match.end():match.end() + 20]):
+            continue
+        if proposing and _REPLACED.search(lowered[max(0, match.start() - 40):match.start()]):
+            continue
         if skip_negated:
             clause_start = max(lowered.rfind(".", 0, match.start()), lowered.rfind(";", 0, match.start()), lowered.rfind("\n", 0, match.start()))
             head = lowered[clause_start + 1: match.start()]
@@ -556,18 +569,35 @@ def check_allergies(allergies: Iterable[str], drugs: Iterable[str]) -> List[Medi
     return alerts
 
 
-_ALLERGY_LINE = re.compile(r"(?:allerg(?:y|ies|ic)(?:\s+to)?|intolerant\s+to)\s*[:\-]?\s*([^.;\n]+)", re.IGNORECASE)
+_ALLERGENS = "|".join(re.escape(w) for w in sorted({*ALLERGY_CLASS_WORDS, *_NAMES}, key=lambda w: (-len(w), w)))
+# "Allergies: penicillin", "allergic to penicillin", "allergy penicillin". Free text after "allergy"
+# is read only behind "to" or a colon, so "allergy means amoxicillin should not be used" records nothing.
+_ALLERGY_LINE = re.compile(
+    r"(?:(?:allerg(?:y|ies|ic)|intoleran(?:t|ce))(?:\s+to\b|\s*[:\-])"
+    rf"|allerg(?:y|ies)(?=\s+(?:{_ALLERGENS})\b))\s*([^.;?\n]+)",
+    re.IGNORECASE,
+)
+# "penicillin allergy", "penicillin-allergic".
+_ALLERGEN_FIRST = re.compile(
+    rf"(?<![a-z0-9])({_ALLERGENS})[\s-]+(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|hypersensitivity|anaphylaxis)\b",
+    re.IGNORECASE,
+)
+_ALLERGY_DENIED = re.compile(r"\b(?:no|not|never|denies|without)\b[^.;,?\n]{0,30}$", re.IGNORECASE)
 
 
 def chart_allergies(text: str) -> List[str]:
-    """Read allergy phrases from chart text ("Allergies: penicillin")."""
+    """Read allergy phrases from chart or question text ("Allergies: penicillin", "penicillin allergy")."""
+    source = str(text or "")
     found: List[str] = []
-    for match in _ALLERGY_LINE.finditer(str(text or "")):
-        phrase = match.group(1).strip()
-        if re.match(r"(?i)(nil|none|nkda|no known)", phrase):
-            continue
-        found.append(phrase)
-    return found
+    for pattern in (_ALLERGY_LINE, _ALLERGEN_FIRST):
+        for match in pattern.finditer(source):
+            if _ALLERGY_DENIED.search(source[: match.start()]):
+                continue
+            phrase = match.group(1).strip()
+            if re.match(r"(?i)(nil|none|nkda|no known)", phrase):
+                continue
+            found.append(phrase)
+    return list(dict.fromkeys(found))
 
 
 def _codeable_text(concept: Any) -> str:

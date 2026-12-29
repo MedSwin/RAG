@@ -478,13 +478,13 @@ def run_medication_check(
     answer: str,
     chart_texts: List[str],
 ) -> MedicationCheck:
-    """Check drugs the answer names against the chart, the question, and chart allergies."""
+    """Check drugs the answer names against the chart, the question, and the allergies either one states."""
     chart = "\n".join(chart_texts)
     current = list(dict.fromkeys(find_drugs(chart) + find_drugs(query)))
     # A drug the answer names is a proposal even when the question named it
     # first ("Can I start sumatriptan with phenelzine?").
-    proposed = find_drugs(answer)
-    allergies = chart_allergies(chart)
+    proposed = find_drugs(answer, proposing=True)
+    allergies = chart_allergies(f"{chart}\n{query}")
     return check_medications(current, proposed, allergies)
 
 

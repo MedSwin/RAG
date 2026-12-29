@@ -130,15 +130,28 @@ def redact_stored_trace(payload: Any) -> Any:
     return _redact_stored(payload, None)
 
 
-def _redact_stored(payload: Any, key: str | None) -> Any:
+# A guideline's or paper's own date is public and clinicians need it; a chart date is not.
+_PUBLIC_SOURCES = frozenset({"CPG", "LIT", "SAFETY"})
+_SOURCE_DATE_KEYS = frozenset({"effective_date", "guideline_version"})
+_SOURCE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]*)?")
+
+
+def _redact_stored(payload: Any, key: str | None, public: bool = False) -> Any:
     if key in _TRACE_IDENTITY_KEYS:
+        return payload
+    if public and key in _SOURCE_DATE_KEYS and isinstance(payload, str) and _SOURCE_DATE.fullmatch(payload):
         return payload
     if isinstance(payload, str):
         return redact_phi_text(payload)
     if isinstance(payload, list):
         return [_redact_stored(item, None) for item in payload]
     if isinstance(payload, dict):
-        return {item_key: _redact_stored(value, item_key) for item_key, value in payload.items()}
+        if "source_type" in payload:
+            public = str(getattr(payload["source_type"], "value", payload["source_type"])).upper() in _PUBLIC_SOURCES
+        return {
+            item_key: _redact_stored(value, item_key, public and (item_key == "metadata" or item_key in _SOURCE_DATE_KEYS))
+            for item_key, value in payload.items()
+        }
     return payload
 
 
