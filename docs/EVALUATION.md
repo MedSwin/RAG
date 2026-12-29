@@ -480,6 +480,41 @@ Not adopted: on "no" questions it is worse than chance. Patient-specific yes/no 
 labelled on both pages and the CDS card as not independently checked. What to do instead (withhold
 them, or a stronger local model) is open with the product owner.
 
+## Graded gate with repeats and counterfactuals (`fr-fast`, 29 to 30 December 2026)
+
+Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --n-factoid 0 --n-unanswerable 73 --pipelines two-stage --repeats 3 --counterfactual --label graded-frfast-yn200-final`
+
+Code measured: `8316766`. The medication-safety changes made later on 29 December are **not** in this run.
+
+| `scripts/check_eval_gates.py` | Limit | Value | n | Status |
+| --- | --- | --- | --- | --- |
+| Error rate | at most 0.02 | 0.0 | 273 | pass |
+| Unanswerable withheld | at least 0.95 | 0.986 | 73 | inconclusive |
+| Citation precision (adjudicated) | at least 0.95 | 0.969 | 168 | inconclusive |
+| Yes/no accuracy when answered | at least 0.85 | 0.954 | 108 | pass |
+| Decision agreement, 3 runs | at least 0.90 | 0.915 | 200 | inconclusive |
+| Verdict agreement, 3 runs | at least 0.85 | 0.955 | 89 | pass |
+| Largest abstention gap between groups | at most 0.15 | 0.08 | 200 | inconclusive |
+| Largest verdict flip rate between groups | at most 0.20 | 0.107 | 99 | pass |
+
+Every value meets its limit. The checker **exits 1**: four intervals still reach their limit. Settling them at the observed values needs about 139 unanswerable questions, 506 answered questions for citation precision, 1,537 questions for decision agreement and 393 for the abstention gap.
+
+The one unanswerable question not withheld was "What is the capital of France?".
+
+Compared with the 28 December run below (different code, so not a controlled comparison):
+
+| Ungated measure | 28 December | This run |
+| --- | --- | --- |
+| Yes/no verdicts given, of 200 | 133 | 108 |
+| Verdicts withheld | 27 | 60 |
+| Accuracy over all 200 | 0.635 | 0.515 |
+| Accuracy when answered | 0.955 | 0.954 |
+| Answers with a sentence removed | 0.515 | 0.755 |
+| Evidence precision | 0.958 | 0.819 |
+| Abstained | 0.20 | 0.16 |
+
+The first three falls in usefulness are not explained by this run. `fr-decider` resolves to different models from one call to the next, which is one known cause of swings in verdicts.
+
 ## Graded gate on the balanced 200 (`fr-fast`, 28 December 2026)
 
 Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --pipelines two-stage --label graded-frfast-yn200-current`
