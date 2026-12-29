@@ -157,7 +157,7 @@ export function TurnView({ turn, number, onAgain, onEdit }: Props) {
 
       {/* Alerts come before everything else and keep their place while the answer is written and finished. */}
       {turn.compare ? null : <MedicationAlerts alerts={alertsOf(turn)} id={`${scope}-alerts`} />}
-      {turn.response || turn.compare || turn.partial.length ? <p className="meta">{MEDICATION_CHECK_NOTE}</p> : null}
+      {turn.response || turn.compare || turn.partial.length ? <p className="meta check-note">{MEDICATION_CHECK_NOTE}</p> : null}
       {turn.status === "waiting" || turn.status === "streaming" ? <Progress turn={turn} /> : null}
       {turn.status === "streaming" || turn.status === "stopped" || (turn.status === "failed" && turn.partial.length) ? <PartialAnswer turn={turn} /> : null}
       {turn.status === "failed" ? (
