@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from app.safety.drug_rules import KIN
+
 _AGE = re.compile(
     r"\b(?:age|aged)\s*[:=]?\s*(\d{1,3})\b|\b(\d{1,3})\s*[- ]year[- ]old\b|\b(\d{1,3})\s*yo\b",
     re.I,
@@ -83,12 +85,13 @@ def cha2ds2_vasc(
 _CLAUSE_BREAK = re.compile(r"[.;!?\n](?!\d)|\b(?:but|however|although|except|with|has)\b", re.I)
 _NEGATOR = re.compile(r"\b(?:no|not|without|denies|denied|never|nil|negative for|absence of|free of)\b", re.I)
 _DENIED_AFTER = re.compile(r"\s*(?:[:=-]\s*)?(?:no\b|none\b|absent\b|negative\b|denied\b|ruled out\b|excluded\b|not present\b)", re.I)
-_KIN = r"(?:mother|father|sister|brother|sibling|parent|son|daughter)s?"
+_KIN = rf"{KIN}s?"
 _FAMILY_HISTORY = re.compile(r"\b(?:family history|fhx?)\b(?P<rest>.*)", re.I | re.S)
-_BACK_TO_PATIENT = re.compile(r"\b(?:patient|he|she|who)\b", re.I)
-# "Mother had a", "her father's": the relative governs the item. "Lives with sister and has" does not.
-_KIN_HAS = re.compile(rf"\b{_KIN}(?:'s\s+(?:[\w-]+\s+){{0,2}}|\s+(?:has|had|have|with|is|died of)\s+(?:[\w-]+\s+){{0,3}})$", re.I)
-_OF_RELATIVE = re.compile(r"\s*(?:in|of)\s+(?:(?:his|her|their|the)\s+)?(?:mother|father|sister|brother|sibling|parent|son|daughter|family)\b", re.I)
+# "Mother had a", "her father's": the relative governs what follows until the chart returns to the patient.
+_KIN_HAS = re.compile(rf"\b{_KIN}(?:'s\b|\s+(?:has|had|have|with|is|died)\b)(?P<rest>.*)", re.I | re.S)
+_KIN_NAMED = re.compile(rf"\b{_KIN}\b(?P<rest>.*)", re.I | re.S)
+_BACK_TO_PATIENT = re.compile(r"\b(?:patient|he|she|who|but|and (?:has|have|is|was))\b", re.I)
+_OF_RELATIVE = re.compile(r"\s*(?:in|of)\s+(?:(?:his|her|their|the)\s+)?(?:" + KIN + r"|family)s?\b", re.I)
 _SENTENCE_BREAK = re.compile(r"[.;!?\n](?!\d)|\b(?:but|however)\b", re.I)
 # A "?" after a chart item marks doubt. After a "what" or "how" question it is only punctuation.
 _SCORE_REQUEST = re.compile(r"\s*(?:what|which|how|calculate|compute)\b.*\b(?:score|risk|vasc|bled|curb|qsofa|heart|wells)", re.I | re.S)
@@ -99,9 +102,14 @@ def _mention(text: str, match: re.Match[str]) -> str:
     """How the chart states one mention: affirmed, denied, unclear, or about a relative."""
     before = _CLAUSE_BREAK.split(text[: match.start()])[-1]
     sentence = _SENTENCE_BREAK.split(text[: match.start()])[-1]
-    family = _FAMILY_HISTORY.search(sentence + match.group())
-    if (family and not _BACK_TO_PATIENT.search(family["rest"])) or _KIN_HAS.search(sentence) or _OF_RELATIVE.match(text, match.end()):
+    said = sentence + match.group()
+    theirs = [found for pattern in (_FAMILY_HISTORY, _KIN_HAS) if (found := pattern.search(said))]
+    if any(not _BACK_TO_PATIENT.search(found["rest"]) for found in theirs) or _OF_RELATIVE.match(text, match.end()):
         return "relative"
+    # A relative is named and it is not clear whose item this is: no score rather than a guess.
+    named = _KIN_NAMED.search(sentence)
+    if named and not theirs and not _BACK_TO_PATIENT.search(named["rest"]):
+        return "unclear"
     if re.compile(r"\s*\?").match(text, match.end()) and not _SCORE_REQUEST.match(sentence + match.group()):
         return "unclear"
     if _DENIED_AFTER.match(text, match.end()):
@@ -609,10 +617,15 @@ _NOT_ACTIVE_CANCER = re.compile(
 )
 
 
+_UNDER_TREATMENT = re.compile(
+    r"(?<!\bnot )(?<!\bno )\b(?:currently|ongoing|active|recurren\w*|undergoing|on (?:chemotherapy|tamoxifen|treatment))\b", re.I
+)
+
+
 def _only_old(text: str, item: re.Pattern[str], old: re.Pattern[str]) -> bool:
     """Every sentence that names the item places it in the past, so none says it applies now."""
     named = [sentence for sentence in re.split(r"[.;!?\n](?!\d)", text) if item.search(sentence)]
-    return bool(named) and all(old.search(sentence) for sentence in named)
+    return bool(named) and all(old.search(sentence) and not _UNDER_TREATMENT.search(sentence) for sentence in named)
 
 
 def wells_pe_from_chart(chart: str) -> Optional[float]:

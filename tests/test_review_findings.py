@@ -182,3 +182,66 @@ def test_naming_a_relative_does_not_hide_the_patients_own_fact(dm):
 @pytest.mark.parametrize("dm", ["Parent has diabetes.", "Son has diabetes.", "Daughter has diabetes.", "Mother has type 2 diabetes.", "Family history: hypertension, diabetes."])
 def test_a_relatives_condition_is_not_scored(dm):
     assert cha2ds2_vasc_from_chart(CHA_DM.format(dm=dm)) is None
+
+
+@pytest.mark.parametrize(
+    "dm",
+    ["Mum has diabetes.", "Dad had diabetes.", "Mother has poorly controlled type 2 diabetes.", "Her mother, aged 80, has diabetes."],
+)
+def test_ordinary_wording_about_a_parent_gives_no_score(dm):
+    assert cha2ds2_vasc_from_chart(CHA_DM.format(dm=dm)) is None
+
+
+@pytest.mark.parametrize("family", ["Mother had a stroke.", "Mum had a stroke."])
+def test_a_parents_stroke_neither_adds_points_nor_hides_an_explicit_negative(family):
+    chart = "Age 72. Sex: female. No heart failure. Hypertension. Diabetes. {s} No vascular disease."
+    assert cha2ds2_vasc_from_chart(chart.format(s=family)) is None
+    assert cha2ds2_vasc_from_chart(chart.format(s=f"No prior stroke. {family}")) == 4
+
+
+@pytest.mark.parametrize(
+    "mal",
+    [
+        "Lung cancer diagnosed 2019, currently on chemotherapy.",
+        "History of breast cancer, currently on chemotherapy.",
+        "Colon cancer in remission, now recurrent.",
+    ],
+)
+def test_cancer_under_treatment_scores_despite_its_diagnosis_date(mal):
+    assert wells(mal=mal) == 8.5
+
+
+@pytest.mark.parametrize("mal", ["History of cancer, not currently on chemotherapy.", "Breast cancer, now in remission."])
+def test_cancer_not_under_treatment_gives_no_score(mal):
+    assert wells(mal=mal) is None
+
+
+@pytest.mark.parametrize("chart", ["Mum has a penicillin allergy.", "Penicillin allergy, now ruled out.", "Penicillin allergy (ruled out)."])
+def test_a_parents_or_ruled_out_allergy_in_ordinary_wording_does_not_alert(chart):
+    assert alerts(chart) == []
+
+
+@pytest.mark.parametrize("query", ["Could this be a penicillin allergy?", "Is this patient allergic to penicillin?"])
+def test_a_yes_no_question_about_allergy_records_nothing(query):
+    assert alerts("NKDA.", query=query) == []
+
+
+def test_a_question_about_a_patient_with_an_allergy_still_records_it():
+    assert alerts("", query="Can I give amoxicillin to a patient with a penicillin allergy?") == ["allergy"]
+
+
+@pytest.mark.parametrize(
+    "dm", ["Maternal diabetes.", "Paternal type 2 diabetes.", "Wife has diabetes.", "Husband has diabetes.", "Partner has diabetes.", "Spouse has diabetes."]
+)
+def test_a_family_members_diabetes_in_any_wording_is_not_scored(dm):
+    assert cha2ds2_vasc_from_chart(CHA_DM.format(dm=dm)) is None
+
+
+def test_maternal_disease_is_not_scored_by_heart_or_wells():
+    assert heart_score_from_chart("History highly suspicious. ECG normal. Age 52. Maternal known CAD. Troponin normal.") is None
+    assert wells(mal="Maternal breast cancer.") is None
+
+
+@pytest.mark.parametrize("chart", ["Maternal penicillin allergy.", "Paternal penicillin allergy.", "Wife has a penicillin allergy."])
+def test_a_family_members_allergy_in_any_wording_does_not_alert(chart):
+    assert alerts(chart) == []

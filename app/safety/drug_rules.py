@@ -585,18 +585,23 @@ _ALLERGEN_FIRST = re.compile(
 _ALLERGY_DENIED = re.compile(r"\b(?:no|not|never|denies|without)\b[^.;,?\n]{0,30}$", re.IGNORECASE)
 
 
+# People a chart mentions whose conditions and allergies are not the patient's.
+KIN = (
+    r"(?:mother|father|mum|mom|dad|maternal|paternal|sister|brother|sibling|parent|son|daughter"
+    r"|grandmother|grandfather|aunt|uncle|wife|husband|partner|spouse)"
+)
 _RELATIVE_ALLERGY = re.compile(
-    r"\b(?:family history|fhx)\b|\b(?:mother|father|sister|brother|sibling|parent|son|daughter)(?:'s)?\s+(?:(?:has|had|with|is)\s+)?(?:an?\s+)?$",
+    rf"\b(?:family history|fhx)\b|\b{KIN}(?:'s)?\s+(?:(?:has|had|with|is)\s+)?(?:an?\s+)?$",
     re.IGNORECASE,
 )
 # Only when it is the allergy that is ruled out: "penicillin allergy, PE ruled out" keeps the allergy.
 _RULED_OUT_BEFORE = re.compile(r"\b(?:ruled out|excluded|refuted)\s+(?:an?\s+)?$", re.IGNORECASE)
-_RULED_OUT_AFTER = re.compile(r"\s*(?:allerg(?:y|ies)\s+)?(?:(?:was|has been|is|now)\s+)?(?:ruled out|excluded|refuted)\b", re.IGNORECASE)
-_ASKS_IF_ALLERGIC = re.compile(
-    r"\s*(?:(?:does|do|did)\s+(?:the |this )?(?:patient|he|she|they)\s+have\b|is\s+(?:the|this)\s+patient\s+allergic\b"
-    r"|(?:is there\s+(?:an?\s+|any\s+)?|any\s+)(?:(?:known|recorded|documented)\s+)?[\w-]+\s+allerg)",
-    re.IGNORECASE,
+_RULED_OUT_AFTER = re.compile(
+    r"[\s,(:-]*(?:allerg(?:y|ies)[\s,(:-]*)?(?:(?:was|has been|is|now|since|subsequently)\s+)*(?:ruled out|excluded|refuted)\b", re.IGNORECASE
 )
+# A yes/no question about the allergy records nothing; "a patient with a penicillin allergy" still does.
+_YES_NO = re.compile(r"\s*(?:does|do|did|is|are|was|could|can|might|would|has|have|any)\b", re.IGNORECASE)
+_GIVEN_ALLERGY = re.compile(r"\b(?:with|given)\b", re.IGNORECASE)
 
 
 def _not_the_patients_allergy(source: str, match: re.Match[str]) -> bool:
@@ -607,7 +612,7 @@ def _not_the_patients_allergy(source: str, match: re.Match[str]) -> bool:
         return True
     if _RULED_OUT_BEFORE.search(before) or _RULED_OUT_AFTER.match(after):
         return True
-    return after.endswith("?") and bool(_ASKS_IF_ALLERGIC.match(before + match.group()))
+    return after.endswith("?") and bool(_YES_NO.match(before + match.group())) and not _GIVEN_ALLERGY.search(before)
 
 
 def chart_allergies(text: str) -> List[str]:
