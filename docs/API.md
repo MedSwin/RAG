@@ -50,6 +50,10 @@ The verifier is on by default (`CLAIM_VERIFIER_ENABLED=true`, since 2026-12-11) 
 
 The checklist is a draft and has not been clinically reviewed. Every response carries `red_flags_reviewed: false` until that changes. The response is clinician decision support and never states a final diagnosis.
 
+## Patient risk numbers
+
+A figure about this patient's risk stays only if the chart or the clinician already stated it, or if score code computed it from complete chart facts. CHA2DS2-VASc, HAS-BLED, CURB-65, qSOFA, Wells PE and HEART are computed that way. A missing item yields no score. A different score, or a made-up figure such as 87%, is removed. Published study rates may remain and are labelled as describing the groups studied. See [ADR 0008](adr/0008-graded-answers.md).
+
 ## Release stamp and basis
 
 Every pipeline response carries two extra fields.

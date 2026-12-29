@@ -80,12 +80,45 @@ def cha2ds2_vasc(
     return score
 
 
+_CLAUSE_BREAK = re.compile(r"[.;!?\n](?!\d)|\b(?:but|however|although|except|with|has)\b", re.I)
+_NEGATOR = re.compile(r"\b(?:no|not|without|denies|denied|never|nil|negative for|absence of|free of)\b", re.I)
+_DENIED_AFTER = re.compile(r"\s*(?:[:=-]\s*)?(?:no\b|none\b|absent\b|negative\b|denied\b|ruled out\b|excluded\b|not present\b)", re.I)
+_FAMILY = re.compile(r"\b(?:family history|fhx?|mother|father|sister|brother|sibling)\b", re.I)
+_UNCERTAIN = re.compile(r"\?|\b(?:possible|possibly|probable|suspected|query|questionable|unknown|rule out)\b", re.I)
+
+
+def _mention(text: str, match: re.Match[str]) -> str:
+    """How the chart states one mention: affirmed, denied, unclear, or about a relative."""
+    before = _CLAUSE_BREAK.split(text[: match.start()])[-1]
+    if _FAMILY.search(before):
+        return "relative"
+    if _DENIED_AFTER.match(text, match.end()):
+        return "denied"
+    negators = list(_NEGATOR.finditer(before))
+    if negators:
+        between = before[negators[-1].end():]
+        # A negator carries across a list joined by "or"; across a bare comma its reach is a guess.
+        if "," in between:
+            return "denied" if re.search(r"\b(?:or|nor)\b", between, re.I) else "unclear"
+        if len(between.split()) <= 5:
+            return "denied"
+        return "unclear"
+    if _UNCERTAIN.search(before) or text[: match.start()].endswith("?"):
+        return "unclear"
+    return "affirmed"
+
+
 def _stated_flag(text: str, positive: re.Pattern[str], negative: re.Pattern[str]) -> Optional[bool]:
-    if negative.search(text):
-        return False
-    if positive.search(text):
-        return True
-    return None
+    """True or False only when every mention of the patient agrees; otherwise None, so no score."""
+    denials = [match.span() for match in negative.finditer(text)]
+    states = {"denied"} if denials else set()
+    for match in positive.finditer(text):
+        if not any(start <= match.start() < end for start, end in denials):
+            states.add(_mention(text, match))
+    states.discard("relative")
+    if "affirmed" in states:
+        return None if "denied" in states else True
+    return False if states == {"denied"} else None
 
 
 def cha2ds2_vasc_from_chart(chart: str) -> Optional[int]:
@@ -252,6 +285,10 @@ _ASKS_PNEUMONIA_PROGNOSIS = re.compile(
 CURB65_SENTENCE = "CURB-65 score computed from the chart facts: {score}."
 _ASKS_QSOFA = re.compile(r"\bqSOFA\b", re.I)
 QSOFA_SENTENCE = "qSOFA score computed from the chart facts: {score}."
+_ASKS_WELLS = re.compile(r"\bWells(?:\s+PE)?\s+score\b", re.I)
+WELLS_SENTENCE = "Wells PE score computed from the chart facts: {score}."
+_ASKS_HEART = re.compile(r"\bHEART\s+score\b", re.I)
+HEART_SENTENCE = "HEART score computed from the chart facts: {score}."
 _GCS = re.compile(r"\b(?:gcs|glasgow coma(?: scale)?)\s*[:=]?\s*(\d{1,2})\b", re.I)
 _SBP = re.compile(r"\b(?:systolic(?: blood pressure)?|sbp)\s*[:=]?\s*(\d{2,3})\b", re.I)
 
@@ -301,9 +338,11 @@ _BP = re.compile(r"\b(?:blood pressure|bp)\s*[:=]?\s*(\d{2,3})\s*/\s*(\d{2,3})\b
 
 def _has_bled_hypertension(text: str) -> Optional[bool]:
     """HAS-BLED counts hypertension only when it is uncontrolled (systolic > 160)."""
-    if re.search(r"\b(?:no|without|denies)\s+(?:uncontrolled hypertension|hypertension|high blood pressure)\b", text, re.I):
+    absent = re.compile(r"\b(?:no|without|denies)\s+(?:uncontrolled hypertension|hypertension|high blood pressure)\b", re.I)
+    mentioned = _stated_flag(text, re.compile(r"\b(?:uncontrolled hypertension|hypertension|high blood pressure)\b", re.I), absent)
+    if mentioned is False:
         return False
-    if re.search(r"\buncontrolled hypertension\b", text, re.I):
+    if _stated_flag(text, re.compile(r"\buncontrolled hypertension\b", re.I), absent):
         return True
     bp = _BP.search(text)
     if bp:
@@ -412,6 +451,193 @@ def curb65_from_chart(chart: str) -> Optional[int]:
     )
 
 
+def heart_score(
+    *,
+    history: Optional[int],
+    ecg: Optional[int],
+    age_points: Optional[int],
+    risk_factors: Optional[int],
+    troponin: Optional[int],
+) -> Optional[int]:
+    """HEART score from complete 0-2 items. None if any item is missing or out of range."""
+    items = (history, ecg, age_points, risk_factors, troponin)
+    if None in items:
+        return None
+    if any(not isinstance(item, int) or item not in (0, 1, 2) for item in items):
+        return None
+    return history + ecg + age_points + risk_factors + troponin
+
+
+def _unique_points(text: str, options: tuple[tuple[re.Pattern[str], int], ...]) -> Optional[int]:
+    found = set()
+    for pattern, points in options:
+        for match in pattern.finditer(text):
+            state = _mention(text, match)
+            if state == "unclear":
+                return None
+            if state == "affirmed":
+                found.add(points)
+    if len(found) != 1:
+        return None
+    return found.pop()
+
+
+def heart_score_from_chart(chart: str) -> Optional[int]:
+    """Score a chart only when every HEART item is explicit."""
+    text = chart or ""
+    history = _unique_points(
+        text,
+        (
+            (re.compile(r"\bslightly suspicious\b", re.I), 0),
+            (re.compile(r"\bmoderately suspicious\b", re.I), 1),
+            (re.compile(r"\bhighly suspicious\b", re.I), 2),
+        ),
+    )
+    ecg = _unique_points(
+        text,
+        (
+            (re.compile(r"\b(?:ecg|ekg)\s+(?:is\s+)?normal\b|\bnormal\s+(?:ecg|ekg)\b", re.I), 0),
+            (
+                re.compile(
+                    r"\b(?:nonspecific (?:repolarisation|repolarization)|lbbb|lvh|repolarisation abnormalit(?:y|ies)|repolarization abnormalit(?:y|ies))\b",
+                    re.I,
+                ),
+                1,
+            ),
+            (re.compile(r"\b(?:significant )?st[- ]depression\b", re.I), 2),
+        ),
+    )
+    age = _age_from_chart(text)
+    age_points = None if age is None else (0 if age < 45 else 1 if age < 65 else 2)
+    risk_factors = _unique_points(
+        text,
+        (
+            (re.compile(r"\bno (?:known )?risk factors?\b", re.I), 0),
+            (re.compile(r"\b(?:one|1|two|2)\s+risk factors?\b", re.I), 1),
+            (
+                re.compile(
+                    r"\b(?:three or more|3 or more|>=\s*3|≥\s*3)\s+risk factors?\b|\b(?:history of atherosclerotic disease|known cad|prior (?:mi|myocardial infarction))\b",
+                    re.I,
+                ),
+                2,
+            ),
+        ),
+    )
+    troponin = _unique_points(
+        text,
+        (
+            (re.compile(r"\btroponin\s+(?:is\s+)?(?:normal|within normal(?: limits)?|<=?\s*normal)\b|\bnormal troponin\b", re.I), 0),
+            (re.compile(r"\btroponin\s+(?:is\s+)?(?:1\s*[-–to]+\s*3|mildly elevated)\b", re.I), 1),
+            (re.compile(r"\btroponin\s+(?:is\s+)?(?:>|above|over)\s*3|\btroponin\s+(?:is\s+)?markedly elevated\b", re.I), 2),
+        ),
+    )
+    return heart_score(
+        history=history,
+        ecg=ecg,
+        age_points=age_points,
+        risk_factors=risk_factors,
+        troponin=troponin,
+    )
+
+
+def wells_pe(
+    *,
+    dvt_signs: Optional[bool],
+    pe_most_likely: Optional[bool],
+    heart_rate_over_100: Optional[bool],
+    immobilization_or_surgery: Optional[bool],
+    previous_pe_or_dvt: Optional[bool],
+    hemoptysis: Optional[bool],
+    malignancy: Optional[bool],
+) -> Optional[float]:
+    """Wells PE score from complete structured facts. None if any item is missing.
+
+    Original Wells 2000 points: DVT signs 3, PE most likely 3, heart rate over 100 1.5,
+    immobilization or surgery 1.5, previous PE or DVT 1.5, hemoptysis 1, malignancy 1.
+    """
+    items = (
+        dvt_signs,
+        pe_most_likely,
+        heart_rate_over_100,
+        immobilization_or_surgery,
+        previous_pe_or_dvt,
+        hemoptysis,
+        malignancy,
+    )
+    if None in items:
+        return None
+    score = 0.0
+    if dvt_signs:
+        score += 3.0
+    if pe_most_likely:
+        score += 3.0
+    if heart_rate_over_100:
+        score += 1.5
+    if immobilization_or_surgery:
+        score += 1.5
+    if previous_pe_or_dvt:
+        score += 1.5
+    if hemoptysis:
+        score += 1.0
+    if malignancy:
+        score += 1.0
+    return score
+
+
+def wells_pe_from_chart(chart: str) -> Optional[float]:
+    """Score a chart only when every Wells PE item is explicit."""
+    text = chart or ""
+    hr = re.search(r"\b(?:heart rate|hr|pulse)\s*[:=]?\s*(\d{2,3})\b", text, re.I)
+    heart_rate_over_100 = None
+    if hr:
+        heart_rate_over_100 = int(hr.group(1)) > 100
+    else:
+        heart_rate_over_100 = _stated_flag(
+            text,
+            re.compile(r"\b(?:heart rate|hr|pulse)\s+(?:over|above|>)\s*100\b|\btachycardi\w*\b", re.I),
+            re.compile(r"\b(?:heart rate|hr|pulse)\s+(?:under|below|at most|<=?)\s*100\b|\bno tachycardi\w*\b", re.I),
+        )
+    return wells_pe(
+        dvt_signs=_stated_flag(
+            text,
+            re.compile(r"\b(?:clinical signs(?: and symptoms)? of dvt|dvt signs|leg swelling|unilateral leg swelling)\b", re.I),
+            re.compile(r"\b(?:no|without|denies)\s+(?:clinical signs(?: and symptoms)? of dvt|dvt signs|leg swelling)\b", re.I),
+        ),
+        pe_most_likely=_stated_flag(
+            text,
+            re.compile(r"\b(?:pe|pulmonary embolism)\s+is\s+(?:the\s+)?(?:most likely|equally likely)\b|\bpe most likely\b", re.I),
+            re.compile(r"\b(?:pe|pulmonary embolism)\s+is\s+not\s+(?:the\s+)?(?:most likely|equally likely)\b|\balternative diagnosis more likely\b", re.I),
+        ),
+        heart_rate_over_100=heart_rate_over_100,
+        immobilization_or_surgery=_stated_flag(
+            text,
+            re.compile(
+                r"\b(?:immobilis(?:ed|ation)|immobiliz(?:ed|ation)|bedridden|surgery in the previous 4 weeks|recent surgery)\b",
+                re.I,
+            ),
+            re.compile(
+                r"\b(?:no|without|denies)\s+(?:immobilis(?:ed|ation)|immobiliz(?:ed|ation)|bedridden|surgery in the previous 4 weeks|recent surgery)\b",
+                re.I,
+            ),
+        ),
+        previous_pe_or_dvt=_stated_flag(
+            text,
+            re.compile(r"\b(?:previous|prior|history of)\s+(?:pe|pulmonary embolism|dvt|deep vein thrombosis)\b", re.I),
+            re.compile(r"\b(?:no|without|denies)\s+(?:previous |prior )?(?:pe|pulmonary embolism|dvt|deep vein thrombosis)\b", re.I),
+        ),
+        hemoptysis=_stated_flag(
+            text,
+            re.compile(r"\b(?:haemoptysis|hemoptysis)\b", re.I),
+            re.compile(r"\b(?:no|without|denies)\s+(?:haemoptysis|hemoptysis)\b", re.I),
+        ),
+        malignancy=_stated_flag(
+            text,
+            re.compile(r"\b(?:malignancy|cancer|chemotherapy|palliative)\b", re.I),
+            re.compile(r"\b(?:no|without|denies)\s+(?:malignancy|cancer)\b", re.I),
+        ),
+    )
+
+
 def chart_texts_for_scores(query: str, chart_texts: list[str]) -> list[str]:
     """Chart passages plus the question, which may itself state the chart facts."""
     texts = [text for text in chart_texts if text]
@@ -435,6 +661,12 @@ def computed_score_context(chart: str) -> list[str]:
     sofa = qsofa_from_chart(chart)
     if sofa is not None:
         facts.append(f"qSOFA {sofa}")
+    wells = wells_pe_from_chart(chart)
+    if wells is not None:
+        facts.append(f"Wells PE {wells:g}")
+    heart = heart_score_from_chart(chart)
+    if heart is not None:
+        facts.append(f"HEART {heart}")
     return facts
 
 
@@ -456,6 +688,10 @@ def attach_computed_score(answer_data: dict, query: str, chart_texts: list[str])
         asked.append((curb65_from_chart(chart), CURB65_SENTENCE, r"CURB[\s-]?65"))
     if _ASKS_QSOFA.search(query or ""):
         asked.append((qsofa_from_chart(chart), QSOFA_SENTENCE, r"qSOFA"))
+    if _ASKS_WELLS.search(query or ""):
+        asked.append((wells_pe_from_chart(chart), WELLS_SENTENCE, r"Wells"))
+    if _ASKS_HEART.search(query or ""):
+        asked.append((heart_score_from_chart(chart), HEART_SENTENCE, r"HEART"))
     result = answer_data
     for score, template, pattern in asked:
         if score is None:

@@ -508,6 +508,130 @@ def test_attach_computed_score_writes_qsofa_when_the_question_asks():
     assert "qSOFA" in attached["answer"] and "3" in attached["answer"]
 
 
+def test_heart_scores_a_complete_set_of_facts():
+    from app.safety.risk_scores import heart_score
+
+    # highly suspicious 2 + normal ECG 0 + age 45-64 1 + one risk factor 1 + normal troponin 0 = 4
+    assert heart_score(history=2, ecg=0, age_points=1, risk_factors=1, troponin=0) == 4
+
+
+def test_heart_returns_none_when_a_required_fact_is_missing():
+    from app.safety.risk_scores import heart_score
+
+    assert heart_score(history=2, ecg=0, age_points=1, risk_factors=1, troponin=None) is None
+    assert heart_score(history=3, ecg=0, age_points=1, risk_factors=1, troponin=0) is None
+
+
+HEART_CHART = (
+    "History highly suspicious. ECG normal. Age 52. One risk factor. Troponin normal."
+)
+HEART_QUESTION = "What is this patient's HEART score?"
+
+
+def test_heart_chart_text_yields_a_score_only_when_every_item_is_stated():
+    from app.safety.risk_scores import heart_score_from_chart
+
+    assert heart_score_from_chart(HEART_CHART) == 4
+    assert heart_score_from_chart("History highly suspicious. ECG normal. Age 52.") is None
+
+
+def test_attach_computed_score_writes_heart_when_the_question_asks():
+    from app.safety.risk_scores import attach_computed_score
+
+    attached = attach_computed_score(
+        {"answer": "Chest-pain risk is judged from the chart.", "insufficient_evidence": False},
+        HEART_QUESTION,
+        [HEART_CHART],
+    )
+    assert "HEART" in attached["answer"] and "4" in attached["answer"]
+
+
+def test_a_heart_score_computed_from_the_chart_is_allowed_and_a_different_score_is_blocked():
+    risks = RiskNumbers(HEART_QUESTION, [], [HEART_CHART])
+    assert risks.unsourced("The patient's HEART score is 4.") == []
+    assert risks.unsourced("The patient's HEART score is 7.") == ["HEART 7"]
+
+
+def test_wells_pe_scores_a_complete_set_of_facts():
+    from app.safety.risk_scores import wells_pe
+
+    # DVT signs 3 + PE most likely 3 + heart rate over 100 1.5 = 7.5
+    assert (
+        wells_pe(
+            dvt_signs=True,
+            pe_most_likely=True,
+            heart_rate_over_100=True,
+            immobilization_or_surgery=False,
+            previous_pe_or_dvt=False,
+            hemoptysis=False,
+            malignancy=False,
+        )
+        == 7.5
+    )
+
+
+def test_wells_pe_returns_none_when_a_required_fact_is_missing():
+    from app.safety.risk_scores import wells_pe
+
+    assert (
+        wells_pe(
+            dvt_signs=True,
+            pe_most_likely=True,
+            heart_rate_over_100=True,
+            immobilization_or_surgery=False,
+            previous_pe_or_dvt=False,
+            hemoptysis=False,
+            malignancy=None,
+        )
+        is None
+    )
+
+
+WELLS_PE_CHART = (
+    "Clinical signs of DVT. PE is the most likely diagnosis. Heart rate 112. "
+    "No immobilization or surgery in the previous 4 weeks. No previous PE or DVT. "
+    "No hemoptysis. No malignancy."
+)
+WELLS_PE_QUESTION = "What is this patient's Wells PE score?"
+
+
+def test_wells_pe_chart_text_yields_a_score_only_when_every_item_is_stated():
+    from app.safety.risk_scores import wells_pe_from_chart
+
+    assert wells_pe_from_chart(WELLS_PE_CHART) == 7.5
+    assert wells_pe_from_chart("Clinical signs of DVT. Heart rate 112.") is None
+
+
+def test_attach_computed_score_writes_wells_pe_when_the_question_asks():
+    from app.safety.risk_scores import attach_computed_score
+
+    attached = attach_computed_score(
+        {"answer": "PE probability is judged from the chart.", "insufficient_evidence": False},
+        WELLS_PE_QUESTION,
+        [WELLS_PE_CHART],
+    )
+    assert "Wells" in attached["answer"] and "7.5" in attached["answer"]
+
+
+def test_attach_computed_score_does_not_treat_a_person_named_wells_as_the_pe_score():
+    from app.safety.risk_scores import attach_computed_score
+
+    attached = attach_computed_score(
+        {"answer": "The paper reports the trial result.", "insufficient_evidence": False},
+        "What did Dr Wells report about the trial?",
+        [WELLS_PE_CHART],
+    )
+    assert "Wells PE score computed" not in attached["answer"]
+
+
+def test_a_wells_pe_score_computed_from_the_chart_is_allowed_and_a_different_score_is_blocked():
+    risks = RiskNumbers(WELLS_PE_QUESTION, [], [WELLS_PE_CHART])
+    assert risks.unsourced("The patient's Wells score is 7.5.") == []
+    assert risks.unsourced("The patient's Wells PE score is 7.5.") == []
+    assert risks.unsourced("The patient's Wells score is 4.5.") == ["WELLS 4.5"]
+    assert risks.unsourced("The patient's Wells PE score is 4.5.") == ["WELLS 4.5"]
+
+
 def test_naive_states_the_score_computed_from_the_chart():
     import asyncio
 

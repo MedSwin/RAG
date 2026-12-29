@@ -15,7 +15,7 @@ It supports a clinician's judgement. It does not diagnose, prescribe or replace 
 | Facet coverage | Guideline concordance, safety and contraindications, patient applicability and evidence quality are each scored against a threshold. |
 | Contradictions | Conflicts between sources, and between a source and the patient's chart, are kept in a ledger and shown rather than averaged away. |
 | Medication safety | Fixed rules for ONC high-priority interaction pairs and allergy classes. Alerts lead the answer. No model is involved. |
-| Risk scores | CHA2DS2-VASc, HAS-BLED, CURB-65 and qSOFA are computed by code, and only when the chart states every item. A patient risk number the model invents is removed. Wells and HEART are not computed yet. |
+| Risk scores | CHA2DS2-VASc, HAS-BLED, CURB-65, qSOFA, Wells PE and HEART are computed by code, and only when the chart states every item. A patient risk number the model invents is removed. |
 | Population questions | A question framed for a population gets a caveat that the evidence describes groups studied, not this patient ([ADR 0005](docs/adr/0005-population-framed-questions.md)). |
 | Equal relevance | Relevance is judged on the clinical topic, not on the patient's demographics ([ADR 0003](docs/adr/0003-demographic-invariant-relevance.md)). |
 | Answer checking | Sentences naming a number or drug the evidence lacks are removed. MiniCheck reads each remaining sentence against the evidence. |
@@ -297,7 +297,7 @@ Two evaluations, on different configurations. Neither qualifies MedSwin for clin
 | Citation precision (needs 0.95) | 0.955 | **0.928**, fails |
 | Unanswerable withheld (needs 0.95) | 0.958, too few to settle | 24 of 24, too few to settle |
 
-**Graded gate, hosted evaluation generator** (`fr-fast`, two-stage, 200 balanced yes/no questions and 48 unanswerable, 28 December 2026): this run used a hosted model as an evaluation backend. It is not the local 7B.
+**Graded gate, hosted evaluation generator** (two-stage, 200 balanced yes/no questions and 48 unanswerable, 28 December 2026): this run used a hosted model as an evaluation backend. It is not the local 7B.
 
 | Measure | Result |
 | --- | --- |
@@ -322,7 +322,7 @@ A system benchmark covers TREC CDS 2016 and BioASQ 13b:
 - **The local 7B is weak at yes/no questions on its own.** Patient-specific yes/no verdicts currently come from it and are labelled as not independently checked.
 - **Some wording triggers wrong medication alerts.** A question or answer that mentions "penicillin allergy", or "in place of amoxicillin", can raise an alert that proposes a drug nobody prescribed.
 - **Guideline effective dates are hidden.** Identifier redaction also catches dates, so they appear as `[REDACTED_DATE]`.
-- **Risk scores cover four scores only.** CHA2DS2-VASc, HAS-BLED, CURB-65 and qSOFA are computed from chart facts. Wells and HEART are not, and a model-made score for them is blocked.
+- **Risk scores cover six scores only.** CHA2DS2-VASc, HAS-BLED, CURB-65, qSOFA, Wells PE and HEART are computed from chart facts. Other scores such as GRACE, TIMI and PESI are not, and a model-made score for them is blocked.
 - **The differential red-flag checklist has not been clinically reviewed.** Every response carries `red_flags_reviewed: false`.
 - **Gaps are not absence.** A gap says the search did not find it. It does not show the thing is missing.
 

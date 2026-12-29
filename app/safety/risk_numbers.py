@@ -65,7 +65,7 @@ _TIME_LEFT = re.compile(
 # Names that are ordinary words, or name something else, count only when followed by "score".
 _SCORE = re.compile(
     r"(?P<name>\bCHA2DS2[\s-]*VASc?\b|\bCHADS2\b|\bHAS[\s-]?BLED\b|\bCURB[\s-]?65\b|\bQRISK\d?\b|\bFRAX\b|\bMELD(?:-\w+)?\b|"
-    r"\bAPACHE(?:\s+II)?\b|\bq?SOFA\b|\bs?PESI\b|\b(?:HEART|GRACE|TIMI|NEWS2?|Wells|Framingham|Glasgow[\s-]Blatchford)(?=\s+(?:risk\s+)?score))"
+    r"\bAPACHE(?:\s+II)?\b|\bq?SOFA\b|\bs?PESI\b|\b(?:HEART|GRACE|TIMI|NEWS2?|Wells|Framingham|Glasgow[\s-]Blatchford)(?=\s+(?:PE\s+)?(?:risk\s+)?score))"
     r"(?P<gap>[^.;,\d]{0,30}?)(?P<a>\d+(?:\.\d+)?)"
 )
 _THRESHOLD_BEFORE = re.compile(r"[<>≥≤]|\bat least\b|\babove\b|\bbelow\b|\bover\b|\bunder\b|\bthan\b", re.I)
@@ -216,6 +216,8 @@ class RiskNumbers:
             curb65_from_chart,
             has_bled_from_chart,
             qsofa_from_chart,
+            wells_pe_from_chart,
+            heart_score_from_chart,
         )
 
         chart_text = " ".join([*chart, question or ""])
@@ -237,6 +239,16 @@ class RiskNumbers:
         sofa = qsofa_from_chart(chart_text)
         if sofa is not None:
             key = ("score", f"QSOFA {float(sofa):g}")
+            self.stated.add(key)
+            self.stated_risks.add(key)
+        wells = wells_pe_from_chart(chart_text)
+        if wells is not None:
+            key = ("score", f"WELLS {float(wells):g}")
+            self.stated.add(key)
+            self.stated_risks.add(key)
+        heart = heart_score_from_chart(chart_text)
+        if heart is not None:
+            key = ("score", f"HEART {float(heart):g}")
             self.stated.add(key)
             self.stated_risks.add(key)
         self.one_patient = bool(chart) or bool(_ONE_PATIENT.search(question or ""))
