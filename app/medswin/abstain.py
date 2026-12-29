@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, List, Optional
 
+from app.core.config import settings
 from app.medswin.topical import facet_label
 from app.safety.grounding import split_sentences
 from app.safety.risk_numbers import RiskNumbers, without_patient_risk_figures, without_state_instructions
@@ -54,6 +55,25 @@ def _query_for_abstention(query: str) -> str:
     return " ".join(kept) if kept else "this question"
 
 
+def _without_unusable_conflicts(decision: PolicyDecision, passages: List[Any]) -> PolicyDecision:
+    """Drop lesser conflicts between passages scored below the inclusion threshold: they are about
+    something else, and there is no recommendation for them to qualify. High-severity and chart
+    conflicts are always kept."""
+    from app.medswin.ledger import PATIENT_CHART_ID
+
+    weak = {
+        p.chunk_id
+        for p in passages
+        if getattr(p, "calibrated_score", None) is not None and p.calibrated_score < settings.SUFF_T_INCLUSION
+    }
+    kept = [
+        item
+        for item in decision.contradictions
+        if item.severity == "high" or PATIENT_CHART_ID in {item.chunk_id_a, item.chunk_id_b} or not {item.chunk_id_a, item.chunk_id_b} <= weak
+    ]
+    return decision if len(kept) == len(decision.contradictions) else decision.model_copy(update={"contradictions": kept})
+
+
 def insufficient_answer(
     query: str,
     decision: PolicyDecision,
@@ -61,6 +81,7 @@ def insufficient_answer(
     passages: Optional[List[Any]] = None,
 ) -> str:
     """Worked-example style bounded CDS abstention."""
+    decision = _without_unusable_conflicts(decision, passages or [])
     covered = []
     missing = list(decision.missing_facets)
     for row in coverage or decision.facet_coverage:
