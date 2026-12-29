@@ -416,11 +416,10 @@ _NEGATION = re.compile(
     r"switching from|switched from|contraindicated)\b[^.;\n]{0,40}$"
 )
 # The forms added to the plain "Allergies: ..." line take only the allergen list, never the rest of the
-# clause: "anaphylaxis to latex, phenelzine" names one allergen and one current drug. Commas continue a
-# list only when it ends in "and" or "or".
+# clause. "anaphylaxis to latex, phenelzine" is ambiguous, so phenelzine is warned on as an allergen and
+# also stays a current drug: only an "and"/"or" list takes a name out of the current drugs.
 _ITEM = r"(?!(?:taking|takes|using|on|and|or)\b)[\w-]+"
 _QUALIFIERS = r"(?:(?:iv|oral|both|all|the)\s+)*"
-_ALLERGEN_LIST = rf"{_ITEM}(?:(?:\s*,\s*{_ITEM})*\s*(?:/|&|\band\b|\bor\b)\s*{_ITEM})?"
 _REACTION = r"\b(?:anaphylaxis|anaphylactic(?:\s+reaction)?|hypersensitivity)\s+to\s+"
 _REACTION_TO = re.compile(rf"{_REACTION}{_QUALIFIERS}(?:(?:{_ITEM}\s*,\s*)*{_ITEM}\s*(?:/|&|\band\b|\bor\b)\s*)?$")
 _ALLERGY_WORD = r"(?:(?:not|no(?:\s+known)?(?:\s+[\w-]+)?)\s+)?\b(?:allerg\w*|anaphyla\w*|hypersensitivity)\b"
@@ -506,7 +505,10 @@ def find_drugs(
     lowered = str(text or "").lower().replace("’", "'")
     today = today or date.today()
     found: List[str] = []
-    excepted = [hit.span(1) for hit in _ALLERGY_EXCEPT.finditer(lowered)]
+    # Only up to the first comma: what follows it may be a current drug.
+    excepted = [
+        (hit.start(1), hit.start(1) + len(hit.group(1).split(",")[0])) for hit in _ALLERGY_EXCEPT.finditer(lowered)
+    ]
     for match in _NAME_PATTERN.finditer(lowered):
         if skip_negated and (
             _ALLERGEN_AFTER.match(lowered[match.end():match.end() + 60])
@@ -630,6 +632,9 @@ _ALLERGY_LINE = re.compile(
     rf"|allerg(?:y|ies|ic)(?=\s+(?:{_ALLERGENS})\b))\s*([^.;?\n]+)",
     re.IGNORECASE,
 )
+# The first allergen may be any word; more follow only if they are known allergens, so a list stops at
+# "taking", "later ruled out" and the like.
+_ALLERGEN_LIST = rf"{_ITEM}(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?(?:{_ALLERGENS})\b)*"
 _ALLERGY_REACTION = re.compile(rf"{_REACTION}{_QUALIFIERS}({_ALLERGEN_LIST})", re.IGNORECASE)
 # "penicillin allergy", "penicillin-allergic".
 _ALLERGEN_FIRST = re.compile(
@@ -694,6 +699,9 @@ def chart_allergies(text: str) -> List[str]:
             if _not_the_patients_allergy(source, match):
                 continue
             phrase = match.group(1).strip()
+            allergen = re.match(rf"(?i)(?:{_ALLERGENS})", phrase)
+            if allergen and _RULED_OUT_AFTER.match(phrase[allergen.end():]):
+                continue
             if re.match(r"(?i)(nil|none|nkda|no known)", phrase):
                 continue
             found.append(phrase)

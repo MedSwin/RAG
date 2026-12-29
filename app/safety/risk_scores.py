@@ -21,18 +21,23 @@ _SEX_F = re.compile(r"\b(?:sex\s*[:=]?\s*)?(?:female|woman|girl)\b", re.I)
 _SEX_M = re.compile(r"\b(?:sex\s*[:=]?\s*)?(?:male|man|boy)\b", re.I)
 
 
-# A relative is the subject only as "her mother ..." or "Mother is/aged ...". "Single mother, age 28"
-# and "lives with mother, age 72" describe the patient.
+# A relative is the subject as "her mother ...", or "Mother is/aged ...". "Single mother, age 28",
+# "the mother, age 72" and "lives with mother, age 72" describe the patient.
 _RELATIVE_SUBJECT = re.compile(
-    rf"(?:\b(?:his|her|their|the|my)\s+{KIN}(?:'s)?\s*,?|^\W*{KIN}(?:'s)?(?=\s))"
+    rf"(?:\b(?:his|her|their|my)\s+{KIN}(?:'s)?\s*,?|^\W*(?:the\s+)?{KIN}(?:'s)?(?=\s))"
     r"\s*(?:(?:who\s+)?(?:is|was)\s+)?(?:aged?\s+)?$",
     re.I,
 )
+# "Mother, aged 80", "history from mother aged 80": "aged" right after a relative is the relative's.
+_RELATIVE_BEFORE_AGED = re.compile(rf"(?:^\W*|\b(?:from|by|with)\s+){KIN}\s*,?\s*$", re.I)
 
 
 def _about_someone_else(text: str, start: int) -> bool:
     """True when the words at ``start`` describe a relative or another person, not the patient."""
-    return bool(_RELATIVE_SUBJECT.search(re.split(r"[.;!?\n](?!\d)", text[:start])[-1]))
+    sentence = re.split(r"[.;!?\n](?!\d)", text[:start])[-1]
+    if text[start:].lower().startswith("aged") and _RELATIVE_BEFORE_AGED.search(sentence):
+        return True
+    return bool(_RELATIVE_SUBJECT.search(sentence))
 
 
 def _age_from_chart(text: str) -> Optional[int]:

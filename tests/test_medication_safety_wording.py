@@ -217,7 +217,7 @@ def test_a_drug_listed_after_an_allergen_is_still_current(chart, answer):
 
 @pytest.mark.parametrize(
     "chart",
-    ["Anaphylaxis to aspirin, Zocor.", "Anaphylaxis to aspirin, taking Zocor.", "NKDA except aspirin, taking Zocor."],
+    ["Anaphylaxis to aspirin, taking Zocor.", "NKDA except aspirin, taking Zocor."],
 )
 def test_a_current_drug_is_not_recorded_as_an_allergen(chart):
     assert chart_allergies(chart) == ["aspirin"]
@@ -245,3 +245,30 @@ _SCORE_FACTS = " No heart failure. Hypertension. No diabetes. No prior stroke. N
 )
 def test_the_patients_own_age_survives_a_mention_of_a_relative(opening, score):
     assert cha2ds2_vasc_from_chart(opening + _SCORE_FACTS) == score
+
+
+@pytest.mark.parametrize(
+    "chart,answer",
+    [
+        ("Anaphylaxis to penicillin, cephalexin.", "Give cephalexin."),
+        ("Hypersensitivity to penicillin, cephalexin.", "Give cephalexin."),
+        ("NKDA except penicillin, sulfa.", "Give Bactrim."),
+        ("NKDA except penicillin, aspirin.", "Give ibuprofen."),
+    ],
+)
+def test_every_allergen_in_a_comma_list_is_recorded(chart, answer):
+    assert _alerted(chart, answer)
+
+
+def test_an_allergy_ruled_out_inside_the_list_is_not_recorded():
+    assert chart_allergies("Allergies: penicillin, later ruled out.") == []
+
+
+@pytest.mark.parametrize("opening", ["Patient is the mother, age 72, female.", "The mother, age 72, female."])
+def test_the_patient_called_the_mother_keeps_her_age(opening):
+    assert cha2ds2_vasc_from_chart(opening + _SCORE_FACTS) == 3
+
+
+@pytest.mark.parametrize("opening", ["Mother, aged 80.", "History from mother aged 80.", "Brought in by mother aged 80."])
+def test_a_mother_aged_is_a_relative(opening):
+    assert cha2ds2_vasc_from_chart(opening + " Sex: female." + _SCORE_FACTS) is None
