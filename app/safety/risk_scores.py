@@ -32,10 +32,16 @@ _RELATIVE_SUBJECT = re.compile(
 _RELATIVE_BEFORE_AGED = re.compile(rf"(?:^\W*|\b(?:from|by|with)\s+){KIN}\s*,?\s*$", re.I)
 
 
+# "History from mother, age 80", "NOK mother, age 80". Not "lives with mother, age 72", which is the patient.
+_RELATIVE_BEFORE_AGE = re.compile(rf"(?:\b(?:from|by|nok|patient's)\s+|\bhx\s*:\s*){KIN}\s*,?\s*$", re.I)
+
+
 def _about_someone_else(text: str, start: int) -> bool:
     """True when the words at ``start`` describe a relative or another person, not the patient."""
     sentence = re.split(r"[.;!?\n](?!\d)", text[:start])[-1]
     if text[start:].lower().startswith("aged") and _RELATIVE_BEFORE_AGED.search(sentence):
+        return True
+    if text[start:].lower().startswith("age") and _RELATIVE_BEFORE_AGE.search(sentence):
         return True
     return bool(_RELATIVE_SUBJECT.search(sentence))
 

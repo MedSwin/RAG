@@ -81,6 +81,20 @@ ALIASES: Dict[str, str] = {
     "klacid": "clarithromycin",
     "imigran": "sumatriptan",
     "nurofen": "ibuprofen",
+    "endep": "amitriptyline",
+    "zoloft": "sertraline",
+    "lexapro": "escitalopram",
+    "prozac": "fluoxetine",
+    "aropax": "paroxetine",
+    "efexor": "venlafaxine",
+    "cymbalta": "duloxetine",
+    "tramal": "tramadol",
+    "tegretol": "carbamazepine",
+    "diflucan": "fluconazole",
+    "coversyl": "perindopril",
+    "plavix": "clopidogrel",
+    "cordarone": "amiodarone",
+    "solone": "prednisolone",
     "voltaren": "diclofenac",
 }
 
@@ -419,19 +433,33 @@ _NEGATION = re.compile(
 # clause. "anaphylaxis to latex, phenelzine" is ambiguous, so phenelzine is warned on as an allergen and
 # also stays a current drug: only an "and"/"or" list takes a name out of the current drugs.
 _ITEM = r"(?!(?:taking|takes|using|on|and|or)\b)[\w-]+"
-_QUALIFIERS = r"(?:(?:iv|oral|both|all|the)\s+)*"
-_REACTION = r"\b(?:anaphylaxis|anaphylactic(?:\s+reaction)?|hypersensitivity)\s+to\s+"
+_QUALIFIERS = r"(?:(?:iv|intravenous|oral|both|all|the|and|or)\s+)*"
+_REACTION = (
+    r"\b(?:(?:anaphylaxis|anaphylactic(?:\s+reaction)?)\s+(?:to|after)|hypersensitivity\s+to|allergic\s+reaction\s+to"
+    r"|intoleran(?:t|ce)\s+of|reaction\s+to(?=\s+[\w-]+\s*:\s*(?:anaphyla|angio|rash|hives|urticaria)))\s+"
+)
 _REACTION_TO = re.compile(rf"{_REACTION}{_QUALIFIERS}(?:(?:{_ITEM}\s*,\s*)*{_ITEM}\s*(?:/|&|\band\b|\bor\b)\s*)?$")
 _ALLERGY_WORD = r"(?:(?:not|no(?:\s+known)?(?:\s+[\w-]+)?)\s+)?\b(?:allerg\w*|anaphyla\w*|hypersensitivity)\b"
 # Words that look like a negation but leave the drug in use or proposed.
 _NOT_A_NEGATION = re.compile(
     # "not allergic to latex, taking X": what follows is current treatment, not the allergen.
-    rf"{_ALLERGY_WORD}[^.;\n]*?(?<!\bnot )(?<!\bstopped )(?<!\bceased )(?=\b(?:taking|takes|using|uses|receiving|on)\b)"
+    rf"{_ALLERGY_WORD}[^.;\n]*?(?<!\bnot )(?<!\bstopped )(?<!\bceased )(?=\b(?:taking|takes|using|uses|receiving|on|medications?|meds|continue[sd]?|continuing)\b)"
     # "anaphylaxis to penicillin, start X": X is proposed, and must reach the allergy rule.
     rf"|{_ALLERGY_WORD}[^.;\n]*?(?:[,:—–]|\b(?:so|then|and|but)\b)\s*(?:(?:so|then|please|you\s+(?:can|may|should))\s+)*"
     r"(?=(?:start|give|prescribe|commence|initiate|use|add|continue)\b)"
     r"|\b(?:never|do not|don't|should not)\s+(?:stop|cease|discontinue)\b"
     r"|\bswitch(?:ed|ing)?\s+from\b[^.;\n]*?\bto\b"
+)
+
+
+# "doesn't take X", "denies taking X": narrow, so "doesn't smoke, takes X" keeps X.
+_NOT_TAKING = re.compile(
+    r"(?:\b(?:doesn't|does\s+not|don't|isn't|is\s+not)\s+(?:currently\s+)?(?:take|takes|taking|use|using|on)\b"
+    r"|\bdenies\s+(?:taking|using|use\s+of)\b)[^.;,\n]{0,25}$"
+)
+# Where an allergy line turns into the medication list: "allergic to penicillin, continue X".
+_TREATMENT_CUE = re.compile(
+    r"\s*(?:\b(?:taking|takes)\b|,\s*(?:(?:and|is)\s+)?(?:currently\s+)?(?:on|continu\w+|medications?|meds)\b)", re.IGNORECASE
 )
 
 
@@ -521,7 +549,7 @@ def find_drugs(
             clause_start = max(lowered.rfind(".", 0, match.start()), lowered.rfind(";", 0, match.start()), lowered.rfind("\n", 0, match.start()))
             head = _NOT_A_NEGATION.sub(" ", lowered[clause_start + 1: match.start()])
             window = head + " " + lowered[match.end():match.end() + 60]
-            if (_NEGATION.search(head) or _REACTION_TO.search(head)) and not (_STOP_WORDS.search(head) and _stopped_recently(window, today)):
+            if (_NEGATION.search(head) or _REACTION_TO.search(head) or _NOT_TAKING.search(head)) and not (_STOP_WORDS.search(head) and _stopped_recently(window, today)):
                 continue
             if _STOPPED_AFTER.match(lowered[match.end():match.end() + 60]) and not _stopped_recently(window, today):
                 continue
@@ -698,7 +726,7 @@ def chart_allergies(text: str) -> List[str]:
         for match in pattern.finditer(source):
             if _not_the_patients_allergy(source, match):
                 continue
-            phrase = match.group(1).strip()
+            phrase = _TREATMENT_CUE.split(match.group(1))[0].strip()
             allergen = re.match(rf"(?i)(?:{_ALLERGENS})", phrase)
             if allergen and _RULED_OUT_AFTER.match(phrase[allergen.end():]):
                 continue

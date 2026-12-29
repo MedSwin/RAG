@@ -272,3 +272,42 @@ def test_the_patient_called_the_mother_keeps_her_age(opening):
 @pytest.mark.parametrize("opening", ["Mother, aged 80.", "History from mother aged 80.", "Brought in by mother aged 80."])
 def test_a_mother_aged_is_a_relative(opening):
     assert cha2ds2_vasc_from_chart(opening + " Sex: female." + _SCORE_FACTS) is None
+
+
+@pytest.mark.parametrize(
+    "chart,answer",
+    [
+        ("Anaphylaxis to both IV and oral penicillin.", "Start Tazocin 4.5 g IV."),
+        ("Allergic reaction to penicillin.", "Start Amoxil 500 mg."),
+        ("Had anaphylaxis after penicillin.", "Start Amoxil."),
+        ("Reaction to Augmentin: anaphylaxis.", "Start Amoxil."),
+        ("Intolerant of statins (myalgia).", "Start Lipex 20 mg."),
+        ("Allergies: latex, medications include Lipex and Somac.", "Start Klacid."),
+        ("On Nardil 15 mg.", "Start Endep 10 mg."),
+        ("Doesn't smoke, takes Nardil.", "Start Zoloft."),
+    ],
+)
+def test_common_australian_wording_alerts(chart, answer):
+    assert _alerted(chart, answer)
+
+
+@pytest.mark.parametrize(
+    "chart,answer",
+    [
+        ("Doesn't take Lipex.", "Start Klacid."),
+        ("Does not currently take Nardil.", "Give Imigran."),
+        ("Patient denies taking Lipex.", "Start Klacid."),
+        ("Allergic to penicillin, continue Keflex.", "Continue Keflex."),
+        ("Allergic to aspirin, taking Zocor.", "Continue Zocor."),
+        ("Allergic to aspirin, on Lipex 40 mg.", "Continue Lipex."),
+    ],
+)
+def test_common_australian_wording_raises_no_false_alert(chart, answer):
+    assert not _alerted(chart, answer)
+
+
+@pytest.mark.parametrize(
+    "opening", ["History from mother, age 80.", "NOK mother, age 80.", "Patient's mother, age 80.", "Hx: mother, aged 80."]
+)
+def test_a_relatives_age_after_a_comma_is_not_scored(opening):
+    assert cha2ds2_vasc_from_chart(opening + " Sex: female." + _SCORE_FACTS) is None
