@@ -540,3 +540,44 @@ def test_naive_failed_request_still_raises_the_alert_the_question_names():
     response = asyncio.run(orch.chat(query="Can she take clarithromycin with simvastatin?", user_id="u1", org_id="org1"))
     assert response.degraded_mode["error"]
     assert "Medication rule alert" in response.answer and response.medication_safety["alerts"]
+
+
+CLARITHROMYCIN = "Can she take clarithromycin?"
+
+
+class _Chart:
+    def __init__(self, text=None):
+        self.text = text
+
+    async def get_by_patient_id(self, *args, **kwargs):
+        if self.text is None:
+            raise OSError("chart store down")
+        return [{"text": self.text}]
+
+
+def test_naive_alerts_from_the_chart_even_when_retrieval_returns_none_of_it():
+    orch, _, _ = _orchestrator()
+    orch.chunk_repo = _Chart("Currently taking simvastatin 40 mg.")
+    response = asyncio.run(orch.chat(query=CLARITHROMYCIN, user_id="u1", org_id="org1", patient_id="p1"))
+    assert "Medication rule alert" in response.answer
+    assert response.medication_safety["chart_passages"] == 1
+
+
+def test_naive_withheld_answer_still_raises_a_medication_alert():
+    orch, _, _ = _orchestrator(passages=[])
+
+    async def _empty(*args, **kwargs):
+        return [], 0
+
+    orch._mongo_cosine = _empty
+    response = asyncio.run(orch.chat(query="Can she take clarithromycin with simvastatin?", user_id="u1", org_id="org1"))
+    assert response.answer_artifact.abstained is True
+    assert "Medication rule alert" in response.answer and response.medication_safety["alerts"]
+
+
+def test_naive_says_so_when_the_chart_could_not_be_checked():
+    orch, _, _ = _orchestrator()
+    orch.chunk_repo = _Chart(None)
+    response = asyncio.run(orch.chat(query=CLARITHROMYCIN, user_id="u1", org_id="org1", patient_id="p1"))
+    assert response.medication_safety["chart_unavailable"] is True
+    assert response.degraded_mode["medication_rules"]

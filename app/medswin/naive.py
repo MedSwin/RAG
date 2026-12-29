@@ -25,10 +25,11 @@ from app.core import progress
 from app.core.config import settings
 from app.core.database import get_database
 from app.medswin.ledger import build_retrieval_ledger
-from app.medswin.orchestrator import with_prior_turns
+from app.medswin.orchestrator import apply_medication_rules, follow_up_for_model
 from app.safety import patient_text
 from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores, computed_score_context
 from app.services.medswin.governance import ensure_cds_language, lead_with_caution, redact_phi_text, redact_public_chat
+from app.repositories.chunks import ChunkRepository
 from app.repositories.sessions import SessionRepository
 from app.repositories.traces import TraceRepository
 from app.retrieval.dense import DenseRetriever
@@ -193,6 +194,7 @@ class NaiveRAGOrchestrator:
         self.bundle_builder = HybridRetriever(reranker_client=None)
         self.session_repo = SessionRepository()
         self.trace_repo = TraceRepository()
+        self.chunk_repo = ChunkRepository()
 
     async def _open_session(
         self,
@@ -266,23 +268,17 @@ class NaiveRAGOrchestrator:
         )
         trace.degraded_mode.update(session_state)
         query = redact_phi_text(query)
+        clinician_query = query
+        rules = {"query": query, "patient_id": patient_id}
         budget = float(settings.CHAT_DEADLINE_S or 0)
 
         try:
             async with asyncio.timeout(budget if budget > 0 else None):
-                await patient_text.start(getattr(self.llm, "backend", ""), patient_id, org_id)
-                query = patient_text.patient_text_for_model(query)
-                try:
-                    prior_traces = await self.trace_repo.get_by_session_id(session_id, org_id, user_id, limit=6)
-                except Exception as exc:  # noqa: BLE001 - a missing history must not block the question
-                    logger.warning("Conversation history unavailable: %s", type(exc).__name__)
-                    prior_traces = []
-                prior = [
-                    (str(item.get("query") or ""), str(item.get("final_answer") or item.get("answer") or ""))
-                    for item in reversed(prior_traces or [])
-                    if isinstance(item, dict)
-                ]
-                query = with_prior_turns(query, prior)
+                await patient_text.start(getattr(self.llm, "backend", ""), patient_id, org_id, self.chunk_repo)
+                query = await follow_up_for_model(self.trace_repo, query, session_id, org_id, user_id)
+                if query != clinician_query:
+                    # The rules keep the clinician's own wording and still see drugs named earlier.
+                    rules["query"] = f"{clinician_query}\n{query}"
                 progress.status("searching")
                 embed_started = time.perf_counter()
                 from app.safety.risk_numbers import without_state_instructions
@@ -322,6 +318,7 @@ class NaiveRAGOrchestrator:
                     return await self._respond(
                         trace,
                         org_id,
+                        rules=rules,
                         passages=[], ranked_passages=[],
                         backend=backend,
                         answer=note,
@@ -347,6 +344,7 @@ class NaiveRAGOrchestrator:
                     return await self._respond(
                         trace,
                         org_id,
+                        rules=rules,
                         passages=[],
                         ranked_passages=[],
                         backend=backend,
@@ -397,17 +395,10 @@ class NaiveRAGOrchestrator:
                 generate_started = time.perf_counter()
                 answer, benchmark_artifact = await self._generate(query, packed, benchmark=benchmark)
                 generate_ms = (time.perf_counter() - generate_started) * 1000.0
-                from app.medswin.orchestrator import medication_alert_lines, run_medication_check
-
-                chart_texts = [p.text or "" for p in packed if p.source_type == SourceType.EMR]
-                check = run_medication_check(query, f"{query}\n{answer}", chart_texts)
-                lines = medication_alert_lines(check)
-                if lines:
-                    answer = "\n".join(lines) + "\n\n" + answer
-                trace.medication_safety = check.as_dict()
                 return await self._respond(
                     trace,
                     org_id,
+                    rules=rules,
                     passages=packed,
                     ranked_passages=passages,
                     backend=backend,
@@ -438,19 +429,10 @@ class NaiveRAGOrchestrator:
                 missing_facets=["retrieved_evidence"],
             )
             degraded = {"deadline": True, "error": True} if timed_out else {"error": True}
-            # A dangerous pair the question names is still worth saying when nothing else can be.
-            try:
-                from app.medswin.orchestrator import medication_alert_lines, run_medication_check
-
-                check = run_medication_check(query, query, [])
-                trace.medication_safety = check.as_dict()
-                failure = "\n\n".join(filter(None, ["\n".join(medication_alert_lines(check)), failure]))
-            except Exception as check_exc:  # noqa: BLE001
-                logger.warning("Medication rules failed after a failed request: %s", type(check_exc).__name__)
-                degraded["medication_rules"] = True
             return await self._respond(
                 trace,
                 org_id,
+                rules=rules,
                 passages=[], ranked_passages=[],
                 backend="error",
                 answer=failure,
@@ -678,6 +660,7 @@ class NaiveRAGOrchestrator:
         trace: AuditTrace,
         org_id: str,
         *,
+        rules: Dict[str, Any],
         passages: List[CandidatePassage],
         ranked_passages: List[CandidatePassage],
         backend: str,
@@ -692,6 +675,16 @@ class NaiveRAGOrchestrator:
         decision: Optional[PolicyDecision] = None,
         abstained: bool = False,
     ) -> ChatResponse:
+        # Every response, withheld and failed ones included, is checked against the chart.
+        degraded = dict(degraded or {})
+        try:
+            answer, _check = await apply_medication_rules(
+                self.chunk_repo, rules["query"], answer or "", rules["patient_id"], org_id, trace,
+                degraded, check_text=f"{rules['query']}\n{answer}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Medication rules failed: %s", type(exc).__name__)
+            degraded["medication_rules"] = True
         answer = ensure_cds_language(answer) if answer else answer
         if answer and not abstained and not progress.deltas_sent():
             progress.delta(redact_phi_text(answer))

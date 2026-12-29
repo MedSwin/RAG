@@ -47,6 +47,15 @@ async def start(backend: Optional[str], patient_id: Optional[str], org_id: str, 
     _names.set(collect_identifiers(*(str(row.get("text") or row.get("content") or "") for row in rows)))
 
 
+def remember(*texts: str) -> None:
+    """A name shown anywhere in this request's patient text, earlier turns included, is kept out of all of it."""
+    names = _names.get()
+    if names is None:
+        return
+    found = {*names, *collect_identifiers(*texts)}
+    _names.set(tuple(sorted(found, key=lambda item: (-len(item), item))))
+
+
 class PublicText(str):
     """Published evidence. The chart rules would remove its dates, sites and author names."""
 

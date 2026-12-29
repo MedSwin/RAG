@@ -525,16 +525,27 @@ def _redact_place_label(match: "re.Match[str]") -> str:
 
 
 def _redact_unlabelled_given_names(text: str) -> str:
-    """Redact a capitalised given name that has no label, title or sentence cue."""
-
-    def replace(match: "re.Match[str]") -> str:
+    """Redact a capitalised given name that has no label, title or sentence cue, with its surname."""
+    particles = "|".join(sorted(_PARTICLES))
+    surname = re.compile(rf"(?:[ \t]+(?:{particles}))*[ \t]+({_CAP})")
+    out, done = [], 0
+    for match in re.finditer(rf"\b{_UP}{_LETTER}{{2,}}\b", text):
         word = match.group(0)
         bare = _bare(word)
-        if bare in _GIVEN_NAME and bare not in _NOT_NAME and not _is_clinical(word):
-            return _NAME_MARK
-        return word
-
-    return re.sub(rf"\b{_UP}{_LETTER}{{2,}}\b", replace, text)
+        if match.start() < done or bare not in _GIVEN_NAME or bare in _NOT_NAME or _is_clinical(word):
+            continue
+        end = match.end()
+        for _ in range(2):  # a middle name and a surname
+            follows = surname.match(text, end)
+            # Abbreviations (INR), clinical words and ordinary words are not part of the name.
+            if not follows or follows.group(1).isupper():
+                break
+            if _bare(follows.group(1)) in _NOT_NAME or _is_clinical(follows.group(1)):
+                break
+            end = follows.end()
+        out += [text[done : match.start()], _NAME_MARK]
+        done = end
+    return "".join(out) + text[done:]
 
 
 def deidentify_patient_text(text: str, known: Iterable[str] = ()) -> str:

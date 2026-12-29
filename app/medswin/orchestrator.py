@@ -168,6 +168,84 @@ def with_prior_turns(query: str, prior: List[tuple]) -> str:
     return "\n".join(lines)
 
 
+async def follow_up_for_model(trace_repo, query: str, session_id: str, org_id: str, user_id: str) -> str:
+    """The question with its earlier turns, every part de-identified as a hosted model may see it.
+
+    Stored turns keep names and places, so they are patient text like the question itself (ADR 0007).
+    """
+    try:
+        traces = await trace_repo.get_by_session_id(session_id, org_id, user_id, limit=6)
+    except Exception as exc:  # noqa: BLE001 - a missing history must not block the question
+        logger.warning("Conversation history unavailable: %s", type(exc).__name__)
+        traces = []
+    prior = [
+        (str(item.get("query") or ""), str(item.get("final_answer") or item.get("answer") or ""))
+        for item in reversed(traces or [])
+        if isinstance(item, dict)
+    ]
+    patient_text.remember(query, *(part for turn in prior for part in turn))
+    clean = patient_text.patient_text_for_model
+    return with_prior_turns(clean(query), [(clean(asked), clean(answer)) for asked, answer in prior])
+
+
+async def apply_medication_rules(
+    chunk_repo,
+    query: str,
+    answer: str,
+    patient_id: Optional[str],
+    org_id: str,
+    trace: AuditTrace,
+    degraded: Optional[Dict[str, bool]] = None,
+    check_text: Optional[str] = None,
+) -> tuple:
+    """Run the fixed rule table and lead the answer with any alert it raises."""
+    chart = await _chart_texts(chunk_repo, patient_id, org_id)
+    chart_unavailable = chart is None
+    check = run_medication_check(query, check_text or answer, chart or [])
+    trace.medication_safety = {
+        **check.as_dict(),
+        "chart_unavailable": chart_unavailable,
+        # How many chart passages were found for the patient; 0 for a mistyped or empty ID (UI audit F7).
+        "chart_passages": len(chart or []),
+    }
+    trace.tool_calls.append(
+        ToolCall(
+            tool_name="safety.medication_rules",
+            parameters={"current": check.current, "proposed": check.proposed},
+            result={"alerts": [alert.rule_id for alert in check.alerts], "chart_unavailable": chart_unavailable},
+        )
+    )
+    lines = medication_alert_lines(check)
+    if chart_unavailable:
+        if degraded is not None:
+            degraded["medication_rules"] = True
+        lines = [CHART_UNAVAILABLE_LINE, *lines]
+    if lines:
+        answer = "\n".join(lines) + "\n\n" + answer
+    return answer, check
+
+
+async def _chart_texts(chunk_repo, patient_id: Optional[str], org_id: str) -> Optional[List[str]]:
+    """Return recent chart text for the medication rules, or None when the chart could not be read.
+
+    None is not the same as an empty chart: the rules then ran without the patient's medicines
+    and allergies, and the caller must say so rather than present the answer as checked.
+    """
+    if not patient_id:
+        return []
+    try:
+        chunks = await chunk_repo.get_by_patient_id(
+            patient_id,
+            org_id,
+            source_type=SourceType.EMR.value,
+            limit=_MEDICATION_CHART_LIMIT,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Chart lookup for medication rules failed: %s", type(exc).__name__)
+        return None
+    return [str(chunk.get("text") or chunk.get("content") or "") for chunk in chunks]
+
+
 async def _resume_or_create_session(
     repo,
     session_id: str,
@@ -614,25 +692,14 @@ class MedSwinOrchestrator:
 
         # Every request ends within its budget (agentic audit M5, story S-budget-1). On expiry the
         # awaited model call is cancelled and the request ends in the typed abstention below.
+        clinician_query = query
         budget = float(settings.CHAT_DEADLINE_S or 0)
         try:
             async with asyncio.timeout(budget if budget > 0 else None):
                 # Before the first model call. The fixed medication rules keep the clinician's own wording,
                 # because a removed stop date would change what they find.
-                clinician_query = query
                 await patient_text.start(getattr(self.supervisor, "backend", ""), patient_id, org_id, self.chunk_repo)
-                query = patient_text.patient_text_for_model(query)
-                try:
-                    prior_traces = await self.trace_repo.get_by_session_id(session_id, org_id, user_id, limit=6)
-                except Exception as exc:  # noqa: BLE001 - a missing history must not block the question
-                    logger.warning("Conversation history unavailable: %s", type(exc).__name__)
-                    prior_traces = []
-                prior = [
-                    (str(item.get("query") or ""), str(item.get("final_answer") or item.get("answer") or ""))
-                    for item in reversed(prior_traces or [])
-                    if isinstance(item, dict)
-                ]
-                query = with_prior_turns(query, prior)
+                query = await follow_up_for_model(self.trace_repo, query, session_id, org_id, user_id)
                 normalize_started = time.perf_counter()
                 query_spec = await self.normalizer.normalize(query, trace)
                 trace.timing_ms["normalize"] = round((time.perf_counter() - normalize_started) * 1000.0, 2)
@@ -918,7 +985,7 @@ class MedSwinOrchestrator:
             answer = failure
             try:
                 answer, _check = await self._apply_medication_rules(
-                    query, failure, patient_id, org_id, trace, degraded, check_text=query
+                    clinician_query, failure, patient_id, org_id, trace, degraded, check_text=clinician_query
                 )
             except Exception as check_exc:  # noqa: BLE001
                 logger.warning("Medication rules failed after a failed request: %s", type(check_exc).__name__)
@@ -953,26 +1020,6 @@ class MedSwinOrchestrator:
                 timing_ms=trace.timing_ms,
             ))
 
-    async def _chart_texts(self, patient_id: Optional[str], org_id: str) -> Optional[List[str]]:
-        """Return recent chart text for the medication rules, or None when the chart could not be read.
-
-        None is not the same as an empty chart: the rules then ran without the patient's medicines
-        and allergies, and the caller must say so rather than present the answer as checked.
-        """
-        if not patient_id:
-            return []
-        try:
-            chunks = await self.chunk_repo.get_by_patient_id(
-                patient_id,
-                org_id,
-                source_type=SourceType.EMR.value,
-                limit=_MEDICATION_CHART_LIMIT,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Chart lookup for medication rules failed: %s", type(exc).__name__)
-            return None
-        return [str(c.get("text") or c.get("content") or "") for c in chunks if c.get("text") or c.get("content")]
-
     async def _apply_medication_rules(
         self,
         query: str,
@@ -983,31 +1030,9 @@ class MedSwinOrchestrator:
         degraded: Optional[Dict[str, bool]] = None,
         check_text: Optional[str] = None,
     ) -> tuple:
-        """Run the fixed rule table and lead the answer with any alert it raises."""
-        chart = await self._chart_texts(patient_id, org_id)
-        chart_unavailable = chart is None
-        check = run_medication_check(query, check_text or answer, chart or [])
-        trace.medication_safety = {
-            **check.as_dict(),
-            "chart_unavailable": chart_unavailable,
-            # How many chart passages were found for the patient; 0 for a mistyped or empty ID (UI audit F7).
-            "chart_passages": len(chart or []),
-        }
-        trace.tool_calls.append(
-            ToolCall(
-                tool_name="safety.medication_rules",
-                parameters={"current": check.current, "proposed": check.proposed},
-                result={"alerts": [alert.rule_id for alert in check.alerts], "chart_unavailable": chart_unavailable},
-            )
+        return await apply_medication_rules(
+            self.chunk_repo, query, answer, patient_id, org_id, trace, degraded, check_text
         )
-        lines = medication_alert_lines(check)
-        if chart_unavailable:
-            if degraded is not None:
-                degraded["medication_rules"] = True
-            lines = [CHART_UNAVAILABLE_LINE, *lines]
-        if lines:
-            answer = "\n".join(lines) + "\n\n" + answer
-        return answer, check
 
     async def _patient_query(
         self,
