@@ -80,8 +80,12 @@ def cancel_run(run_id: str, user_id: str, org_id: str) -> bool:
         return False
     run.cancelled = True
     if run.task and not run.task.done():
+        # The task writes the "stopped" event and then finishes the run; finishing it here would let
+        # followers leave before that event. The callback covers a task cancelled before it started.
+        run.task.add_done_callback(lambda _: run.finish())
         run.task.cancel()
-    run.finish()
+    else:
+        run.finish()
     return True
 
 
