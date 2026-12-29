@@ -85,12 +85,12 @@ function keptTurn(turn: Turn): Turn | null {
 
 const CHART_NOT_KEPT = "Chart text is not kept in the browser. Ask again to see it.";
 
-/** Chart passages stay in memory only; the browser store gets everything else needed after a reload. */
+/** Chart text stays in memory only; the browser store gets everything else needed after a reload. */
+const CHART_TEXT_KEYS = ["text", "snippet", "content"];
 const withoutChartText = (_key: string, value: unknown) => {
-  const passage = value as { source_type?: unknown; text?: unknown } | null;
-  return passage && typeof passage === "object" && String(passage.source_type).toUpperCase() === "EMR" && typeof passage.text === "string"
-    ? { ...passage, text: CHART_NOT_KEPT }
-    : value;
+  const item = value as Record<string, unknown> | null;
+  if (!item || typeof item !== "object" || String(item.source_type).toUpperCase() !== "EMR") return value;
+  return Object.fromEntries(Object.entries(item).map(([key, held]) => [key, CHART_TEXT_KEYS.includes(key) && typeof held === "string" ? CHART_NOT_KEPT : held]));
 };
 
 export function saveConversation(state: Conversation): string {

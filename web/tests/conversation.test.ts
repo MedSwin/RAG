@@ -209,8 +209,10 @@ test("chart passage text is not written to the browser store", () => {
     { chunk_id: "e1", source_type: "EMR", text: "Synthetic chart line." },
     { chunk_id: "g1", source_type: "CPG", text: "Guideline line." },
   ];
-  const response = answer({ evidence_bundle: { passages } } as unknown as Partial<ChatResponse>);
+  const basis = { evidence: [{ source_type: "EMR", snippet: "Synthetic chart snippet." }] };
+  const response = answer({ evidence_bundle: { passages }, basis } as unknown as Partial<ChatResponse>);
   const stored = saveConversation(run([ask(1), { type: "final", id: 1, response }]));
   assert.ok(!stored.includes("Synthetic chart line."));
+  assert.ok(!stored.includes("Synthetic chart snippet."));
   assert.ok(stored.includes("Guideline line."));
 });

@@ -88,8 +88,10 @@ _DENIED_AFTER = re.compile(r"\s*(?:[:=-]\s*)?(?:no\b|none\b|absent\b|negative\b|
 _KIN = rf"{KIN}s?"
 _FAMILY_HISTORY = re.compile(r"\b(?:family history|fhx?)\b(?P<rest>.*)", re.I | re.S)
 # "Mother had a", "her father's": the relative governs what follows until the chart returns to the patient.
-_KIN_HAS = re.compile(rf"\b{_KIN}(?:'s\b|\s+(?:has|had|have|with|is|died)\b)(?P<rest>.*)", re.I | re.S)
+_KIN_HAS = re.compile(rf"\b{_KIN}(?:'s\b|(?:\s+who)?\s+(?:has|had|have|with|is|died)\b)(?P<rest>.*)", re.I | re.S)
 _KIN_NAMED = re.compile(rf"\b{_KIN}\b(?P<rest>.*)", re.I | re.S)
+# After "mother has", only naming the patient returns to them: "and has" still belongs to the mother.
+_NAMES_PATIENT = re.compile(r"\b(?:patient|he|she)\b", re.I)
 _BACK_TO_PATIENT = re.compile(r"\b(?:patient|he|she|who|but|and (?:has|have|is|was))\b", re.I)
 _OF_RELATIVE = re.compile(r"\s*(?:in|of)\s+(?:(?:his|her|their|the)\s+)?(?:" + KIN + r"|family)s?\b", re.I)
 _SENTENCE_BREAK = re.compile(r"[.;!?\n](?!\d)|\b(?:but|however)\b", re.I)
@@ -104,7 +106,7 @@ def _mention(text: str, match: re.Match[str]) -> str:
     sentence = _SENTENCE_BREAK.split(text[: match.start()])[-1]
     said = sentence + match.group()
     theirs = [found for pattern in (_FAMILY_HISTORY, _KIN_HAS) if (found := pattern.search(said))]
-    if any(not _BACK_TO_PATIENT.search(found["rest"]) for found in theirs) or _OF_RELATIVE.match(text, match.end()):
+    if any(not _NAMES_PATIENT.search(found["rest"]) for found in theirs) or _OF_RELATIVE.match(text, match.end()):
         return "relative"
     # A relative is named and it is not clear whose item this is: no score rather than a guess.
     named = _KIN_NAMED.search(sentence)

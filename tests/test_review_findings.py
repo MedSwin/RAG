@@ -245,3 +245,16 @@ def test_maternal_disease_is_not_scored_by_heart_or_wells():
 @pytest.mark.parametrize("chart", ["Maternal penicillin allergy.", "Paternal penicillin allergy.", "Wife has a penicillin allergy."])
 def test_a_family_members_allergy_in_any_wording_does_not_alert(chart):
     assert alerts(chart) == []
+
+
+@pytest.mark.parametrize("dm", ["Mother has hypertension and has diabetes.", "Lives with wife who has diabetes."])
+def test_a_relatives_second_condition_is_not_the_patients(dm):
+    assert cha2ds2_vasc_from_chart(CHA_DM.format(dm=dm)) is None
+
+
+def test_the_search_endpoint_reranks_published_text_as_published():
+    import inspect
+
+    from app.api.v1.endpoints import retrieval
+
+    assert "PublicText(candidate.text)" in inspect.getsource(retrieval)
