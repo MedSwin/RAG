@@ -128,6 +128,83 @@ def test_a_local_synthesis_failure_does_not_become_the_answer():
     assert "structured clinical answer" in hosted
 
 
+def test_a_hosted_empty_answer_is_retried_once_then_withheld():
+    import asyncio
+
+    from app.agents.synthesis import SynthesisAgent
+    from app.schemas.enums import SourceType
+    from app.schemas.evidence import CandidatePassage, EvidenceBundle
+
+    class _Client:
+        backend = "openai_compat"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def call_llm(self, messages, json_schema=None, **kwargs):
+            self.calls += 1
+            return {
+                "content": '{"answer":"","evidence_used":[],"insufficient_evidence":false}',
+                "generation": {"finish_reason": "length"},
+            }
+
+    passage = CandidatePassage(
+        chunk_id="29399171#0",
+        doc_id="29399171",
+        source_type=SourceType.LIT,
+        text="Pim-1 proto-oncogene, serine/threonine kinase (PIM-1) phosphorylates a series of substrates.",
+        calibrated_score=0.97,
+    )
+    bundle = EvidenceBundle(passages=[passage], total_tokens=20, cpg_count=0, emr_count=0, lit_count=1)
+    client = _Client()
+    rendered, _provenance, artifact = asyncio.run(
+        SynthesisAgent(client).synthesize_with_artifact("Is Pim-1 a protein phosphatase?", bundle)
+    )
+    assert client.calls == 2
+    assert artifact.abstained is True
+    assert "structured clinical answer" in rendered
+    assert artifact.content.strip() != ""
+
+
+def test_a_hosted_empty_answer_keeps_the_retry_when_it_returns_text():
+    import asyncio
+
+    from app.agents.synthesis import SynthesisAgent
+    from app.schemas.enums import SourceType
+    from app.schemas.evidence import CandidatePassage, EvidenceBundle
+
+    class _Client:
+        backend = "openai_compat"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def call_llm(self, messages, json_schema=None, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {"content": '{"answer":"","evidence_used":[],"insufficient_evidence":false}'}
+            return {
+                "content": '{"answer":"No. Pim-1 is a serine/threonine kinase.","evidence_used":[{"chunk_id":"29399171#0","use":"states the kinase class"}],"insufficient_evidence":false}'
+            }
+
+    passage = CandidatePassage(
+        chunk_id="29399171#0",
+        doc_id="29399171",
+        source_type=SourceType.LIT,
+        text="Pim-1 proto-oncogene, serine/threonine kinase (PIM-1) phosphorylates a series of substrates.",
+        calibrated_score=0.97,
+    )
+    bundle = EvidenceBundle(passages=[passage], total_tokens=20, cpg_count=0, emr_count=0, lit_count=1)
+    client = _Client()
+    rendered, provenance, artifact = asyncio.run(
+        SynthesisAgent(client).synthesize_with_artifact("Is Pim-1 a protein phosphatase?", bundle)
+    )
+    assert client.calls == 2
+    assert artifact.abstained is False
+    assert "serine/threonine kinase" in rendered
+    assert provenance.cited_chunk_ids == ["29399171#0"]
+
+
 def test_a_local_specialist_asks_for_more_than_96_tokens():
     import asyncio
 
