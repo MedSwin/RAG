@@ -195,3 +195,53 @@ def test_an_aspirin_allergy_is_not_aspirin_use():
     )
     assert has_bled_from_chart(base + "No aspirin.") == 2
     assert has_bled_from_chart(base + "Aspirin allergy.") is None
+
+
+@pytest.mark.parametrize(
+    "chart,answer",
+    [
+        ("Anaphylaxis to latex, phenelzine.", "Start sumatriptan."),
+        ("Hypersensitivity to latex, phenelzine 15 mg bd.", "Start sumatriptan."),
+        ("NKDA except latex, taking phenelzine.", "Start sumatriptan."),
+        ("NKDA except bees, on phenelzine.", "Start sumatriptan."),
+        ("Mother NKDA except latex, taking phenelzine.", "Start sumatriptan."),
+        ("Allergies: none except latex, taking phenelzine.", "Start sumatriptan."),
+        ("No penicillin allergy, taking phenelzine.", "Start sumatriptan."),
+        ("NKDA except penicillin, taking Zocor.", "Start clarithromycin."),
+        ("Anaphylaxis to penicillin and cephalexin.", "Give cephalexin."),
+    ],
+)
+def test_a_drug_listed_after_an_allergen_is_still_current(chart, answer):
+    assert _alerted(chart, answer)
+
+
+@pytest.mark.parametrize(
+    "chart",
+    ["Anaphylaxis to aspirin, Zocor.", "Anaphylaxis to aspirin, taking Zocor.", "NKDA except aspirin, taking Zocor."],
+)
+def test_a_current_drug_is_not_recorded_as_an_allergen(chart):
+    assert chart_allergies(chart) == ["aspirin"]
+    assert not _alerted(chart, "Continue Zocor.")
+
+
+_SCORE_FACTS = " No heart failure. Hypertension. No diabetes. No prior stroke. No vascular disease."
+
+
+@pytest.mark.parametrize(
+    "opening,score",
+    [
+        ("Patient, a mother of two, age 34, female.", 2),
+        ("Single mother, age 28, female.", 2),
+        ("New mother, 28F.", 2),
+        ("Mother of a newborn, female, age 28.", 2),
+        ("She is a mother of two, age 34, female.", 2),
+        ("Lives with mother, age 72, sex female.", 3),
+        ("Husband died, age 80, female.", 4),
+        ("Age 72. Sex: female. 80-year-old mother.", 3),
+        ("Age 50. 80 year old mother lives nearby. Sex: female.", 2),
+        ("Age 72. Sex: female. Her mother is 80 years old.", 3),
+        ("Age 72. Sex: female. Mother aged 95.", 3),
+    ],
+)
+def test_the_patients_own_age_survives_a_mention_of_a_relative(opening, score):
+    assert cha2ds2_vasc_from_chart(opening + _SCORE_FACTS) == score

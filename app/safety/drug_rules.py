@@ -415,12 +415,15 @@ _NEGATION = re.compile(
     r"without|allergy|allergic|allergies|intolerant|intolerance|declined|instead of|rather than|switch from|"
     r"switching from|switched from|contraindicated)\b[^.;\n]{0,40}$"
 )
-# "anaphylaxis to penicillin and cephalexin": only the drugs listed right there are the allergens.
-_REACTION_TO = re.compile(
-    r"\b(?:anaphylaxis|anaphylactic(?:\s+reaction)?|hypersensitivity)\s+to\s+(?:(?:both|all)\s+)?"
-    r"(?:[\w-]+\s*(?:,|/|\band\b|\bor\b)\s*)*$"
-)
-_ALLERGY_WORD = r"(?:(?:not|no(?:\s+known)?(?:\s+drug)?)\s+)?\b(?:allerg\w*|anaphyla\w*|hypersensitivity)\b"
+# The forms added to the plain "Allergies: ..." line take only the allergen list, never the rest of the
+# clause: "anaphylaxis to latex, phenelzine" names one allergen and one current drug. Commas continue a
+# list only when it ends in "and" or "or".
+_ITEM = r"(?!(?:taking|takes|using|on|and|or)\b)[\w-]+"
+_QUALIFIERS = r"(?:(?:iv|oral|both|all|the)\s+)*"
+_ALLERGEN_LIST = rf"{_ITEM}(?:(?:\s*,\s*{_ITEM})*\s*(?:/|&|\band\b|\bor\b)\s*{_ITEM})?"
+_REACTION = r"\b(?:anaphylaxis|anaphylactic(?:\s+reaction)?|hypersensitivity)\s+to\s+"
+_REACTION_TO = re.compile(rf"{_REACTION}{_QUALIFIERS}(?:(?:{_ITEM}\s*,\s*)*{_ITEM}\s*(?:/|&|\band\b|\bor\b)\s*)?$")
+_ALLERGY_WORD = r"(?:(?:not|no(?:\s+known)?(?:\s+[\w-]+)?)\s+)?\b(?:allerg\w*|anaphyla\w*|hypersensitivity)\b"
 # Words that look like a negation but leave the drug in use or proposed.
 _NOT_A_NEGATION = re.compile(
     # "not allergic to latex, taking X": what follows is current treatment, not the allergen.
@@ -624,10 +627,10 @@ _ALLERGENS = "|".join(re.escape(w) for w in sorted({*ALLERGY_CLASS_WORDS, *_NAME
 # is read only behind "to" or a colon, so "allergy means amoxicillin should not be used" records nothing.
 _ALLERGY_LINE = re.compile(
     r"(?:(?:allerg(?:y|ies|ic)|intoleran(?:t|ce))(?:\s+to\b|\s+includ(?:e|es|ing)\b|\s*[:\-])"
-    rf"|allerg(?:y|ies|ic)(?=\s+(?:{_ALLERGENS})\b)"
-    r"|(?:anaphylaxis|anaphylactic(?:\s+reaction)?|hypersensitivity)\s+to\b)\s*([^.;?\n]+)",
+    rf"|allerg(?:y|ies|ic)(?=\s+(?:{_ALLERGENS})\b))\s*([^.;?\n]+)",
     re.IGNORECASE,
 )
+_ALLERGY_REACTION = re.compile(rf"{_REACTION}{_QUALIFIERS}({_ALLERGEN_LIST})", re.IGNORECASE)
 # "penicillin allergy", "penicillin-allergic".
 _ALLERGEN_FIRST = re.compile(
     rf"(?<![a-z0-9])({_ALLERGENS})(?:[\s-]+(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|hypersensitivity|anaphylaxis)\b|{_REACTION_VERB})",
@@ -636,7 +639,7 @@ _ALLERGEN_FIRST = re.compile(
 # "NKDA except penicillin", "Allergies: none apart from sulfa": the exception is an allergy.
 _ALLERGY_EXCEPT = re.compile(
     r"(?:\bnkda\b|\bno\s+known(?:\s+drug)?\s+allerg(?:y|ies)\b|\ballerg(?:y|ies)\s*[:\-]\s*(?:nil|none)\b)"
-    r"[\s,]*(?:except|apart\s+from|other\s+than|besides|but)\s+(?:for\s+)?([^.;?\n]+)",
+    rf"[\s,]*(?:except|apart\s+from|other\s+than|besides|but)\s+(?:for\s+)?{_QUALIFIERS}({_ALLERGEN_LIST})",
     re.IGNORECASE,
 )
 # A question about allergy itself is not a statement that this patient has one.
@@ -686,14 +689,11 @@ def chart_allergies(text: str) -> List[str]:
     """Read allergy phrases from chart or question text ("Allergies: penicillin", "penicillin allergy")."""
     source = str(text or "")
     found: List[str] = []
-    for pattern in (_ALLERGY_LINE, _ALLERGEN_FIRST, _ALLERGY_EXCEPT):
+    for pattern in (_ALLERGY_LINE, _ALLERGY_REACTION, _ALLERGEN_FIRST, _ALLERGY_EXCEPT):
         for match in pattern.finditer(source):
             if _not_the_patients_allergy(source, match):
                 continue
             phrase = match.group(1).strip()
-            allergen = re.match(rf"(?i)(?:{_ALLERGENS})", phrase)
-            if allergen and _RULED_OUT_AFTER.match(phrase[allergen.end():]):
-                continue
             if re.match(r"(?i)(nil|none|nkda|no known)", phrase):
                 continue
             found.append(phrase)

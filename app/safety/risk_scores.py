@@ -21,11 +21,18 @@ _SEX_F = re.compile(r"\b(?:sex\s*[:=]?\s*)?(?:female|woman|girl)\b", re.I)
 _SEX_M = re.compile(r"\b(?:sex\s*[:=]?\s*)?(?:male|man|boy)\b", re.I)
 
 
+# A relative is the subject only as "her mother ..." or "Mother is/aged ...". "Single mother, age 28"
+# and "lives with mother, age 72" describe the patient.
+_RELATIVE_SUBJECT = re.compile(
+    rf"(?:\b(?:his|her|their|the|my)\s+{KIN}(?:'s)?\s*,?|^\W*{KIN}(?:'s)?(?=\s))"
+    r"\s*(?:(?:who\s+)?(?:is|was)\s+)?(?:aged?\s+)?$",
+    re.I,
+)
+
+
 def _about_someone_else(text: str, start: int) -> bool:
-    """True when the words at ``start`` sit in a clause about a relative or another person."""
-    sentence = re.split(r"[.;!?\n](?!\d)", text[:start])[-1]
-    named = list(re.finditer(rf"\b{KIN}(?:'s)?\b", sentence, re.I))
-    return bool(named) and not re.search(r"\b(?:patient|he|she)\b", sentence[named[-1].end():], re.I)
+    """True when the words at ``start`` describe a relative or another person, not the patient."""
+    return bool(_RELATIVE_SUBJECT.search(re.split(r"[.;!?\n](?!\d)", text[:start])[-1]))
 
 
 def _age_from_chart(text: str) -> Optional[int]:
@@ -35,8 +42,8 @@ def _age_from_chart(text: str) -> Optional[int]:
     for pattern in (_AGE, _COMPACT_AGE_SEX):
         for match in pattern.finditer(text):
             # "her 80-year-old mother": the age comes before the relative it belongs to.
-            # "a 72 year old mother of three" is the patient; "the 80 year old mother" is not.
-            theirs = re.search(r"\b(?:the|his|her|their|my)\s+$", text[: match.start()], re.I) and re.match(
+            # "a 72 year old mother" and "mother of three" are the patient; "80 year old mother" is not.
+            theirs = not re.search(r"\b(?:a|an)\s+$", text[: match.start()], re.I) and re.match(
                 rf"[\s-]*(?:(?:years?|yrs?)[\s-]*)?(?:old[\s-]*)?{KIN}\b(?!\s+of\b)", text[match.end():], re.I
             )
             if theirs or _about_someone_else(text, match.start()):
