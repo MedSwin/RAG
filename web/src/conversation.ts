@@ -1,0 +1,193 @@
+// The conversation as a state machine; the contract is docs/clinician-chat-states.json.
+//
+// Every network event names the turn it belongs to. An event for a turn that is gone (new
+// conversation, other patient, signed out) or already over (stopped, failed) changes nothing, so a
+// late answer can never appear under a newer question or another patient.
+
+import { answerText, describeAnswer, partialView } from "./answer.ts";
+import type { ChatResponse, CompareResponse, ErrorKind, Pipeline } from "./types.ts";
+
+export type TurnError = { kind: ErrorKind; message: string; retryable: boolean; retryAt?: number };
+
+export type Turn = {
+  id: number;
+  question: string;
+  patientId: string;
+  pipeline: Pipeline;
+  topK: number;
+  // Who asked, so feedback on the answer is sent as the same person.
+  userId: string;
+  orgId: string;
+  startedAt: number;
+  sentSessionId?: string;
+  /** Server run that can be reattached after a reload. */
+  runId?: string;
+  status: "waiting" | "streaming" | "done" | "stopped" | "failed";
+  stage?: string;
+  stageMessage?: string;
+  /** Checked answer text received before the final record. */
+  partial: string[];
+  response?: ChatResponse;
+  compare?: CompareResponse;
+  error?: TurnError;
+  /** The final answer dropped or reworded a sentence the clinician may already have read. */
+  revised: boolean;
+  /** The server could not continue the session, so this answer did not see the earlier questions. */
+  contextLost: boolean;
+};
+
+export type Conversation = { patientId: string; sessionId?: string; turns: Turn[] };
+
+export type Action =
+  | { type: "patient"; patientId: string }
+  | { type: "reset" }
+  | { type: "clear" }
+  | ({ type: "ask"; replaces?: number } & Pick<Turn, "id" | "question" | "pipeline" | "topK" | "userId" | "orgId" | "startedAt"> & { runId?: string })
+  | { type: "status"; id: number; stage: string; message: string }
+  | { type: "delta"; id: number; text: string }
+  | { type: "final"; id: number; response: ChatResponse }
+  | { type: "compared"; id: number; compare: CompareResponse }
+  | { type: "stop"; id: number }
+  | { type: "fail"; id: number; error: TurnError }
+  | { type: "expire"; id: number; message: string };
+
+export const emptyConversation = (patientId = ""): Conversation => ({ patientId, sessionId: undefined, turns: [] });
+
+export const DEFAULT_SETTINGS = { pipeline: "full" as Pipeline, topK: 5, orgId: "demo-org", userId: "clinician-1" };
+
+const PIPELINES = new Set<Pipeline>(["full", "two-stage", "naive", "all"]);
+
+/** Settings the next question must keep after a reload of this conversation. */
+export function settingsFromConversation(state: Conversation) {
+  const last = state.turns.at(-1);
+  if (!last) return { ...DEFAULT_SETTINGS };
+  return {
+    pipeline: PIPELINES.has(last.pipeline) ? last.pipeline : DEFAULT_SETTINGS.pipeline,
+    topK: Number.isFinite(last.topK) && last.topK > 0 ? last.topK : DEFAULT_SETTINGS.topK,
+    orgId: typeof last.orgId === "string" && last.orgId.trim() ? last.orgId : DEFAULT_SETTINGS.orgId,
+    userId: typeof last.userId === "string" && last.userId.trim() ? last.userId : DEFAULT_SETTINGS.userId,
+  };
+}
+
+const KEPT_STATUSES = new Set(["done", "stopped", "failed"]);
+
+function keptTurn(turn: Turn): Turn | null {
+  if (!turn) return null;
+  if (KEPT_STATUSES.has(turn.status)) return turn;
+  // Reload already cancelled the server work. Keep the question as a stopped incomplete answer.
+  if (turn.status === "waiting" || turn.status === "streaming") {
+    // A numbered run is still on the server, so reload can reattach. Without one, reload cancelled the work.
+    if (turn.runId) return turn;
+    return { ...turn, status: "stopped", stage: undefined, stageMessage: undefined };
+  }
+  return null;
+}
+
+export function saveConversation(state: Conversation): string {
+  return JSON.stringify({
+    patientId: state.patientId,
+    sessionId: state.sessionId,
+    turns: state.turns.map(keptTurn).filter((turn): turn is Turn => turn !== null),
+  });
+}
+
+export function restoreConversation(raw: string): Conversation {
+  try {
+    const parsed = JSON.parse(raw) as Conversation;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.turns)) return emptyConversation();
+    const turns = parsed.turns.map(keptTurn).filter((turn): turn is Turn => turn !== null);
+    return {
+      patientId: typeof parsed.patientId === "string" ? parsed.patientId : "",
+      sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : undefined,
+      turns,
+    };
+  } catch {
+    return emptyConversation();
+  }
+}
+
+const isActive = (turn: Turn) => turn.status === "waiting" || turn.status === "streaming";
+
+export const activeTurn = (state: Conversation) => state.turns.find(isActive);
+
+/** Every medication alert on a turn, whether it is still being written, finished or a comparison. */
+export function alertsOf(turn: Turn): string[] {
+  if (turn.compare) return [...new Set(Object.values(turn.compare.results || {}).flatMap((r) => describeAnswer(r).alerts))];
+  return turn.response ? describeAnswer(turn.response).alerts : partialView(turn.partial).alerts;
+}
+
+const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+
+export function reduce(state: Conversation, action: Action): Conversation {
+  switch (action.type) {
+    case "patient": {
+      const patientId = action.patientId.trim();
+      return patientId === state.patientId ? state : emptyConversation(patientId);
+    }
+    case "reset":
+      return emptyConversation(state.patientId);
+    case "clear":
+      return emptyConversation();
+    case "ask": {
+      if (activeTurn(state)) return state;
+      const { type: _type, replaces, ...asked } = action;
+      const turn: Turn = {
+        ...asked,
+        patientId: state.patientId,
+        // A comparison runs three pipelines side by side; it stands alone and does not join the session.
+        sentSessionId: asked.pipeline === "all" ? undefined : state.sessionId,
+        status: "waiting",
+        partial: [],
+        revised: false,
+        contextLost: false,
+      };
+      const kept = state.turns.filter((t) => !(t.id === replaces && t.status === "failed" && !t.partial.length));
+      return { ...state, turns: [...kept, turn] };
+    }
+    default:
+      return onTurn(state, action);
+  }
+}
+
+type TurnAction = Exclude<Action, { type: "patient" | "reset" | "clear" | "ask" }>;
+
+function onTurn(state: Conversation, action: TurnAction): Conversation {
+  const turn = state.turns.find((t) => t.id === action.id);
+  if (!turn || !isActive(turn)) return state;
+  const update = (change: Partial<Turn>, rest: Partial<Conversation> = {}): Conversation => ({
+    ...state,
+    ...rest,
+    turns: state.turns.map((t) => (t === turn ? { ...t, ...change } : t)),
+  });
+  switch (action.type) {
+    case "status":
+      return update({ stage: action.stage, stageMessage: action.message });
+    case "delta":
+      return action.text ? update({ status: "streaming", partial: [...turn.partial, action.text] }) : state;
+    case "final": {
+      const session = action.response.session_id || undefined;
+      const final = squash(answerText(action.response));
+      return update(
+        {
+          status: "done",
+          response: action.response,
+          revised: turn.partial.some((sentence) => !final.includes(squash(sentence))),
+          contextLost: Boolean(turn.sentSessionId && session && session !== turn.sentSessionId),
+        },
+        { sessionId: session || state.sessionId },
+      );
+    }
+    case "compared":
+      return update({ status: "done", compare: action.compare });
+    case "stop":
+      return update({ status: "stopped" });
+    case "fail":
+      return update({ status: "failed", error: action.error });
+    case "expire":
+      // Whoever signs in next must not find the last person's answers, so only the question stays.
+      return {
+        ...emptyConversation(state.patientId),
+        turns: [{ ...turn, status: "failed", partial: [], sentSessionId: undefined, error: { kind: "sign_in", message: action.message, retryable: true } }],
+      };
+  }
+}

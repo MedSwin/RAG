@@ -142,7 +142,7 @@
       if (check.status === 'not_checked') return {text: check.reason === 'patient_specific' ? "Any yes or no here is the local model's alone: patient-specific questions are not sent for an independent check, and the local model's yes or no on its own is unreliable. Read the evidence before relying on it." : "Any yes or no here is the local model's alone: the independent verdict check is turned off. Read the evidence before relying on it.", warn: true};
       return null;
     }
-    const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it', contradicts_decision: 'its verdict contradicted the independent check of the evidence'};
+    const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it', patient_risk_number: 'it gave a risk figure that no source supplies', contradicts_decision: 'its verdict contradicted the independent check of the evidence'};
     const removalText = (reason) => REMOVAL_TEXT[String(reason || '')] || 'it named a number or drug that is not in the evidence';
     // The medication rules lead the answer text with these lines; they are drawn as an alert.
     const ALERT_LINE = /^(Medication rule alert:|MEDICATION CHECK INCOMPLETE:)/;
@@ -187,6 +187,13 @@
       const withheld = basis.decision === 'withheld' || action === 'insufficient_evidence';
       const reason = basis.reason || (withheld ? decision.reason : null);
       const limitations = basis.limitations || [];
+      // ADR 0008: how well the evidence covers the question, and what was not found. Older traces have neither.
+      const grade = ungated || withheld ? '' : ({
+        strong: 'The evidence found covers this question well',
+        moderate: 'The evidence found covers most of this question',
+        limited: 'Limited answer: the evidence found covers only part of this question',
+      })[decision.grade] || '';
+      const gaps = ungated ? [] : (decision.gaps || []);
       const removed = (data.answer_provenance || {}).unsupported_claims || [];
       const reasons = [...new Set(removed.map(r => removalText(r.reason)))];
       const facets = data.facet_coverage || [];
@@ -211,6 +218,8 @@
       return head + `
         ${ungated ? '<p class="meta">Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.</p>' : ''}
         ${reason ? `<p class="notice"><strong>Why the answer was withheld:</strong> ${escapeHtml(reason)}</p>` : ''}
+        ${grade ? `<p><strong>${escapeHtml(grade)}</strong></p>` : ''}
+        ${gaps.length ? `<div class="notice"><strong>Gaps in the evidence</strong><ul>${gaps.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>Anything not covered here was not assessed; this does not mean it is absent.</div>` : ''}
         ${limitations.length ? `<ul class="notice">${limitations.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : ''}
         ${checked ? `<p class="${checked.warn ? 'notice' : 'meta'}">${escapeHtml(checked.text)}</p>` : ''}
         ${removed.length ? `<p class="notice">${removed.length} sentence${removed.length === 1 ? ' was' : 's were'} withheld from this answer: ${escapeHtml(reasons.join('; '))}. The withheld text is in the audit trace.</p>` : ''}
