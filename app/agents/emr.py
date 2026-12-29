@@ -26,7 +26,7 @@ class EMRAgent:
         emr = [p for p in passages if p.source_type.value == "EMR"]
         facet_names = ", ".join(f.name for f in (facets or []))
         user = (
-            f"Query: {query}\nPatient ID: {patient_id or 'unknown'}\n"
+            f"Query: {query}\n"
             f"Target facets: {facet_names}\n"
             "Prioritise source_type EMR for patient applicability, medications, labs, and allergies."
         )

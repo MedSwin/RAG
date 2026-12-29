@@ -133,14 +133,14 @@ def redact_stored_trace(payload: Any) -> Any:
 # A guideline's or paper's own date is public and clinicians need it; a chart date is not.
 _PUBLIC_SOURCES = frozenset({"CPG", "LIT", "SAFETY"})
 _SOURCE_DATE_KEYS = frozenset({"effective_date", "guideline_version"})
-_SOURCE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]*)?")
+_SOURCE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]*)?|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}")
 
 
 def _redact_stored(payload: Any, key: str | None, public: bool = False) -> Any:
     if key in _TRACE_IDENTITY_KEYS:
         return payload
-    if public and key in _SOURCE_DATE_KEYS and isinstance(payload, str) and _SOURCE_DATE.fullmatch(payload):
-        return payload
+    if key in _SOURCE_DATE_KEYS and isinstance(payload, str) and _SOURCE_DATE.fullmatch(payload):
+        return payload if public else "[REDACTED_DATE]"
     if isinstance(payload, str):
         return redact_phi_text(payload)
     if isinstance(payload, list):

@@ -424,7 +424,7 @@ async def test_specialists_share_one_prefix_and_keep_allowed_chunk_scope(monkeyp
     assert {claim.chunk_id for claim in batches["quality"].claims} == {"emr-1", "cpg-1", "lit-1", "safety-1"}
     emr_suffix = agents["emr"].client.calls[0]["messages"][1]["content"].split(SPECIALIST_SUFFIX_MARK, 1)[1]
     assert "Query: metformin" in emr_suffix
-    assert "Patient ID: patient-7" in emr_suffix
+    assert "patient-7" not in emr_suffix  # the record id is not sent to the model
     assert "Valid chunk_ids: emr-1" in emr_suffix
     assert "cpg-1" not in emr_suffix.split("Valid chunk_ids:", 1)[1]
     assert "source_type EMR" in emr_suffix

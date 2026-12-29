@@ -428,7 +428,7 @@ def _stopped_recently(window: str, today: date) -> bool:
 # "penicillin allergy", "amoxicillin-intolerant": the drug is what the patient reacts to, not one being taken.
 _ALLERGEN_AFTER = re.compile(r"^[\s-]+(?:allerg|intoleran|hypersensitivity|anaphylaxis)")
 # "doxycycline in place of amoxicillin": the replaced drug is not proposed. It may still be a current drug.
-_REPLACED = re.compile(r"\b(?:in place of|alternatives? to|substitutes? for|replacement for)\s+(?:an?\s+|the\s+|oral\s+)?$")
+_REPLACED = re.compile(r"\b(?:in place of|alternatives? to|substitutes? for|replacement for|replac(?:e|es|ing))\s+(?:an?\s+|the\s+|oral\s+)?$")
 
 
 def canonical(name: str) -> str:
@@ -574,7 +574,7 @@ _ALLERGENS = "|".join(re.escape(w) for w in sorted({*ALLERGY_CLASS_WORDS, *_NAME
 # is read only behind "to" or a colon, so "allergy means amoxicillin should not be used" records nothing.
 _ALLERGY_LINE = re.compile(
     r"(?:(?:allerg(?:y|ies|ic)|intoleran(?:t|ce))(?:\s+to\b|\s*[:\-])"
-    rf"|allerg(?:y|ies)(?=\s+(?:{_ALLERGENS})\b))\s*([^.;?\n]+)",
+    rf"|allerg(?:y|ies|ic)(?=\s+(?:{_ALLERGENS})\b))\s*([^.;?\n]+)",
     re.IGNORECASE,
 )
 # "penicillin allergy", "penicillin-allergic".
@@ -585,13 +585,38 @@ _ALLERGEN_FIRST = re.compile(
 _ALLERGY_DENIED = re.compile(r"\b(?:no|not|never|denies|without)\b[^.;,?\n]{0,30}$", re.IGNORECASE)
 
 
+_RELATIVE_ALLERGY = re.compile(
+    r"\b(?:family history|fhx)\b|\b(?:mother|father|sister|brother|sibling|parent|son|daughter)(?:'s)?\s+(?:(?:has|had|with|is)\s+)?(?:an?\s+)?$",
+    re.IGNORECASE,
+)
+# Only when it is the allergy that is ruled out: "penicillin allergy, PE ruled out" keeps the allergy.
+_RULED_OUT_BEFORE = re.compile(r"\b(?:ruled out|excluded|refuted)\s+(?:an?\s+)?$", re.IGNORECASE)
+_RULED_OUT_AFTER = re.compile(r"\s*(?:allerg(?:y|ies)\s+)?(?:(?:was|has been|is|now)\s+)?(?:ruled out|excluded|refuted)\b", re.IGNORECASE)
+_ASKS_IF_ALLERGIC = re.compile(
+    r"\s*(?:(?:does|do|did)\s+(?:the |this )?(?:patient|he|she|they)\s+have\b|is\s+(?:the|this)\s+patient\s+allergic\b"
+    r"|(?:is there\s+(?:an?\s+|any\s+)?|any\s+)(?:(?:known|recorded|documented)\s+)?[\w-]+\s+allerg)",
+    re.IGNORECASE,
+)
+
+
+def _not_the_patients_allergy(source: str, match: re.Match[str]) -> bool:
+    """A denial, a relative's allergy, one that was ruled out, or a question asking whether there is one."""
+    before = re.split(r"[.;!?\n]", source[: match.start()])[-1]
+    after = re.match(r"[^.;!?\n]*[?]?", source[match.end():]).group()
+    if _ALLERGY_DENIED.search(source[: match.start()]) or _RELATIVE_ALLERGY.search(before):
+        return True
+    if _RULED_OUT_BEFORE.search(before) or _RULED_OUT_AFTER.match(after):
+        return True
+    return after.endswith("?") and bool(_ASKS_IF_ALLERGIC.match(before + match.group()))
+
+
 def chart_allergies(text: str) -> List[str]:
     """Read allergy phrases from chart or question text ("Allergies: penicillin", "penicillin allergy")."""
     source = str(text or "")
     found: List[str] = []
     for pattern in (_ALLERGY_LINE, _ALLERGEN_FIRST):
         for match in pattern.finditer(source):
-            if _ALLERGY_DENIED.search(source[: match.start()]):
+            if _not_the_patients_allergy(source, match):
                 continue
             phrase = match.group(1).strip()
             if re.match(r"(?i)(nil|none|nkda|no known)", phrase):

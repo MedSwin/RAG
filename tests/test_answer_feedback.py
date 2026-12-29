@@ -123,7 +123,9 @@ def test_signing_out_clears_the_last_answer_on_both_pages():
     # What clear() does: end the request, then drop every turn and the patient.
     hook = (ROOT / "web/src/useConversation.ts").read_text(encoding="utf-8")
     hook_clear = hook[hook.index("clear() {") :]
-    assert "abort()" in hook_clear and 'dispatch({ type: "clear" })' in hook_clear
+    assert "cancel()" in hook_clear and 'dispatch({ type: "clear" })' in hook_clear
+    cancelling = hook[hook.index("function cancel()") :]
+    assert "cancelRun(" in cancelling[: cancelling.index("async function")] and "abort()" in cancelling[: cancelling.index("async function")]
     state = (ROOT / "web/src/conversation.ts").read_text(encoding="utf-8")
     assert re.search(r'case "clear":\s*return emptyConversation\(\);', state)
     fallback_out = fallback[fallback.index("function signOut()"):]

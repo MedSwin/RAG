@@ -44,7 +44,7 @@ export type Action =
   | { type: "clear" }
   | ({ type: "ask"; replaces?: number } & Pick<Turn, "id" | "question" | "pipeline" | "topK" | "userId" | "orgId" | "startedAt"> & { runId?: string })
   | { type: "status"; id: number; stage: string; message: string }
-  | { type: "delta"; id: number; text: string }
+  | { type: "delta"; id: number; text: string; restart?: boolean }
   | { type: "final"; id: number; response: ChatResponse }
   | { type: "compared"; id: number; compare: CompareResponse }
   | { type: "stop"; id: number }
@@ -83,12 +83,25 @@ function keptTurn(turn: Turn): Turn | null {
   return null;
 }
 
+const CHART_NOT_KEPT = "Chart text is not kept in the browser. Ask again to see it.";
+
+/** Chart passages stay in memory only; the browser store gets everything else needed after a reload. */
+const withoutChartText = (_key: string, value: unknown) => {
+  const passage = value as { source_type?: unknown; text?: unknown } | null;
+  return passage && typeof passage === "object" && String(passage.source_type).toUpperCase() === "EMR" && typeof passage.text === "string"
+    ? { ...passage, text: CHART_NOT_KEPT }
+    : value;
+};
+
 export function saveConversation(state: Conversation): string {
-  return JSON.stringify({
-    patientId: state.patientId,
-    sessionId: state.sessionId,
-    turns: state.turns.map(keptTurn).filter((turn): turn is Turn => turn !== null),
-  });
+  return JSON.stringify(
+    {
+      patientId: state.patientId,
+      sessionId: state.sessionId,
+      turns: state.turns.map(keptTurn).filter((turn): turn is Turn => turn !== null),
+    },
+    withoutChartText,
+  );
 }
 
 export function restoreConversation(raw: string): Conversation {
@@ -163,7 +176,7 @@ function onTurn(state: Conversation, action: TurnAction): Conversation {
     case "status":
       return update({ stage: action.stage, stageMessage: action.message });
     case "delta":
-      return action.text ? update({ status: "streaming", partial: [...turn.partial, action.text] }) : state;
+      return action.text ? update({ status: "streaming", partial: action.restart ? [action.text] : [...turn.partial, action.text] }) : state;
     case "final": {
       const session = action.response.session_id || undefined;
       const final = squash(answerText(action.response));

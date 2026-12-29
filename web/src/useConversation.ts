@@ -39,6 +39,14 @@ export function useConversation(who: { userId: string; orgId: string }, onSignIn
   }
   useEffect(() => abort, []);
 
+  /** A numbered run outlives its connection, so leaving a question has to cancel it by name. */
+  function cancel() {
+    if (active?.runId && active.pipeline !== "all") {
+      void cancelRun(active.pipeline, active.runId, { user_id: active.userId, org_id: active.orgId }).catch(() => {});
+    }
+    abort();
+  }
+
   async function finishAsk(id: number, controller: AbortController, work: () => Promise<void>) {
     try {
       await work();
@@ -65,6 +73,8 @@ export function useConversation(who: { userId: string; orgId: string }, onSignIn
     if (!turn?.runId || turn.pipeline === "all" || inFlight.current) return;
     const controller = new AbortController();
     inFlight.current = controller;
+    // The resumed stream replays from the start, so its first sentence replaces what was restored.
+    let replayed = false;
     void finishAsk(turn.id, controller, async () => {
       const response = await resumeRun(
         turn.pipeline as SinglePipeline,
@@ -72,7 +82,10 @@ export function useConversation(who: { userId: string; orgId: string }, onSignIn
         { user_id: turn.userId, org_id: turn.orgId },
         {
           onStatus: (stage, message) => dispatch({ type: "status", id: turn.id, stage, message }),
-          onDelta: (text) => dispatch({ type: "delta", id: turn.id, text }),
+          onDelta: (text) => {
+            dispatch({ type: "delta", id: turn.id, text, restart: !replayed });
+            replayed ||= Boolean(text);
+          },
         },
         controller.signal,
       );
@@ -118,21 +131,18 @@ export function useConversation(who: { userId: string; orgId: string }, onSignIn
     stop() {
       if (!active) return;
       dispatch({ type: "stop", id: active.id });
-      if (active.runId && active.pipeline !== "all") {
-        void cancelRun(active.pipeline, active.runId, { user_id: active.userId, org_id: active.orgId }).catch(() => {});
-      }
-      abort();
+      cancel();
     },
     setPatient(patientId: string) {
-      if (patientId.trim() !== conversation.patientId) abort();
+      if (patientId.trim() !== conversation.patientId) cancel();
       dispatch({ type: "patient", patientId });
     },
     reset() {
-      abort();
+      cancel();
       dispatch({ type: "reset" });
     },
     clear() {
-      abort();
+      cancel();
       dispatch({ type: "clear" });
     },
   };

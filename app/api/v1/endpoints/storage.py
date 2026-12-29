@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 import asyncio
 
+from app.safety.patient_text import document_texts_for_embedding
 from app.api.errors import documented
 from app.api.tenant import bind_body_org, bind_org, require_operator
 from app.core.config import settings
@@ -253,7 +254,7 @@ async def _attach_missing_embeddings(chunks: List[Dict[str, Any]], batch_size: i
         for start in range(0, len(missing), batch_size):
             batch = missing[start : start + batch_size]
             vectors = await client.embed(
-                [str(chunk["text"]) for chunk in batch],
+                document_texts_for_embedding(batch),
                 input_type="document" if settings.CLOUD_MODE else None,
             )
             if len(vectors) != len(batch):
@@ -311,7 +312,7 @@ async def _refresh_tenant_embeddings(
             if any(not text.strip() for text in texts):
                 raise RuntimeError("Cannot refresh embeddings for chunks with empty text")
             vectors = await client.embed(
-                texts,
+                document_texts_for_embedding(rows),
                 input_type="document" if settings.CLOUD_MODE else None,
             )
             if len(vectors) != len(rows):

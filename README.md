@@ -185,7 +185,7 @@ No unchecked model text is streamed. The answer is sent after the claim and medi
 
 ## The web app
 
-Screenshots use a synthetic patient (`SYN-2041`). The interface, evidence gate, contradiction ledger, medication rules, score calculation, grounding and response contract are the real code. The retrieved passages, model text and claim-check scores are scripted, so these show behaviour and not model quality. The current conversation, including the questions, answers and patient ID, is kept in this browser tab's `sessionStorage` so a reload can restore it. Closing the tab clears that store.
+Screenshots use a synthetic patient (`SYN-2041`). The interface, evidence gate, contradiction ledger, medication rules, score calculation, grounding and response contract are the real code. The retrieved passages, model text and claim-check scores are scripted, so these show behaviour and not model quality. The current conversation, including the questions, answers and patient ID but not the text of chart passages, is kept in this browser tab's `sessionStorage` so a reload can restore it. Closing the tab clears that store.
 
 **Medication alerts and a withheld answer.** An allergy class conflict and an interaction lead the page. The contradiction ledger pairs the passages that disagree.
 

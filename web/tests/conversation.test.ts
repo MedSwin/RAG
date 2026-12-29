@@ -197,3 +197,20 @@ test("a comparison does not join the conversation's session", () => {
   assert.equal(state.turns[1].sentSessionId, undefined);
   assert.equal(state.sessionId, "s1");
 });
+
+test("a resumed run replaces the restored sentences instead of repeating them", () => {
+  const state = run([{ ...ask(1), runId: "run-1" }, { type: "delta", id: 1, text: "One." }]);
+  const resumed = run([{ type: "delta", id: 1, text: "One.", restart: true }, { type: "delta", id: 1, text: "Two." }], restoreConversation(saveConversation(state)));
+  assert.deepEqual(resumed.turns[0].partial, ["One.", "Two."]);
+});
+
+test("chart passage text is not written to the browser store", () => {
+  const passages = [
+    { chunk_id: "e1", source_type: "EMR", text: "Synthetic chart line." },
+    { chunk_id: "g1", source_type: "CPG", text: "Guideline line." },
+  ];
+  const response = answer({ evidence_bundle: { passages } } as unknown as Partial<ChatResponse>);
+  const stored = saveConversation(run([ask(1), { type: "final", id: 1, response }]));
+  assert.ok(!stored.includes("Synthetic chart line."));
+  assert.ok(stored.includes("Guideline line."));
+});

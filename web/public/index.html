@@ -148,9 +148,10 @@
     const ALERT_LINE = /^(Medication rule alert:|MEDICATION CHECK INCOMPLETE:)/;
     function splitAlerts(text) {
       const lines = String(text || '').split('\n');
-      const alerts = [];
-      while (lines.length && ALERT_LINE.test(lines[0].trim())) alerts.push(lines.shift().trim());
-      return {alerts, body: alerts.length ? lines.join('\n').trim() : String(text || '')};
+      // A literature or population caveat can sit above the alerts, so every line is looked at.
+      const alerts = lines.filter(l => ALERT_LINE.test(l.trim())).map(l => l.trim());
+      const body = lines.filter(l => !ALERT_LINE.test(l.trim())).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      return {alerts, body: alerts.length ? body : String(text || '')};
     }
     const facetName = (name) => String(name || '').replaceAll('_', ' ');
     let ticket = 0;
@@ -213,7 +214,7 @@
         const c = citation(p.chunk_id);
         const text = full || (p.text || '').length <= 320 ? (p.text || '') : (p.text || '').slice(0, 320) + '…';
         const score = p.calibrated_score == null ? 'not scored' : Number(p.calibrated_score).toFixed(2);
-        return `<div class="row card" id="passage-${escapeHtml(p.chunk_id)}"><strong>${escapeHtml(p.source_type)} · ${escapeHtml(p.chunk_id)}</strong><div class="meta">Document ${escapeHtml(p.doc_id||'')}${c.section ? ` · ${escapeHtml(c.section)}` : ''}${c.guideline_version ? ` · v${escapeHtml(c.guideline_version)}` : ''} · Relevance ${score}</div><p>${escapeHtml(text)}</p></div>`;
+        return `<div class="row card" id="passage-${escapeHtml(p.chunk_id)}"><strong>${escapeHtml(p.source_type)} · ${escapeHtml(p.chunk_id)}</strong><div class="meta">Document ${escapeHtml(p.doc_id||'')}${c.section ? ` · ${escapeHtml(c.section)}` : ''}${c.guideline_version ? ` · v${escapeHtml(c.guideline_version)}` : ''}${c.effective_date ? ` · effective ${escapeHtml(c.effective_date)}` : ''} · Relevance ${score}</div><p>${escapeHtml(text)}</p></div>`;
       };
       return head + `
         ${ungated ? '<p class="meta">Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.</p>' : ''}

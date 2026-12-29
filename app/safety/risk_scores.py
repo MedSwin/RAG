@@ -83,15 +83,27 @@ def cha2ds2_vasc(
 _CLAUSE_BREAK = re.compile(r"[.;!?\n](?!\d)|\b(?:but|however|although|except|with|has)\b", re.I)
 _NEGATOR = re.compile(r"\b(?:no|not|without|denies|denied|never|nil|negative for|absence of|free of)\b", re.I)
 _DENIED_AFTER = re.compile(r"\s*(?:[:=-]\s*)?(?:no\b|none\b|absent\b|negative\b|denied\b|ruled out\b|excluded\b|not present\b)", re.I)
-_FAMILY = re.compile(r"\b(?:family history|fhx?|mother|father|sister|brother|sibling)\b", re.I)
+_KIN = r"(?:mother|father|sister|brother|sibling|parent|son|daughter)s?"
+_FAMILY_HISTORY = re.compile(r"\b(?:family history|fhx?)\b(?P<rest>.*)", re.I | re.S)
+_BACK_TO_PATIENT = re.compile(r"\b(?:patient|he|she|who)\b", re.I)
+# "Mother had a", "her father's": the relative governs the item. "Lives with sister and has" does not.
+_KIN_HAS = re.compile(rf"\b{_KIN}(?:'s\s+(?:[\w-]+\s+){{0,2}}|\s+(?:has|had|have|with|is|died of)\s+(?:[\w-]+\s+){{0,3}})$", re.I)
+_OF_RELATIVE = re.compile(r"\s*(?:in|of)\s+(?:(?:his|her|their|the)\s+)?(?:mother|father|sister|brother|sibling|parent|son|daughter|family)\b", re.I)
+_SENTENCE_BREAK = re.compile(r"[.;!?\n](?!\d)|\b(?:but|however)\b", re.I)
+# A "?" after a chart item marks doubt. After a "what" or "how" question it is only punctuation.
+_SCORE_REQUEST = re.compile(r"\s*(?:what|which|how|calculate|compute)\b.*\b(?:score|risk|vasc|bled|curb|qsofa|heart|wells)", re.I | re.S)
 _UNCERTAIN = re.compile(r"\?|\b(?:possible|possibly|probable|suspected|query|questionable|unknown|rule out)\b", re.I)
 
 
 def _mention(text: str, match: re.Match[str]) -> str:
     """How the chart states one mention: affirmed, denied, unclear, or about a relative."""
     before = _CLAUSE_BREAK.split(text[: match.start()])[-1]
-    if _FAMILY.search(before):
+    sentence = _SENTENCE_BREAK.split(text[: match.start()])[-1]
+    family = _FAMILY_HISTORY.search(sentence + match.group())
+    if (family and not _BACK_TO_PATIENT.search(family["rest"])) or _KIN_HAS.search(sentence) or _OF_RELATIVE.match(text, match.end()):
         return "relative"
+    if re.compile(r"\s*\?").match(text, match.end()) and not _SCORE_REQUEST.match(sentence + match.group()):
+        return "unclear"
     if _DENIED_AFTER.match(text, match.end()):
         return "denied"
     negators = list(_NEGATOR.finditer(before))
@@ -110,8 +122,9 @@ def _mention(text: str, match: re.Match[str]) -> str:
 
 def _stated_flag(text: str, positive: re.Pattern[str], negative: re.Pattern[str]) -> Optional[bool]:
     """True or False only when every mention of the patient agrees; otherwise None, so no score."""
-    denials = [match.span() for match in negative.finditer(text)]
-    states = {"denied"} if denials else set()
+    denied = list(negative.finditer(text))
+    denials = [match.span() for match in denied]
+    states = {"denied"} if any(_mention(text, match) != "relative" for match in denied) else set()
     for match in positive.finditer(text):
         if not any(start <= match.start() < end for start, end in denials):
             states.add(_mention(text, match))
@@ -584,6 +597,24 @@ def wells_pe(
     return score
 
 
+_SURGERY_OR_REST = re.compile(r"\b(?:immobili[sz]\w+|bedridden|surgery)\b", re.I)
+_CANCER = re.compile(r"\b(?:malignancy|cancer|chemotherapy|palliative)\b", re.I)
+_OLD_SURGERY = re.compile(
+    r"\bsurgery\b[^.;\n]{0,30}\b(?:(?:\d+|several|many)\s+(?:months?|years?)|(?:[5-9]|\d{2,})\s+weeks?)\s+ago\b", re.I
+)
+_NOT_ACTIVE_CANCER = re.compile(
+    r"\b(?:cancer|malignancy) screening\b|\bcured\b|\bin remission\b|\bhistory of (?:\w+ )?(?:cancer|malignancy)\b"
+    r"|\b(?:cancer|malignancy|chemotherapy)\b[^.;\n]{0,30}\b(?:19\d\d|20[01]\d|years? ago)\b",
+    re.I,
+)
+
+
+def _only_old(text: str, item: re.Pattern[str], old: re.Pattern[str]) -> bool:
+    """Every sentence that names the item places it in the past, so none says it applies now."""
+    named = [sentence for sentence in re.split(r"[.;!?\n](?!\d)", text) if item.search(sentence)]
+    return bool(named) and all(old.search(sentence) for sentence in named)
+
+
 def wells_pe_from_chart(chart: str) -> Optional[float]:
     """Score a chart only when every Wells PE item is explicit."""
     text = chart or ""
@@ -597,7 +628,7 @@ def wells_pe_from_chart(chart: str) -> Optional[float]:
             re.compile(r"\b(?:heart rate|hr|pulse)\s+(?:over|above|>)\s*100\b|\btachycardi\w*\b", re.I),
             re.compile(r"\b(?:heart rate|hr|pulse)\s+(?:under|below|at most|<=?)\s*100\b|\bno tachycardi\w*\b", re.I),
         )
-    return wells_pe(
+    items = dict(
         dvt_signs=_stated_flag(
             text,
             re.compile(r"\b(?:clinical signs(?: and symptoms)? of dvt|dvt signs|leg swelling|unilateral leg swelling)\b", re.I),
@@ -636,6 +667,12 @@ def wells_pe_from_chart(chart: str) -> Optional[float]:
             re.compile(r"\b(?:no|without|denies)\s+(?:malignancy|cancer)\b", re.I),
         ),
     )
+    # The surgery item means the previous 4 weeks, and the cancer item means disease under treatment.
+    if items["immobilization_or_surgery"] and _only_old(text, _SURGERY_OR_REST, _OLD_SURGERY):
+        items["immobilization_or_surgery"] = None
+    if items["malignancy"] and _only_old(text, _CANCER, _NOT_ACTIVE_CANCER):
+        items["malignancy"] = None
+    return wells_pe(**items)
 
 
 def chart_texts_for_scores(query: str, chart_texts: list[str]) -> list[str]:
