@@ -320,7 +320,7 @@ A system benchmark covers TREC CDS 2016 and BioASQ 13b:
 ## Known limits
 
 - **The local 7B is weak at yes/no questions on its own.** Patient-specific yes/no verdicts currently come from it and are labelled as not independently checked.
-- **Medication checks match words, not meaning.** Drugs are recognised from a list of generic names and common brands, and allergies from common phrasings. A name, abbreviation or phrasing outside those raises no alert, so the chart must still be read.
+- **Medication checks match words, not meaning.** Drugs are recognised from a list of generic names and common brands, and allergies from common phrasings. A name, abbreviation or phrasing outside those raises no alert, so the chart must still be read. Both web pages say this on every answer.
 - **Computed scores must be checked against the chart.** They are read from free text, so unrecognised wording can be misread.
 - **Yes/no results vary between runs.** The hosted decision route can resolve to different models, which changes how often a verdict is given.
 - **Risk scores cover six scores only.** CHA2DS2-VASc, HAS-BLED, CURB-65, qSOFA, Wells PE and HEART are computed from chart facts. Other scores such as GRACE, TIMI and PESI are not, and a model-made score for them is blocked.

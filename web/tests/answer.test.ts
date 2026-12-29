@@ -192,3 +192,7 @@ test("each new stage of a waiting question is spoken", () => {
   assert.equal(announcement(waiting), "MedSwin is working on your question.");
   assert.equal(announcement({ ...waiting, stageMessage: "Searching the evidence" }), "MedSwin is working on your question. Searching the evidence.");
 });
+
+test("a copied answer says the medication check can miss items, even with no alert", () => {
+  assert.match(copyText({ answer: "Give amoxicillin." }), /Medication and allergy checks read free text and can miss items/);
+});

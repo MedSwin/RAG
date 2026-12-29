@@ -7,6 +7,10 @@ export const INTENDED_USE =
   "Clinician decision support. It summarises retrieved evidence for a clinician to review. " +
   "It is not a diagnosis, an order or a replacement for clinical judgement.";
 
+/** Shown with every answer: an answer with no alert must not read as a cleared medication check. */
+export const MEDICATION_CHECK_NOTE =
+  "Medication and allergy checks read free text and can miss items. No alert does not mean a drug is safe: check the chart and medication record.";
+
 export const PIPELINE_NAMES: Record<string, string> = {
   full: "Full MedSwin",
   "two-stage": "Two-stage",
@@ -273,7 +277,7 @@ export function copyText(response: ChatResponse): string {
     view.pieces.map((piece) => ("text" in piece ? piece.text : ` [${piece.cite}]`)).join(""),
     list("Limits of this answer", limits),
     view.cited.length ? `Sources\n${view.cited.map((p, i) => `[${i + 1}] ${sourceName(p)}, document ${p.doc_id}, passage ${p.chunk_id}${dating(p.chunk_id)}`).join("\n")}` : "",
-    `${view.intendedUse}\nMedSwin trace ${response.trace_id || "not available"}`,
+    `${MEDICATION_CHECK_NOTE}\n${view.intendedUse}\nMedSwin trace ${response.trace_id || "not available"}`,
   ]
     .filter(Boolean)
     .join("\n\n");

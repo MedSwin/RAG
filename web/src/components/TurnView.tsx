@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { describeAnswer, partialView, PIPELINE_NAMES } from "../answer.ts";
+import { describeAnswer, partialView, PIPELINE_NAMES, MEDICATION_CHECK_NOTE } from "../answer.ts";
 import { alertsOf, type Turn } from "../conversation.ts";
 import { Answer, MedicationAlerts } from "./Answer.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -157,6 +157,7 @@ export function TurnView({ turn, number, onAgain, onEdit }: Props) {
 
       {/* Alerts come before everything else and keep their place while the answer is written and finished. */}
       {turn.compare ? null : <MedicationAlerts alerts={alertsOf(turn)} id={`${scope}-alerts`} />}
+      {turn.response || turn.compare || turn.partial.length ? <p className="meta">{MEDICATION_CHECK_NOTE}</p> : null}
       {turn.status === "waiting" || turn.status === "streaming" ? <Progress turn={turn} /> : null}
       {turn.status === "streaming" || turn.status === "stopped" || (turn.status === "failed" && turn.partial.length) ? <PartialAnswer turn={turn} /> : null}
       {turn.status === "failed" ? (

@@ -26,3 +26,4 @@
 - 2026-12-28: Forecasting means prognosis and risk from published evidence and validated scores, not predictions invented by the language model (ADR 0008).
 - 2026-12-28: Development subagents use `grok-4.7-high` when the session offers it, otherwise whatever model is provided. Fast mode is never enabled.
 - 2026-12-12: Database backups are made with `scripts/backup_db.py` and count only once `check` has restored them with the audit chain intact. Scheduling and retention are the operator's decisions.
+- 2026-12-29: Allergy and drug detection from free text ships with a standing notice on every answer that the check can miss items. A further unrecognised phrasing is a known limit, not a release-blocking defect; a false or lost alert that the previous release did not have is still a defect. Decided by the user after five review rounds each found new phrasings.

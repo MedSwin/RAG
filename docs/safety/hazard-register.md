@@ -33,5 +33,6 @@ Intended use as implemented: it summarises retrieved evidence for a clinician to
 
 - Severity, likelihood and residual-risk scoring for each hazard, and the acceptance criteria. These are clinical judgements for the clinical safety officer; the engineering team has not scored them.
 - Clinical safety officer review of H6 and of the wording of every card.
+- Allergies and drugs are read from free text by patterns (H5), so some phrasings, brands and abbreviations raise no alert. Accepted by the user on 29 December 2026 with a standing notice on every answer (`decisions.md`). Structured medication and allergy records are the way to remove the limit.
 - The interaction rules (H5) are the ONC 2012 high-priority and 2013 lists. Well-known pairs outside them, such as an anticoagulant with an NSAID, raise no alert. Which Australian source the rules should follow is a clinical decision.
 - Clinician overrides are captured (H18), but no post-market incident log exists, and the drift canary is not scheduled yet.
