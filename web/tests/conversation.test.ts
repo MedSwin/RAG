@@ -216,3 +216,9 @@ test("chart passage text is not written to the browser store", () => {
   assert.ok(!stored.includes("Synthetic chart snippet."));
   assert.ok(stored.includes("Guideline line."));
 });
+
+test("a stop the server did not confirm is marked on the stopped answer", () => {
+  const state = run([ask(1), { type: "stop", id: 1 }, { type: "stopUnconfirmed", id: 1 }]);
+  assert.equal(state.turns[0].status, "stopped");
+  assert.equal(state.turns[0].stopUnconfirmed, true);
+});

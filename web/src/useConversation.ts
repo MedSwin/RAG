@@ -42,7 +42,9 @@ export function useConversation(who: { userId: string; orgId: string }, onSignIn
   /** A numbered run outlives its connection, so leaving a question has to cancel it by name. */
   function cancel() {
     if (active?.runId && active.pipeline !== "all") {
-      void cancelRun(active.pipeline, active.runId, { user_id: active.userId, org_id: active.orgId }).catch(() => {});
+      const { id } = active;
+      // The turn may be gone by then (new conversation, sign-out); the reducer then ignores this.
+      void cancelRun(active.pipeline, active.runId, { user_id: active.userId, org_id: active.orgId }).catch(() => dispatch({ type: "stopUnconfirmed", id }));
     }
     abort();
   }

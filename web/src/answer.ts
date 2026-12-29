@@ -1,6 +1,7 @@
 // Turns a server response into what the clinician reads. Pure functions, so the safety wording can be tested.
 
 import type { ChatResponse, Contradiction, Decision, DecisionCheck, Passage, SentenceSupport } from "./types.ts";
+import type { Turn } from "./conversation.ts";
 
 export const INTENDED_USE =
   "Clinician decision support. It summarises retrieved evidence for a clinician to review. " +
@@ -259,14 +260,36 @@ export function copyText(response: ChatResponse): string {
     ...(view.removed ? [view.removed] : []),
     ...view.disputed.map((c) => `Sources disagree on ${facetName(c.facet)}: ${c.reason}`),
   ];
+  const dating = (chunkId: string) => {
+    const citation = (response.citations || []).find((c) => c.chunk_id === chunkId);
+    return [
+      citation?.guideline_version ? `, version ${citation.guideline_version}` : "",
+      citation?.effective_date ? `, effective ${citation.effective_date}` : "",
+    ].join("");
+  };
   return [
     list("MEDICATION ALERTS", view.alerts),
     view.headline + (view.reason ? `: ${view.reason}` : ""),
     view.pieces.map((piece) => ("text" in piece ? piece.text : ` [${piece.cite}]`)).join(""),
     list("Limits of this answer", limits),
-    view.cited.length ? `Sources\n${view.cited.map((p, i) => `[${i + 1}] ${sourceName(p)}, document ${p.doc_id}, passage ${p.chunk_id}`).join("\n")}` : "",
+    view.cited.length ? `Sources\n${view.cited.map((p, i) => `[${i + 1}] ${sourceName(p)}, document ${p.doc_id}, passage ${p.chunk_id}${dating(p.chunk_id)}`).join("\n")}` : "",
     `${view.intendedUse}\nMedSwin trace ${response.trace_id || "not available"}`,
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/** Spoken once per change of state. Failures are announced by their own alert, so they are silent here. */
+export function announcement(turn?: Pick<Turn, "status" | "stageMessage" | "response">): string {
+  if (turn?.status === "waiting") {
+    const stage = turn.stageMessage?.replace(/[.\s]+$/, "");
+    return stage ? `MedSwin is working on your question. ${stage}.` : "MedSwin is working on your question.";
+  }
+  if (turn?.status === "streaming") return "The answer is being written.";
+  if (turn?.status === "stopped") return "Stop requested. The answer is incomplete.";
+  if (turn?.status !== "done") return "";
+  const kind = turn.response && describeAnswer(turn.response).kind;
+  if (kind === "failed") return "";
+  if (kind === "withheld") return "MedSwin did not give an answer. The reason is shown.";
+  return "The answer is ready.";
 }

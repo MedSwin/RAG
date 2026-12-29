@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Dict, List, Optional
+
+# A finished run can be reattached for this long, then it leaves memory.
+RETENTION_S = 3600.0
+
+
+class RunIdInUse(Exception):
+    """The run id already names another caller's run, or another pipeline's."""
 
 
 @dataclass
@@ -17,6 +25,7 @@ class ChatRun:
     done: bool = False
     cancelled: bool = False
     task: Optional[asyncio.Task] = None
+    finished_at: Optional[float] = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
     def owns(self, user_id: str, org_id: str) -> bool:
@@ -28,6 +37,8 @@ class ChatRun:
 
     def finish(self) -> None:
         self.done = True
+        if self.finished_at is None:
+            self.finished_at = time.monotonic()
         self.changed.set()
 
 
@@ -39,12 +50,26 @@ def get_run(run_id: str) -> Optional[ChatRun]:
 
 
 def start_run(run_id: str, user_id: str, org_id: str, pipeline: str) -> ChatRun:
+    _drop_expired()
     existing = _runs.get(run_id)
-    if existing and existing.owns(user_id, org_id) and existing.pipeline == pipeline:
-        return existing
+    if existing:
+        if existing.owns(user_id, org_id) and existing.pipeline == pipeline:
+            return existing
+        raise RunIdInUse(run_id)
     run = ChatRun(run_id=run_id, user_id=user_id, org_id=org_id, pipeline=pipeline)
     _runs[run_id] = run
     return run
+
+
+def discard_run(run_id: str) -> None:
+    """Forget a run that was refused before it started, so the same id can be sent again."""
+    _runs.pop(run_id, None)
+
+
+def _drop_expired() -> None:
+    cutoff = time.monotonic() - RETENTION_S
+    for run_id in [key for key, run in _runs.items() if run.finished_at is not None and run.finished_at < cutoff]:
+        del _runs[run_id]
 
 
 def cancel_run(run_id: str, user_id: str, org_id: str) -> bool:

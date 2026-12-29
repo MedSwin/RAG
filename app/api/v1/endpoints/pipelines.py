@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.versioning import CONTRACT_VERSION
 from app.api.admission import caller_quota, chat_pool
-from app.api.chat_runs import cancel_run, follow, get_run, start_run
+from app.api.chat_runs import RunIdInUse, cancel_run, discard_run, follow, get_run, start_run
 from app.api.errors import documented
 from app.api.tenant import bind_org, bind_tenant, fhir_id, require_operator
 from app.core import progress, telemetry
@@ -230,7 +230,10 @@ async def _stream_chat(pipeline: PipelineId, request: PipelineChatRequest) -> As
     The worker task owns the pool slot, so the slot is given back even when the caller leaves
     before the first event is read. A numbered run keeps the worker after the caller leaves.
     """
-    run = start_run(request.run_id, request.user_id, request.org_id, pipeline.value) if request.run_id else None
+    try:
+        run = start_run(request.run_id, request.user_id, request.org_id, pipeline.value) if request.run_id else None
+    except RunIdInUse as exc:
+        raise HTTPException(status_code=409, detail="That run_id is already in use. Send a new one.") from exc
     if run and run.task:
         return follow(run)
 
@@ -288,6 +291,10 @@ async def _stream_chat(pipeline: PipelineId, request: PipelineChatRequest) -> As
     except asyncio.CancelledError:
         task.cancel()
         raise
+    except Exception:
+        if run:
+            discard_run(run.run_id)
+        raise
 
     if run:
         return follow(run)
@@ -314,6 +321,7 @@ async def _stream_chat(pipeline: PipelineId, request: PipelineChatRequest) -> As
     response_class=StreamingResponse,
     responses={
         **_BUSY,
+        **documented(409, "The run_id already names another caller's run or another pipeline's."),
         200: {
             "description": "Server-sent events: status, one checked answer delta, then one final (a ChatResponse) or one error.",
             "content": {"text/event-stream": {"schema": {"type": "string"}}},

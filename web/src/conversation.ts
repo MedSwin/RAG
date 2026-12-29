@@ -25,6 +25,8 @@ export type Turn = {
   status: "waiting" | "streaming" | "done" | "stopped" | "failed";
   stage?: string;
   stageMessage?: string;
+  /** Stop was asked for and the server did not say the run had ended. */
+  stopUnconfirmed?: boolean;
   /** Checked answer text received before the final record. */
   partial: string[];
   response?: ChatResponse;
@@ -48,6 +50,7 @@ export type Action =
   | { type: "final"; id: number; response: ChatResponse }
   | { type: "compared"; id: number; compare: CompareResponse }
   | { type: "stop"; id: number }
+  | { type: "stopUnconfirmed"; id: number }
   | { type: "fail"; id: number; error: TurnError }
   | { type: "expire"; id: number; message: string };
 
@@ -166,6 +169,10 @@ type TurnAction = Exclude<Action, { type: "patient" | "reset" | "clear" | "ask" 
 
 function onTurn(state: Conversation, action: TurnAction): Conversation {
   const turn = state.turns.find((t) => t.id === action.id);
+  // The reply to a cancel arrives after the turn has stopped, so it is handled before the check below.
+  if (action.type === "stopUnconfirmed") {
+    return { ...state, turns: state.turns.map((t) => (t.id === action.id && t.status === "stopped" ? { ...t, stopUnconfirmed: true } : t)) };
+  }
   if (!turn || !isActive(turn)) return state;
   const update = (change: Partial<Turn>, rest: Partial<Conversation> = {}): Conversation => ({
     ...state,

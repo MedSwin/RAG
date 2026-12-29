@@ -320,8 +320,9 @@ A system benchmark covers TREC CDS 2016 and BioASQ 13b:
 ## Known limits
 
 - **The local 7B is weak at yes/no questions on its own.** Patient-specific yes/no verdicts currently come from it and are labelled as not independently checked.
-- **Some wording triggers wrong medication alerts.** A question or answer that mentions "penicillin allergy", or "in place of amoxicillin", can raise an alert that proposes a drug nobody prescribed.
-- **Guideline effective dates are hidden.** Identifier redaction also catches dates, so they appear as `[REDACTED_DATE]`.
+- **Some wording triggers wrong medication alerts.** A general question that mentions an allergy, such as "How should penicillin allergy be assessed?", can be read as this patient's allergy.
+- **Computed scores must be checked against the chart.** They are read from free text, so unrecognised wording can be misread; for example "twin has diabetes" or "flatmate has diabetes" is counted as the patient's.
+- **Yes/no results vary between runs.** The hosted decision route (`fr-decider`) can resolve to different models, which changes how often a verdict is given.
 - **Risk scores cover six scores only.** CHA2DS2-VASc, HAS-BLED, CURB-65, qSOFA, Wells PE and HEART are computed from chart facts. Other scores such as GRACE, TIMI and PESI are not, and a model-made score for them is blocked.
 - **The differential red-flag checklist has not been clinically reviewed.** Every response carries `red_flags_reviewed: false`.
 - **Gaps are not absence.** A gap says the search did not find it. It does not show the thing is missing.

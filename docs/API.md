@@ -3,7 +3,7 @@
 | Method | Route | Purpose |
 | --- | --- | --- |
 | POST | `/api/v1/pipelines/{naive|two-stage|full}/chat` | Typed pipeline execution |
-| POST | `/api/v1/pipelines/{naive|two-stage|full}/chat/stream` | Same chat as server-sent events: status, one checked answer delta after claim and medication checks, then one final ChatResponse. A `run_id` keeps the run if the caller reloads |
+| POST | `/api/v1/pipelines/{naive|two-stage|full}/chat/stream` | Same chat as server-sent events: status, one checked answer delta after claim and medication checks, then one final ChatResponse. A `run_id` keeps the run if the caller reloads; a finished run can be reattached for one hour, and a `run_id` in use by another caller or pipeline gets 409 |
 | GET | `/api/v1/pipelines/{naive|two-stage|full}/chat/runs/{run_id}` | Reattach to a numbered stream after reload |
 | POST | `/api/v1/pipelines/{naive|two-stage|full}/chat/runs/{run_id}/cancel` | Stop a numbered run. Closing the tab is not enough once a `run_id` was sent |
 | POST | `/api/v1/pipelines/compare` | Generic comparison |

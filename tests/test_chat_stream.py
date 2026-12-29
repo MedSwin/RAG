@@ -380,3 +380,28 @@ async def test_local_streamed_synthesis_calls_the_generator_once():
         await SynthesisAgent(client).synthesize_with_artifact("What is tecovirimat approved for?", bundle)
     assert client.streams == 0
     assert client.calls == 1
+
+
+def test_a_run_id_in_use_by_someone_else_is_a_conflict(monkeypatch):
+    monkeypatch.setattr(pipelines, "_orchestrator", lambda _p: _Orchestrator())
+    body = {**BODY, "run_id": "run-owned-1"}
+    client = TestClient(app)
+    assert client.post(URL, json=body).status_code == 200
+    other = client.post(URL, json={**body, "user_id": "someone-else"})
+    assert other.status_code == 409
+    assert "Retry-After" not in other.headers
+
+
+def test_a_run_refused_before_it_started_can_be_sent_again(monkeypatch):
+    from app.api import chat_runs
+
+    class _Full:
+        def slot(self, _name):
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=429, detail="busy", headers={"Retry-After": "5"})
+
+    monkeypatch.setattr(pipelines, "chat_pool", _Full())
+    response = TestClient(app).post(URL, json={**BODY, "run_id": "run-refused-1"})
+    assert response.status_code == 429
+    assert chat_runs.get_run("run-refused-1") is None

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dropRepeatedSourceList, copyText, describeAnswer, gradeText, linkCitations, partialView, splitAlerts } from "../src/answer.ts";
+import { announcement, dropRepeatedSourceList, copyText, describeAnswer, gradeText, linkCitations, partialView, splitAlerts } from "../src/answer.ts";
 import type { ChatResponse } from "../src/types.ts";
 
 const ALERT = "Medication rule alert: do not co-prescribe sumatriptan with phenelzine (ddi-7).";
@@ -178,4 +178,17 @@ test("the server's id list is hidden only when the numbered sources already say 
   assert.equal(dropRepeatedSourceList(explained, ids), explained);
   const unlisted = "Text.\n\nEvidence used:\n- cpg-9: supporting evidence";
   assert.equal(dropRepeatedSourceList(unlisted, ids), unlisted);
+});
+
+test("copied sources carry their guideline version and effective date", () => {
+  const citations = [{ chunk_id: "c1", guideline_version: "4", effective_date: "2025-03-01" }];
+  const text = copyText(response({ citations }));
+  assert.match(text, /\[1\] .*passage c1, version 4, effective 2025-03-01$/m);
+  assert.match(text, /\[2\] .*passage c2$/m);
+});
+
+test("each new stage of a waiting question is spoken", () => {
+  const waiting = { status: "waiting" } as const;
+  assert.equal(announcement(waiting), "MedSwin is working on your question.");
+  assert.equal(announcement({ ...waiting, stageMessage: "Searching the evidence" }), "MedSwin is working on your question. Searching the evidence.");
 });

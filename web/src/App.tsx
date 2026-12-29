@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { describeAnswer } from "./answer.ts";
+import { announcement } from "./answer.ts";
 import { currentSignIn, portalUrls, type Identity } from "./api.ts";
 import { Composer } from "./components/Composer.tsx";
 import { Icon } from "./components/Icon.tsx";
@@ -7,20 +7,8 @@ import { PatientBar } from "./components/PatientBar.tsx";
 import { Settings, type SettingsValue } from "./components/Settings.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 import { TurnView } from "./components/TurnView.tsx";
-import { alertsOf, settingsFromConversation, type Turn } from "./conversation.ts";
+import { alertsOf, settingsFromConversation } from "./conversation.ts";
 import { loadConversation, useConversation } from "./useConversation.ts";
-
-/** Spoken once per change of state. Failures are announced by their own alert, so they are silent here. */
-function announcement(turn?: Turn): string {
-  if (turn?.status === "waiting") return "MedSwin is working on your question.";
-  if (turn?.status === "streaming") return "The answer is being written.";
-  if (turn?.status === "stopped") return "Stop requested. The answer is incomplete.";
-  if (turn?.status !== "done") return "";
-  const kind = turn.response && describeAnswer(turn.response).kind;
-  if (kind === "failed") return "";
-  if (kind === "withheld") return "MedSwin did not give an answer. The reason is shown.";
-  return "The answer is ready.";
-}
 
 /** Whether the element with this id is on screen. */
 function useOnScreen(id: string | undefined): boolean {

@@ -67,6 +67,11 @@ function PartialAnswer({ turn }: { turn: Turn }) {
         {turn.partial.length ? "The rest of this answer was not written. " : "Stopped before any of the answer was written. "}
         The medication check may not have run, so interaction and allergy alerts could be missing.
       </p>
+      {turn.stopUnconfirmed ? (
+        <p className="notice" role="alert">
+          The server did not confirm the stop, so it may still be working on this question.
+        </p>
+      ) : null}
       {body ? <p className="answer">{body}</p> : null}
     </>
   );
