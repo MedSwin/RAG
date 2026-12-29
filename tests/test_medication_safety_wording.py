@@ -190,7 +190,7 @@ def test_a_patient_who_is_a_mother_keeps_her_age(opening):
 
 def test_an_aspirin_allergy_is_not_aspirin_use():
     base = (
-        "Age 70. Hypertension. BP 170/90. No renal disease. No liver disease. No prior stroke. No bleeding history. "
+        "Age 70. Hypertension. BP 170/90. No chronic kidney disease. No cirrhosis. No prior stroke. No bleeding history. "
         "No labile INR. No alcohol use. "
     )
     assert has_bled_from_chart(base + "No aspirin.") == 2
