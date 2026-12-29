@@ -7,7 +7,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
-from app.agents import decision as yes_no_decision
+import app.agents.decision as yes_no_decision
+from app.agents.answer_stream import flag_first
 from app.agents.premise import check_premise, guidance_line, is_yes_no_question
 from app.agents.base import (
     _caution_head,
@@ -15,16 +16,21 @@ from app.agents.base import (
     _make_room_for_new_drug,
     prioritize_passages,
 )
+from app.core import progress
 from app.core.config import settings
+from app.schemas.enums import SourceType
 from app.schemas.evidence import AnswerArtifact, AnswerProvenance, CandidatePassage, EvidenceBundle
 from app.schemas.facets import FacetCoverage
 from app.services.adapters.llm import LLMClient
-from app.services.medswin.governance import ensure_cds_language, lead_with_caution, redact_phi_text
+from app.safety.patient_text import passage_for_model
+from app.services.medswin.governance import ensure_cds_language, lead_with_caution
 from app.services.prompts import answer as answer_prompt
 from app.services.prompts import decision as decision_prompt
 from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
 from app.safety.grounding import drop_questions, ground_answer, verify_answer
+from app.safety.risk_numbers import RiskNumbers
+from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores, computed_score_context
 from app.safety.verifier import get_verifier
 from app.safety.untrusted import quote_untrusted
 
@@ -75,7 +81,7 @@ def _bounded_local_evidence(passages: Sequence[CandidatePassage]) -> tuple[str, 
             break
         if len(parts) >= 6 and not caution:
             break
-        body = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))[:450]
+        body = quote_untrusted(lead_with_caution(passage_for_model(passage)))[:450]
         candidate = (passage.chunk_id, body, caution)
         if len(_render(parts + [candidate])) <= 2800:
             parts.append(candidate)
@@ -103,7 +109,7 @@ def _bounded_local_evidence(passages: Sequence[CandidatePassage]) -> tuple[str, 
         room = 2800 - used - separator - len(f"[{passage.chunk_id}] ")
         if room <= 0:
             break
-        block_body = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))[:room]
+        block_body = quote_untrusted(lead_with_caution(passage_for_model(passage)))[:room]
         trial = parts + [(passage.chunk_id, block_body, caution)]
         if len(_render(trial)) > 2800:
             break
@@ -205,15 +211,17 @@ class SynthesisAgent:
             else:
                 continue
             if chunk_id in allowed:
-                cited.append(chunk_id)
-                statements.append({"chunk_id": chunk_id, "use": use})
+                if chunk_id not in cited:
+                    cited.append(chunk_id)
+                    statements.append({"chunk_id": chunk_id, "use": use})
             elif chunk_id:
                 rejected.append(chunk_id)
         if not cited:
             answer = str(answer_data.get("answer") or "")
             for chunk_id in _inline_chunk_ids(answer, allowed):
-                cited.append(chunk_id)
-                statements.append({"chunk_id": chunk_id, "use": _INLINE_CITATION_USE})
+                if chunk_id not in cited:
+                    cited.append(chunk_id)
+                    statements.append({"chunk_id": chunk_id, "use": _INLINE_CITATION_USE})
         if not cited:
             # The model cited nothing valid, but the claim check found the passage that supports
             # each sentence it kept. Cite those, saying how they were found.
@@ -263,10 +271,20 @@ class SynthesisAgent:
         check matched for each kept sentence (story S-basis-3).
         """
         shown_texts = [passage.text or "" for passage in shown]
+        emr_texts = [p.text or "" for p in shown if p.source_type == SourceType.EMR]
+        chart_texts = chart_texts_for_scores(query, emr_texts)
         original_answer = str(answer_data.get("answer") or "").strip()
         answer_data, questions = drop_questions(answer_data)
-        answer_data, report = ground_answer(answer_data, shown_texts, [query])
-        removed = questions + report.removed
+        answer_data, report = ground_answer(
+            answer_data, shown_texts, [query, *computed_score_context(" ".join(chart_texts))]
+        )
+        risks = RiskNumbers(
+            query,
+            [p.text or "" for p in shown if p.source_type != SourceType.EMR],
+            emr_texts,
+        )
+        answer_data, risk_numbers = risks.filter_answer(answer_data)
+        removed = questions + report.removed + risk_numbers
         if settings.CLAIM_VERIFIER_ENABLED and str(answer_data.get("answer") or "").strip():
             verifier = get_verifier()
             answer_data, unsupported = await asyncio.to_thread(
@@ -287,7 +305,7 @@ class SynthesisAgent:
         if original_answer and not str(answer_data.get("answer") or "").strip():
             answer_data = {"answer": UNGROUNDED_ANSWER, "insufficient_evidence": True}
             sentence_support = []
-        return answer_data, removed, sentence_support
+        return risks.label_study_figures(answer_data), removed, sentence_support
 
     async def _repair_verdict(
         self,
@@ -325,7 +343,14 @@ class SynthesisAgent:
             failure = "rewrite_abstained"
         agrees = None
         if repaired and not failure:
-            agrees = yes_no_decision.text_agreement(decision, str(repaired[0].get("answer") or ""))
+            rewritten = str(repaired[0].get("answer") or "")
+            agrees = yes_no_decision.text_agreement(decision, rewritten)
+            # A grounded rewrite that never opens with Yes or No still answers the question.
+            # State the decided verdict rather than withhold the whole rewrite.
+            if agrees is None and decision.get("verdict") in ("yes", "no") and rewritten.strip():
+                lead = "Yes. " if decision["verdict"] == "yes" else "No. "
+                repaired[0]["answer"] = lead + rewritten
+                agrees = yes_no_decision.text_agreement(decision, repaired[0]["answer"])
             failure = "" if agrees else ("still_contradicts" if agrees is False else "no_verdict_stated")
         if not failure:
             decision["repair"] = "repaired"
@@ -355,7 +380,7 @@ class SynthesisAgent:
             shown_ids = set(shown)
             shown_passages = [passage for passage in evidence_bundle.passages if passage.chunk_id in shown_ids]
             notes = "; ".join(str(note) for note in (safety_notes or []) if str(note or "").strip()) or "none"
-            premise_passages = [(p.chunk_id, redact_phi_text(p.text or "")) for p in shown_passages]
+            premise_passages = [(p.chunk_id, passage_for_model(p)) for p in shown_passages]
             user_content = (
                 f"Query: {query}\n\nFacet coverage:\n{coverage_text}\n\n"
                 f"Evidence:\n{evidence_text}\n\n"
@@ -367,10 +392,10 @@ class SynthesisAgent:
             )
         else:
             evidence_text = "\n\n".join(
-                f"[{p.chunk_id}] {quote_untrusted(lead_with_caution(redact_phi_text(p.text or '')))}"
+                f"[{p.chunk_id}] {quote_untrusted(lead_with_caution(passage_for_model(p)))}"
                 for p in prioritize_passages(list(evidence_bundle.passages))
             )
-            premise_passages = [(p.chunk_id, redact_phi_text(p.text or "")) for p in evidence_bundle.passages]
+            premise_passages = [(p.chunk_id, passage_for_model(p)) for p in evidence_bundle.passages]
             user_content = (
                 f"Query: {query}\n\nFacet coverage:\n{coverage_text}\n\n"
                 f"Evidence:\n{evidence_text}\n\n"
@@ -378,6 +403,16 @@ class SynthesisAgent:
                 "Provide a clinician decision-support answer with answer, evidence_used "
                 "(chunk_ids only from evidence), uncertainty, contraindications_risks, next_steps. "
                 "Do not present autonomous diagnosis or treatment orders."
+            )
+        chart_for_score = " ".join(
+            passage_for_model(p) for p in evidence_bundle.passages if p.source_type == SourceType.EMR
+        )
+        score_facts = computed_score_context(chart_for_score)
+        if score_facts:
+            user_content += (
+                "\n\nValidated score computed from the chart facts: "
+                + "; ".join(score_facts)
+                + ". Use this figure. Do not invent a different patient score."
             )
         premise: Optional[Dict[str, Any]] = None
         decision: Optional[Dict[str, Any]] = None
@@ -404,7 +439,7 @@ class SynthesisAgent:
                 # Without this the 7B filled the verdict with a noun ("lithium") or a sentence in
                 # 15 of 114 answers. The model still chooses; only the form is fixed.
                 schema = {**schema, "properties": {**schema["properties"], "exact_answer": {"type": "string", "enum": ["yes", "no"]}}}
-        response = await self.client.call_llm(messages, json_schema=schema)
+        response = await self._generate(messages, schema)
         raw_content = str(response.get("content") or "").strip()
         try:
             answer_data = extract_json_object(raw_content)
@@ -435,12 +470,16 @@ class SynthesisAgent:
         # Story S-basis-3: the passage the claim check found for each kept answer sentence, so the
         # clinician can see which passage backs which statement.
         sentence_support: List[Dict[str, Any]] = []
-        if isinstance(answer_data, dict) and not answer_data.get("insufficient_evidence"):
+        model_insufficient = bool(isinstance(answer_data, dict) and answer_data.get("insufficient_evidence"))
+        written = str(answer_data.get("answer") or "").strip() if isinstance(answer_data, dict) else ""
+        # The gate already accepted the passages. A model flag alone must not hide a grounded answer.
+        if isinstance(answer_data, dict) and (not model_insufficient or written):
             shown = [
                 passage
                 for passage in evidence_bundle.passages
                 if shown_ids is None or passage.chunk_id in shown_ids
             ]
+            progress.status("checking_answer")
             answer_data, removed, sentence_support = await self._checked(answer_data, shown, query)
             if (
                 decision
@@ -450,6 +489,26 @@ class SynthesisAgent:
                 answer_data, removed, sentence_support = await self._repair_verdict(
                     messages, schema, raw_content, decision, (answer_data, removed, sentence_support), shown, query
                 )
+            kept = str(answer_data.get("answer") or "").strip()
+            fallback = "The model did not return a structured clinical answer."
+            if model_insufficient and kept and kept not in {UNGROUNDED_ANSWER, fallback}:
+                answer_data["insufficient_evidence"] = False
+            answer_data = attach_computed_score(
+                answer_data,
+                query,
+                chart_texts_for_scores(query, [p.text or "" for p in shown if p.source_type == SourceType.EMR]),
+            )
+        elif isinstance(answer_data, dict):
+            shown = [
+                passage
+                for passage in evidence_bundle.passages
+                if shown_ids is None or passage.chunk_id in shown_ids
+            ]
+            answer_data = attach_computed_score(
+                answer_data,
+                query,
+                chart_texts_for_scores(query, [p.text or "" for p in shown if p.source_type == SourceType.EMR]),
+            )
         rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids)
         provenance.unsupported_claims = removed
         ideal = " ".join(str(answer_data.get("ideal_answer") or answer_data.get("answer") or "").split()[:200]) if benchmark else None
@@ -478,3 +537,24 @@ class SynthesisAgent:
             sentence_support=sentence_support or None,
         )
         return rendered, provenance, artifact
+
+    async def _generate(
+        self,
+        messages: List[Dict[str, str]],
+        schema: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        stream = getattr(self.client, "stream_llm", None)
+        backend = getattr(self.client, "backend", "")
+        # The local 7B returns one JSON completion. Asking it to stream yields no SSE text and then
+        # generates the same answer a second time.
+        if backend in _LOCAL_BACKENDS or not (progress.active() and callable(stream)):
+            return await self.client.call_llm(messages, json_schema=schema)
+        # Read the model stream so generation can be cancelled, but do not show a sentence
+        # until grounding, the claim check and the medication rules have finished.
+        chunks: List[str] = []
+        async for chunk in stream(messages, json_schema=flag_first(schema)):
+            chunks.append(chunk)
+        content = "".join(chunks).strip()
+        if not content:
+            return await self.client.call_llm(messages, json_schema=schema)
+        return {"content": content, "generation": None}

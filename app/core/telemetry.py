@@ -22,7 +22,7 @@ _LOCK = threading.Lock()
 _REQUESTS: Dict[Tuple[str, str, str], int] = {}
 _LATENCY_SUM: Dict[str, float] = {}
 _LATENCY_COUNT: Dict[str, int] = {}
-_BUCKETS = (1000.0, 5000.0, 15000.0, 30000.0, 60000.0, 120000.0)
+_BUCKETS = (1000.0, 5000.0, 15000.0, 30000.0, 60000.0, 120000.0, 300000.0, 600000.0)
 _LATENCY_BUCKETS: Dict[Tuple[str, float], int] = {}
 _DEGRADED: Dict[Tuple[str, str], int] = {}
 _FEEDBACK: Dict[Tuple[str, str], int] = {}
@@ -32,7 +32,7 @@ _SCORE_BUCKETS = (0.1, 0.3, 0.5, 0.7, 0.9)
 _SCORE_HIST: Dict[Tuple[str, float], int] = {}
 _SCORE_COUNT: Dict[str, int] = {}
 _SCORE_SUM: Dict[str, float] = {}
-_REMOVAL_REASONS = ("claim_verifier", "question_not_claim", "unsupported_number_or_drug")
+_REMOVAL_REASONS = ("claim_verifier", "question_not_claim", "patient_risk_number", "unsupported_number_or_drug")
 _REMOVED: Dict[Tuple[str, str], int] = {}
 # Label values come only from these sets. A client sends the outcome and override code, so any
 # other value is counted as "other" rather than becoming a new series.

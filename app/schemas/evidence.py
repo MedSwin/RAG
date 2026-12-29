@@ -88,6 +88,11 @@ class PolicyDecision(BaseModel):
     missing_facets: List[str] = Field(default_factory=list)
     retrieval_hints: Dict[str, Any] = Field(default_factory=dict)
     routed_agent: Optional[str] = None
+    # ADR 0008: strong, moderate, limited or withheld. None on a retrieve-more step and on traces
+    # stored before grading. It says how well the evidence covers the question, not study quality.
+    grade: Optional[str] = None
+    # Plain sentences for the clinician: what was not found, and where sources disagree.
+    gaps: List[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -102,6 +107,8 @@ class SufficiencyDecision(BaseModel):
     unresolved_critical_conflicts: bool = False
     marginal_utility_per_token: float = 0.0
     routed_agent: Optional[str] = None
+    grade: Optional[str] = None
+    gaps: List[str] = Field(default_factory=list)
 
 
 class QuerySpec(BaseModel):

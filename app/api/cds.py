@@ -10,7 +10,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.admission import chat_pool
+from app.api.admission import caller_quota, chat_pool
+from app.api.errors import documented
 from app.api.tenant import bind_tenant, fhir_id
 from app.core import telemetry
 from app.medswin.cds import SERVICE_ID, cards_from_chat, discovery, feedback_documents, missing_question_card
@@ -139,7 +140,14 @@ def _cds_caller(request: Request, body: CdsRequest) -> tuple[str, str]:
     return user_id, org_id
 
 
-@router.post("/cds-services/{service_id}")
+@router.post(
+    "/cds-services/{service_id}",
+    responses=documented(
+        429,
+        "MedSwin is answering as many questions as it admits at once; retry after Retry-After seconds.",
+        headers={"Retry-After": {"schema": {"type": "integer"}, "description": "Seconds to wait"}},
+    ),
+)
 async def cds_service(
     service_id: str,
     body: CdsRequest,
@@ -150,7 +158,10 @@ async def cds_service(
         expected_hook = MEDICATION_SERVICES[service_id]
         if body.hook != expected_hook:
             raise HTTPException(status_code=400, detail=f"This service expects the {expected_hook} hook")
-        _cds_caller(request, body)
+        user_id, org_id = _cds_caller(request, body)
+        from app.api.tenant import require_care_team
+
+        await require_care_team(request, fhir_id(body.context.patientId or "") or None, org_id)
         extra = body.model_extra or {}
         prefetch = extra.get("prefetch") if isinstance(extra.get("prefetch"), dict) else {}
         context = body.context.model_dump()
@@ -162,6 +173,10 @@ async def cds_service(
     if body.hook != "patient-view":
         raise HTTPException(status_code=400, detail="This service expects the patient-view hook")
     user_id, org_id = _cds_caller(request, body)
+    from app.api.tenant import require_care_team
+
+    await require_care_team(request, fhir_id(body.context.patientId or "") or None, org_id)
+    caller_quota.check(user_id, "cds-hooks")
     extra = body.context.model_extra or {}
     question = " ".join((body.context.question or str(extra.get("clinicalQuestion") or "")).split())
     if len(question) > _MAX_QUESTION_CHARS:
@@ -183,7 +198,7 @@ async def cds_service(
     except Exception:
         telemetry.record("cds-hooks", "error", "failed", (time.perf_counter() - started) * 1000.0)
         raise
-    cards = cards_from_chat(response, hook_instance=body.hookInstance, patient_id=patient_id)
+    cards = cards_from_chat(response, hook_instance=body.hookInstance, patient_id=patient_id, question=question)
     telemetry.record("cds-hooks", "answered" if cards else "abstained", None if cards else "no card", (time.perf_counter() - started) * 1000.0)
     return {"cards": cards}
 

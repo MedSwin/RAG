@@ -37,6 +37,38 @@ def bind_org(request: Request, org_id: str) -> str:
     return bound_org
 
 
+async def care_team_allows(org_id: str, user_id: str, patient_id: str) -> bool:
+    from app.repositories.care_team import CareTeamRepository
+
+    return await CareTeamRepository().is_member(org_id, user_id, patient_id)
+
+
+async def require_care_team(request: Request, patient_id: str | None, org_id: str) -> None:
+    """When auth is on, a clinician may read a named patient's chart only if the care team lists them.
+
+    Auth off admits only this machine, so the local operator path stays open. An operator role
+    also bypasses the check. A missing membership is 403, not an empty chart.
+    """
+    if not patient_id:
+        return
+    from app.core.config import settings
+
+    if not settings.ENABLE_AUTH:
+        return
+    token_user = str(getattr(request.state, "user_id", "") or "").strip()
+    if not token_user:
+        return
+    roles = {str(role).strip().lower() for role in (getattr(request.state, "roles", []) or [])}
+    if "operator" in roles:
+        return
+    try:
+        allowed = await care_team_allows(org_id, token_user, patient_id)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The care-team list could not be read")
+    if not allowed:
+        raise HTTPException(status_code=403, detail="This clinician is not on the patient's care team")
+
+
 def require_operator(request: Request) -> None:
     """Allow a local caller. A signed caller must hold the operator role.
 

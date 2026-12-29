@@ -1151,6 +1151,7 @@ def test_nist_download_sends_a_browser_user_agent(monkeypatch, tmp_path):
     def _urlopen(request, timeout=None):
         seen["agent"] = request.get_header("User-agent")
         seen["url"] = request.full_url
+        seen["timeout"] = timeout
         return _Body(b"nist-bytes")
 
     monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
@@ -1159,6 +1160,7 @@ def test_nist_download_sends_a_browser_user_agent(monkeypatch, tmp_path):
     assert seen["agent"] == "Mozilla/5.0 (compatible; MedSwin-Eval/2.0)"
     assert seen["url"] == "https://trec.nist.gov/data/clinical/topics2016.xml"
     assert dest.read_bytes() == b"nist-bytes"
+    assert seen["timeout"] is not None and seen["timeout"] > 0
 
 
 def test_generator_contract_resolves_bedrock_and_full_local_stack(monkeypatch):

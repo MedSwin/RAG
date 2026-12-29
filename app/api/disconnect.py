@@ -28,6 +28,15 @@ def _watched(scope) -> bool:
     )
 
 
+def _keeps_running(scope) -> bool:
+    """A numbered stream survives a reload. Stop cancels it through the cancel route."""
+    path = str(scope.get("path") or "")
+    if not path.rstrip("/").endswith("/chat/stream"):
+        return False
+    headers = {key.decode().lower(): value.decode() for key, value in scope.get("headers") or []}
+    return bool(headers.get("x-medswin-run"))
+
+
 class CancelOnDisconnectMiddleware:
     """Cancel the downstream app when the client disconnects before the response is complete."""
 
@@ -60,6 +69,9 @@ class CancelOnDisconnectMiddleware:
         try:
             done, _ = await asyncio.wait({app_task, watcher}, return_when=asyncio.FIRST_COMPLETED)
             if app_task not in done and not finished:
+                if _keeps_running(scope):
+                    logger.warning("Caller disconnected from %s; numbered run kept for resume", scope.get("path"))
+                    return
                 app_task.cancel()
                 logger.warning("Caller disconnected from %s; cancelled its model work", scope.get("path"))
                 try:
@@ -70,5 +82,5 @@ class CancelOnDisconnectMiddleware:
             await app_task
         finally:
             watcher.cancel()
-            if not app_task.done():
+            if not app_task.done() and not _keeps_running(scope):
                 app_task.cancel()

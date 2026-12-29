@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any, List, Optional
 
+from app.medswin.topical import facet_label
+from app.safety.grounding import split_sentences
+from app.safety.risk_numbers import RiskNumbers, without_patient_risk_figures, without_state_instructions
 from app.schemas.evidence import PolicyDecision
 from app.schemas.facets import FacetCoverage
 from app.services.medswin.governance import ensure_cds_language, redact_phi_text
@@ -43,6 +46,14 @@ def abstention_matches(content: str, expect_abstain: bool) -> bool:
     return any(marker in lowered for marker in _ABSTAIN_MARKERS)
 
 
+def _query_for_abstention(query: str) -> str:
+    """Echo the question without repeating a patient risk figure no source supplied."""
+    asked = without_patient_risk_figures(without_state_instructions(query) or query) or query
+    risks = RiskNumbers(asked, published=(), chart=())
+    kept = [sentence for sentence in split_sentences(asked) if not risks.unsourced(sentence)]
+    return " ".join(kept) if kept else "this question"
+
+
 def insufficient_answer(
     query: str,
     decision: PolicyDecision,
@@ -58,8 +69,10 @@ def insufficient_answer(
         elif row.status in {"missing", "uncertain", "contradicted"} and row.facet not in missing:
             missing.append(row.facet)
 
-    covered_text = ", ".join(covered) if covered else "none confirmed"
-    missing_text = ", ".join(missing) if missing else "required clinical facets"
+    covered_text = ", ".join(facet_label(name) for name in covered) if covered else "none confirmed"
+    missing_text = (
+        ", ".join(facet_label(name) for name in missing) if missing else "evidence that answers this question"
+    )
     conflict = ""
     if decision.unresolved_critical_conflicts:
         from app.medswin.cds import _caution_drug_name
@@ -94,15 +107,18 @@ def insufficient_answer(
         conflict += f" {sentence}"
     from app.medswin.cds import _evidence_caution_line
 
-    evidence_line = _evidence_caution_line(passages or [], decision, decision.contradictions)
+    evidence_line = _evidence_caution_line(passages or [], decision, decision.contradictions, query=query)
     if evidence_line and evidence_line.lower() not in conflict.lower():
-        sentence = evidence_line if evidence_line.endswith(".") else f"{evidence_line}."
-        conflict += f" {sentence}"
+        from app.medswin.cds import _truncated_caution
+
+        if not _truncated_caution(evidence_line):
+            sentence = evidence_line if evidence_line.endswith((".", "!", "?")) else f"{evidence_line}."
+            conflict += f" {sentence}"
     body = (
         f"The available evidence is insufficient to provide a grounded clinician decision-support "
-        f"answer for the query: {redact_phi_text(query)}. "
-        f"Known/covered facets: {covered_text}. "
-        f"Missing or uncertain evidence: {missing_text}.{conflict} "
+        f"answer for the query: {redact_phi_text(_query_for_abstention(query))}. "
+        f"Evidence found: {covered_text}. "
+        f"Not found, or not certain: {missing_text}.{conflict} "
         "Do not initiate, stop, or change therapy based on this response alone. "
         "Next step: targeted evidence retrieval (e.g., laboratory trend, guideline clause, "
         "or safety monograph) or clinician review of the relevant EMR/guideline source."

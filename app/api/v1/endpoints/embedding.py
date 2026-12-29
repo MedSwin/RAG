@@ -7,7 +7,10 @@ from typing import Annotated, List, Literal
 
 import numpy as np
 import torch
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+
+from app.api.admission import caller_quota
+from app.api.errors import documented
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
@@ -87,10 +90,22 @@ def _local_embed(texts: List[str], normalize: bool) -> tuple[List[List[float]], 
     return array.tolist(), int(embedding_dim)
 
 
-@router.post("/embed", response_model=EmbeddingResponse)
-async def embed_text(request: EmbeddingRequest):
+_QUOTA = documented(
+    429,
+    "This caller has used the per-minute quota; retry after the Retry-After seconds.",
+    headers={"Retry-After": {"schema": {"type": "integer"}, "description": "Seconds to wait"}},
+)
+
+
+@router.post("/embed", response_model=EmbeddingResponse, responses=_QUOTA)
+async def embed_text(request: EmbeddingRequest, http_request: Request):
+    caller = str(getattr(http_request.state, "user_id", "") or (http_request.client.host if http_request.client else "anonymous"))
+    caller_quota.check(caller, "embedding-embed")
     try:
         if settings.CLOUD_MODE:
+            from app.safety.patient_text import start
+
+            await start("openai_compat", None, str(getattr(http_request.state, "org_id", "") or ""))
             vectors = await _cloud_embed([request.text], request.input_type)
             if len(vectors) != 1:
                 raise RuntimeError("Embedding service did not return exactly one vector")
@@ -115,9 +130,15 @@ async def embed_text(request: EmbeddingRequest):
         raise HTTPException(status_code=500, detail="Embedding failed")
 
 
-@router.post("/embed/batch", response_model=BatchEmbeddingResponse)
-async def embed_texts_batch(request: BatchEmbeddingRequest):
+@router.post("/embed/batch", response_model=BatchEmbeddingResponse, responses=_QUOTA)
+async def embed_texts_batch(request: BatchEmbeddingRequest, http_request: Request):
+    caller = str(getattr(http_request.state, "user_id", "") or (http_request.client.host if http_request.client else "anonymous"))
+    caller_quota.check(caller, "embedding-batch")
     try:
+        if settings.CLOUD_MODE:
+            from app.safety.patient_text import start as start_patient_text
+
+            await start_patient_text("openai_compat", None, str(getattr(http_request.state, "org_id", "") or ""))
         all_embeddings: List[List[float]] = []
         dimension = settings.active_embedding_dimension() if settings.CLOUD_MODE else 0
         for start in range(0, len(request.texts), request.batch_size):

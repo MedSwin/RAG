@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
 import time
 from hashlib import sha256
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Set
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.versioning import CONTRACT_VERSION
-from app.api.admission import chat_pool
+from app.api.admission import caller_quota, chat_pool
+from app.api.chat_runs import cancel_run, follow, get_run, start_run
 from app.api.errors import documented
 from app.api.tenant import bind_org, bind_tenant, fhir_id, require_operator
-from app.core import telemetry
+from app.core import progress, telemetry
 from app.core.config import settings
 from app.medswin.audit import audit_event
 from app.medswin.basis import build_basis
@@ -73,6 +76,7 @@ class PipelineChatRequest(BaseModel):
     org_id: str
     session_id: Optional[str] = None
     patient_id: Optional[str] = None
+    run_id: Optional[str] = Field(None, min_length=1, max_length=80)
     constraints: Optional[ChatConstraints] = None
     benchmark: Optional[BenchmarkContext] = None
 
@@ -136,6 +140,14 @@ def _bound_chat(http_request: Request, request: PipelineChatRequest) -> Pipeline
     return request.model_copy(update={"user_id": user_id, "org_id": org_id})
 
 
+async def _bound_patient_chat(http_request: Request, request: PipelineChatRequest) -> PipelineChatRequest:
+    from app.api.tenant import require_care_team
+
+    request = _bound_chat(http_request, request)
+    await require_care_team(http_request, request.patient_id, request.org_id)
+    return request
+
+
 async def _chat(pipeline: PipelineId, request: PipelineChatRequest) -> ChatResponse:
     _assert_benchmark_allowed(request)
     instance = _orchestrator(pipeline)
@@ -188,7 +200,8 @@ _BUSY = documented(
 
 @router.post("/{pipeline}/chat", response_model=ChatResponse, responses=_BUSY)
 async def pipeline_chat(pipeline: PipelineId, request: PipelineChatRequest, http_request: Request):
-    request = _bound_chat(http_request, request)
+    request = await _bound_patient_chat(http_request, request)
+    caller_quota.check(request.user_id, pipeline.value)
     try:
         async with chat_pool.slot(pipeline.value):
             return await _chat(pipeline, request)
@@ -200,6 +213,148 @@ async def pipeline_chat(pipeline: PipelineId, request: PipelineChatRequest, http
             status_code=500,
             detail=f"{pipeline.value} pipeline failed",
         ) from exc
+
+
+_KEEP_ALIVE_S = 15.0
+# The event loop keeps only weak references to tasks, so running streams are held here.
+_stream_tasks: Set[asyncio.Task] = set()
+
+
+def _sse(event: str, data: str) -> str:
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+async def _stream_chat(pipeline: PipelineId, request: PipelineChatRequest) -> AsyncIterator[str]:
+    """Start one chat and return its events. Raises before any event when the pool is full.
+
+    The worker task owns the pool slot, so the slot is given back even when the caller leaves
+    before the first event is read. A numbered run keeps the worker after the caller leaves.
+    """
+    run = start_run(request.run_id, request.user_id, request.org_id, pipeline.value) if request.run_id else None
+    if run and run.task:
+        return follow(run)
+
+    events: asyncio.Queue = asyncio.Queue()
+    admitted: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    def send(event: str, data: Dict[str, Any]) -> None:
+        packed = _sse(event, json.dumps(data, ensure_ascii=False))
+        if run:
+            run.append(packed)
+        else:
+            events.put_nowait(packed)
+
+    def fail(status: int, detail: Any) -> None:
+        send("error", {"detail": detail, "status": status, "retryable": status == 429 or status >= 500})
+
+    async def work() -> None:
+        try:
+            async with chat_pool.slot(pipeline.value):
+                admitted.set_result(None)
+                with progress.listening(send):
+                    progress.status("understanding")
+                    response = await _chat(pipeline, request)
+                final = _sse("final", response.model_dump_json(by_alias=True))
+                if run:
+                    run.append(final)
+                else:
+                    events.put_nowait(final)
+        except asyncio.CancelledError:
+            if run:
+                run.append(_sse("error", json.dumps({"detail": "The answer was stopped.", "status": 499, "retryable": True})))
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if not admitted.done():
+                # Refused before the stream opened, so the caller still gets a normal HTTP status.
+                admitted.set_exception(exc)
+            elif isinstance(exc, HTTPException):
+                fail(exc.status_code, exc.detail)
+            else:
+                logger.error("%s pipeline failed: %s", pipeline.value, exc, exc_info=True)
+                fail(500, f"{pipeline.value} pipeline failed")
+        finally:
+            if run:
+                run.finish()
+            else:
+                events.put_nowait(None)
+
+    task = asyncio.create_task(work())
+    _stream_tasks.add(task)
+    task.add_done_callback(_stream_tasks.discard)
+    if run:
+        run.task = task
+    try:
+        await admitted
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+
+    if run:
+        return follow(run)
+
+    async def read() -> AsyncIterator[str]:
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(events.get(), _KEEP_ALIVE_S)
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                if item is None:
+                    return
+                yield item
+        finally:
+            task.cancel()
+
+    return read()
+
+
+@router.post(
+    "/{pipeline}/chat/stream",
+    response_class=StreamingResponse,
+    responses={
+        **_BUSY,
+        200: {
+            "description": "Server-sent events: status, one checked answer delta, then one final (a ChatResponse) or one error.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+    },
+)
+async def pipeline_chat_stream(pipeline: PipelineId, request: PipelineChatRequest, http_request: Request):
+    request = await _bound_patient_chat(http_request, request)
+    _assert_benchmark_allowed(request)
+    caller_quota.check(request.user_id, f"{pipeline.value}-stream")
+    events = await _stream_chat(pipeline, request)
+    headers = {"X-Accel-Buffering": "no"}
+    if request.run_id:
+        headers["X-Medswin-Run"] = request.run_id
+    return StreamingResponse(events, media_type="text/event-stream", headers=headers)
+
+
+class RunCaller(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: str
+    org_id: str
+
+
+@router.get("/{pipeline}/chat/runs/{run_id}")
+async def pipeline_chat_resume(pipeline: PipelineId, run_id: str, user_id: str, org_id: str, http_request: Request):
+    user_id, org_id = bind_tenant(http_request, user_id, org_id)
+    run = get_run(run_id)
+    if not run or not run.owns(user_id, org_id) or run.pipeline != pipeline.value:
+        raise HTTPException(status_code=404, detail="That answer is no longer available to resume.")
+    return StreamingResponse(follow(run), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+
+@router.post("/{pipeline}/chat/runs/{run_id}/cancel")
+async def pipeline_chat_cancel(pipeline: PipelineId, run_id: str, request: RunCaller, http_request: Request):
+    user_id, org_id = bind_tenant(http_request, request.user_id, request.org_id)
+    run = get_run(run_id)
+    if not run or run.pipeline != pipeline.value:
+        raise HTTPException(status_code=404, detail="That answer is no longer available to resume.")
+    if not cancel_run(run_id, user_id, org_id):
+        raise HTTPException(status_code=404, detail="That answer is no longer available to resume.")
+    return {"cancelled": True, "run_id": run_id}
 
 
 def _failed_compare_arm(pipeline: PipelineId, exc: BaseException) -> ChatResponse:
@@ -265,7 +420,8 @@ async def _compare_arms(ordered: List[PipelineId], request: Any) -> Dict[str, Ch
 
 @router.post("/compare", response_model=CompareResponse, responses=_BUSY)
 async def pipeline_compare(request: CompareRequest, http_request: Request):
-    request = _bound_chat(http_request, request)
+    request = await _bound_patient_chat(http_request, request)
+    caller_quota.check(request.user_id, "compare")
     requested = list(dict.fromkeys(request.pipelines))
     if not requested:
         raise HTTPException(status_code=400, detail="At least one pipeline is required")

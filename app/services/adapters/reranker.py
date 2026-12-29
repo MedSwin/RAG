@@ -139,10 +139,11 @@ class RerankerClient:
         """Rerank passages for a query."""
         if not passages:
             return []
+        from app.safety.patient_text import patient_text_for_model
         from app.services.medswin.governance import lead_with_caution, redact_phi_text
 
-        query = redact_phi_text(query or "")
-        passages = [lead_with_caution(redact_phi_text(text or "")) for text in passages]
+        query = redact_phi_text(patient_text_for_model(query or ""))
+        passages = [lead_with_caution(redact_phi_text(patient_text_for_model(text or ""))) for text in passages]
         if self.provider == "bedrock":
             return await self._rerank_bedrock(query, passages)
         if self._wants_inprocess_local():

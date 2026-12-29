@@ -31,15 +31,48 @@ def test_ledger_and_citation_keep_a_zero_calibrated_score():
     assert build_citation(passage)["calibrated_relevance"] == 0.0
 
 
-def test_a_later_zero_calibration_replaces_the_earlier_score():
+def test_a_later_zero_calibration_does_not_erase_a_stronger_earlier_score():
     from app.medswin.orchestrator import merge_candidate_scores
 
     existing = _passage(calibrated_score=0.8, rerank_score=0.8, dense_score=0.4)
     incoming = _passage(calibrated_score=0.0, rerank_score=0.0)
     merge_candidate_scores(existing, incoming)
-    assert existing.calibrated_score == 0.0
-    assert existing.rerank_score == 0.0
+    assert existing.calibrated_score == 0.8
+    assert existing.rerank_score == 0.8
     assert existing.dense_score == 0.4
+
+
+def test_packing_keeps_a_named_passage_below_inclusion_when_another_hit_is_strong():
+    from app.scoring.utility import select_bundle
+
+    strong = _passage(chunk_id="unnamed", calibrated_score=0.90, rerank_score=0.90, fusion_score=0.90)
+    strong.text = "Anticoagulation reduces stroke in atrial fibrillation."
+    named = _passage(chunk_id="named", calibrated_score=0.50, rerank_score=0.50, fusion_score=0.50)
+    named.text = "Apixaban is used in atrial fibrillation."
+    selected = select_bundle([strong, named])
+    assert {p.chunk_id for p in selected} >= {"unnamed", "named"}
+
+
+def test_a_later_weaker_rerank_keeps_a_passage_that_already_cleared_inclusion():
+    from app.medswin.orchestrator import merge_candidate_scores
+    from app.scoring.utility import select_bundle
+
+    existing = _passage(chunk_id="philadelphia", calibrated_score=0.70, rerank_score=0.70, fusion_score=0.70)
+    incoming = _passage(chunk_id="philadelphia", calibrated_score=0.48, rerank_score=0.48, fusion_score=0.48)
+    merge_candidate_scores(existing, incoming)
+    selected = select_bundle([existing])
+    assert existing.calibrated_score == 0.70
+    assert [p.chunk_id for p in selected] == ["philadelphia"]
+
+
+def test_a_later_stronger_rerank_updates_the_score():
+    from app.medswin.orchestrator import merge_candidate_scores
+
+    existing = _passage(calibrated_score=0.40, rerank_score=0.40)
+    incoming = _passage(calibrated_score=0.72, rerank_score=0.72)
+    merge_candidate_scores(existing, incoming)
+    assert existing.calibrated_score == 0.72
+    assert existing.rerank_score == 0.72
 
 
 def test_a_zero_claim_confidence_stays_zero():
@@ -89,3 +122,13 @@ def test_malformed_claim_confidence_and_synthesis_fields_do_not_crash():
     assert provenance.cited_chunk_ids == ["c1"]
     assert provenance.rejected_chunk_ids == ["fake"]
     assert "- Check renal function." in rendered
+
+    repeated, repeated_provenance = SynthesisAgent(None)._render(
+        {
+            "answer": "Guideline supports review.",
+            "evidence_used": ["c1", "c1"],
+        },
+        bundle,
+    )
+    assert repeated_provenance.cited_chunk_ids == ["c1"]
+    assert repeated.count("- c1:") == 1

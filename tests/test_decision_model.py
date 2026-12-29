@@ -192,7 +192,6 @@ def test_a_rewrite_that_still_contradicts_the_decision_is_withheld(decision_on, 
     [
         ("not json", "no_rewrite"),
         (json.dumps({"answer": "Insufficient evidence", "insufficient_evidence": True}), "rewrite_abstained"),
-        (_reply("Lithium was studied in ALS [lit-1]."), "no_verdict_stated"),
     ],
 )
 def test_a_failed_repair_says_why(decision_on, monkeypatch, rewrite, failure):
@@ -200,6 +199,19 @@ def test_a_failed_repair_says_why(decision_on, monkeypatch, rewrite, failure):
     client = Replies(_reply("Yes. Lithium slowed ALS progression [lit-1]."), rewrite)
     _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
     assert artifact.abstained and artifact.decision_check["repair_failure"] == failure
+
+
+def test_a_grounded_rewrite_that_omits_yes_or_no_keeps_the_decided_verdict(decision_on, monkeypatch):
+    _decided_no(monkeypatch)
+    client = Replies(
+        _reply("Yes. Lithium slowed ALS progression [lit-1]."),
+        _reply("Lithium was studied in ALS [lit-1]."),
+    )
+    _, _, artifact = asyncio.run(SynthesisAgent(client).synthesize_with_artifact("Is lithium effective for ALS?", _bundle(), benchmark=True))
+    assert not artifact.abstained
+    assert artifact.content.startswith("No.")
+    assert "Lithium was studied in ALS" in artifact.content
+    assert artifact.decision_check["repair"] == "repaired"
 
 
 def test_an_agreeing_answer_is_not_asked_twice(decision_on, monkeypatch):

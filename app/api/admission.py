@@ -8,8 +8,10 @@ await between them, so no other request can interleave on the event loop.
 
 from __future__ import annotations
 
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Callable
+from typing import AsyncIterator, Callable, Deque, Dict
 
 from fastapi import HTTPException
 
@@ -68,4 +70,37 @@ differential_pool = AdmissionPool(
     busy_detail="Too many differentials are running. Retry shortly.",
 )
 
-__all__ = ["AdmissionPool", "chat_pool", "differential_pool"]
+
+class CallerQuota:
+    """Per-caller sliding window. A full window answers 429 with Retry-After."""
+
+    def __init__(self) -> None:
+        self._hits: Dict[str, Deque[float]] = defaultdict(deque)
+
+    def reset(self) -> None:
+        self._hits.clear()
+
+    def check(self, caller: str, route: str) -> None:
+        from app.core.config import settings
+
+        limit = int(settings.CHAT_PER_CALLER_PER_MINUTE or 0)
+        if limit <= 0:
+            return
+        now = time.monotonic()
+        hits = self._hits[caller or "anonymous"]
+        while hits and now - hits[0] >= 60:
+            hits.popleft()
+        if len(hits) >= limit:
+            retry_after = max(1, int(60 - (now - hits[0])))
+            telemetry.record(route, "refused", "quota", 0.0)
+            raise HTTPException(
+                status_code=429,
+                detail="This caller has asked too many questions. Retry shortly.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        hits.append(now)
+
+
+caller_quota = CallerQuota()
+
+__all__ = ["AdmissionPool", "CallerQuota", "caller_quota", "chat_pool", "differential_pool"]

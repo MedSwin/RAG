@@ -75,7 +75,7 @@ def _download_url(url: str, dest: Path) -> None:
         headers={"User-Agent": "Mozilla/5.0 (compatible; MedSwin-Eval/2.0)"},
     )
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(request) as response, dest.open("wb") as handle:
+    with urllib.request.urlopen(request, timeout=120) as response, dest.open("wb") as handle:
         shutil.copyfileobj(response, handle)
 
 

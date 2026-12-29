@@ -317,10 +317,37 @@ def select_bundle(
     """Greedy max marginal utility per token under budget."""
     if not candidates:
         return []
-    candidates = [
+    included = [
         candidate
         for candidate in candidates
         if candidate.calibrated_score is not None and float(candidate.calibrated_score) >= settings.SUFF_T_INCLUSION
+    ]
+    # ADR 0008: a named passage below inclusion can still support a limited answer.
+    # Keep those passages even when another hit already clears 0.55. A 0.10 mention stays out.
+    included_ids = {candidate.chunk_id for candidate in included}
+    supporting = [
+        candidate
+        for candidate in candidates
+        if candidate.chunk_id not in included_ids
+        and (
+            (
+                candidate.calibrated_score is not None
+                and float(candidate.calibrated_score) >= 0.50
+            )
+            or (
+                candidate.calibrated_score is None
+                and (candidate.fusion_score is not None or candidate.dense_score is not None)
+            )
+        )
+    ]
+    # When nothing clears inclusion the gate may still answer as limited (ADR 0008).
+    # Pack those passages rather than handing synthesis an empty bundle.
+    candidates = (included + supporting) or [
+        candidate
+        for candidate in candidates
+        if candidate.calibrated_score is not None
+        or candidate.fusion_score is not None
+        or candidate.dense_score is not None
     ]
     if not candidates:
         return []

@@ -13,7 +13,8 @@ from app.schemas.enums import EvidencePolarity
 from app.schemas.evidence import CandidatePassage, EvidenceClaim
 from app.schemas.facets import ClinicalFacet
 from app.services.adapters.llm import LLMClient
-from app.services.medswin.governance import lead_with_caution, redact_phi_text
+from app.safety.patient_text import passage_for_model
+from app.services.medswin.governance import lead_with_caution
 from app.services.prompts.structured import _is_schema_fragment, extract_json_object, schema_instruction
 from app.scoring.calibrate import first_present
 from app.scoring.hierarchy import evidence_grade_from_metadata
@@ -226,7 +227,7 @@ def passage_context(passages: List[CandidatePassage], limit: int = 12) -> str:
         if len(parts) >= configured_limit and not (compact and caution):
             break
         header = f"[{passage.chunk_id}|{passage.source_type.value}|doc={passage.doc_id}]"
-        redacted = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))
+        redacted = quote_untrusted(lead_with_caution(passage_for_model(passage)))
         body = redacted[:configured_chars]
         candidate = (header, body, caution)
         if total_cap is None or len(_render(parts + [candidate])) <= total_cap:

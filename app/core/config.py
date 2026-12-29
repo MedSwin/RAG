@@ -110,9 +110,11 @@ class Settings(BaseSettings):
     SYSTEM_EVAL_NLI_PATH: str = "./models/system-eval-nli"
 
     # Service timeouts
-    LLM_TIMEOUT_S: int = 60
+    # Hosted FreeRouter synthesis plus the decision check has exceeded 60 s on a live streamed
+    # answer. 180 s covers that wait; the chat deadline remains CHAT_DEADLINE_S.
+    LLM_TIMEOUT_S: int = 180
     # The local 7B decodes about 11 tokens a second on MPS and serves one request at a time, so a
-    # 384-token answer queued behind another takes about 70 s. Hosted models keep LLM_TIMEOUT_S.
+    # 384-token answer queued behind another takes about 70 s.
     MEDSWIN_LLM_TIMEOUT_S: int = 180
     # Each chat or CDS request ends within this many seconds, in an answer or a typed abstention
     # (agentic audit M5). Two-stage answers on the 7B ran at a 95th percentile of about 110 s; the
@@ -180,6 +182,9 @@ class Settings(BaseSettings):
     # Assumption: 4 two-stage answers at about 40 s each on the local 7B finish well inside
     # CHAT_DEADLINE_S. The evaluation harness raises it and sets its own --workers.
     CHAT_MAX_CONCURRENCY: int = 4
+    # One caller may start this many chat, stream, compare, differential or CDS evidence
+    # requests in a minute. 0 turns the quota off. The evaluation harness raises it.
+    CHAT_PER_CALLER_PER_MINUTE: int = 20
     # A passage below this reranker probability is left out of a differential's evidence: one weak
     # finding query (a history item) put an unrelated abstract first and the 7B led with it.
     DIFFERENTIAL_MIN_PASSAGE_SCORE: float = 0.5

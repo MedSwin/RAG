@@ -16,6 +16,7 @@ The output is clinician decision support. It never states a final diagnosis.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -29,8 +30,10 @@ from app.agents.base import prioritize_passages
 from app.core.config import settings
 from app.retrieval.lexical import LexicalRetriever
 from app.medswin.topical import key_terms, term_coverage, topical_coverage, topical_facet
+from app.safety import patient_text
 from app.safety.grounding import GroundingChecker, split_sentences
 from app.safety.redflags import REVIEWED, check_red_flags, merge_alerts
+from app.safety.risk_numbers import RiskNumbers
 from app.schemas.traces import AuditTrace, ToolCall
 from app.services.medswin.governance import redact_phi_text
 from app.services.prompts import differential as prompt
@@ -105,6 +108,25 @@ def _strings(value: Any) -> List[str]:
     return []
 
 
+def coverage_passages(passages: Sequence[Any]) -> List[Any]:
+    """Score differential coverage from the reranker when it ran, otherwise from fusion or dense.
+
+    Chat inclusion still uses the calibrated score only. A rerank miss must not hide a
+    differential whose passages already name the findings.
+    """
+    scored = []
+    for passage in passages:
+        if getattr(passage, "calibrated_score", None) is None:
+            fallback = getattr(passage, "fusion_score", None)
+            if fallback is None:
+                fallback = getattr(passage, "dense_score", None)
+            if fallback is not None and hasattr(passage, "model_copy"):
+                scored.append(passage.model_copy(update={"calibrated_score": float(fallback)}))
+                continue
+        scored.append(passage)
+    return scored
+
+
 def presentation_facet(presentation: str, findings: Optional[Sequence[str]] = None):
     """The topical facet for a case.
 
@@ -146,15 +168,22 @@ def build_items(
 ) -> Dict[str, List[DifferentialItem]]:
     """Turn the model's JSON into checked items. Pure, so it can be tested without a model.
 
-    Three deterministic checks, none of which asks a literature passage to entail patient-specific
+    Four deterministic checks, none of which asks a literature passage to entail patient-specific
     reasoning (it cannot):
     * a citation stays only if the passage is about the diagnosis it is cited for;
     * a finding stays only if its terms appear in the case text;
     * a rationale sentence is removed if it names a number or drug that neither the case nor the
-      evidence contains.
+      evidence contains;
+    * so is one that gives a probability or risk no source supplies (risk_numbers.py).
     """
-    checker = GroundingChecker(list(passages_by_id.values()), context_texts)
     case_text = " ".join(context_texts)
+    from app.safety.risk_scores import computed_score_context
+
+    checker = GroundingChecker(
+        list(passages_by_id.values()),
+        [*context_texts, *computed_score_context(case_text)],
+    )
+    risks = RiskNumbers(case_text, passages_by_id.values(), chart=[case_text])
     tiers: Dict[str, List[DifferentialItem]] = {"most_likely": [], "expanded": [], "cant_miss": []}
     for tier in tiers:
         entries = _flatten(raw.get(tier) or [])
@@ -167,7 +196,7 @@ def build_items(
             kept, removed = [], 0
             for sentence in split_sentences(str(entry.get("rationale") or "")):
                 numbers, drugs = checker.unsupported(sentence)
-                if numbers or drugs:
+                if numbers or drugs or risks.unsourced(sentence):
                     removed += 1
                     continue
                 kept.append(sentence)
@@ -259,50 +288,66 @@ class DifferentialService:
         )
         response = DifferentialResponse(trace_id=trace_id, red_flag_alerts=alerts)
         tiers: Dict[str, List[DifferentialItem]] = {"most_likely": [], "expanded": [], "cant_miss": []}
+        budget = float(settings.CHAT_DEADLINE_S or 0)
         try:
-            t = time.perf_counter()
-            representation, findings, candidates = await self._represent(presentation)
-            response.timing_ms["represent"] = round((time.perf_counter() - t) * 1000.0, 1)
-            # Evidence is fetched for each hypothesis, the way i-MedRAG and MAI-DxO iterate, and for
-            # the leading findings, so each candidate is ranked against passages about it.
-            queries = list(dict.fromkeys(candidates[:5] + findings[:2])) or [representation]
-            t = time.perf_counter()
-            passages = await self._gather(queries, presentation, org_id, patient_id, trace, findings)
-            response.timing_ms["retrieve"] = round((time.perf_counter() - t) * 1000.0, 1)
-            strength_basis = sorted(passages, key=lambda p: -(p.calibrated_score or 0.0))
-            # The differential lists hypotheses, each tied to a cited passage. It does not recommend
-            # treatment, so unresolved "caution" conflicts between literature passages (the clinical
-            # gate's veto) do not apply. What matters is whether the evidence is on topic.
-            strength = topical_coverage(
-                presentation_facet(presentation).model_copy(update={"keywords": []}),
-                strength_basis,
-                settings.SUFF_T_INCLUSION,
-            )
-            response.gate = {
-                "topical_probability": round(strength.coverage_probability, 3),
-                "threshold": strength.threshold,
-                "search_queries": queries,
-                "representation": representation,
-                "top_scores": [round(p.calibrated_score or 0.0, 3) for p in strength_basis[:5]],
-            }
-            if strength.status != "satisfied":
-                response.abstained = True
-                response.reason = INSUFFICIENT
-                response.generator_profile = None
-            else:
+            async with asyncio.timeout(budget if budget > 0 else None):
+                await patient_text.start(
+                    getattr(self.o.supervisor, "backend", ""), patient_id, org_id, getattr(self.o, "chunk_repo", None)
+                )
+                presentation = patient_text.patient_text_for_model(presentation)
                 t = time.perf_counter()
-                tiers, raw_extra = await self._generate(presentation, passages, response, degraded)
-                response.timing_ms["generate"] = round((time.perf_counter() - t) * 1000.0, 1)
-                response.next_best_tests = raw_extra.get("next_best_tests", [])
-                response.missing_information = raw_extra.get("missing_information", [])
-                if not any(tiers.values()):
+                representation, findings, candidates = await self._represent(presentation)
+                response.timing_ms["represent"] = round((time.perf_counter() - t) * 1000.0, 1)
+                # Evidence is fetched for each hypothesis, the way i-MedRAG and MAI-DxO iterate, and for
+                # the leading findings, so each candidate is ranked against passages about it.
+                queries = list(dict.fromkeys(candidates[:5] + findings[:2])) or [representation]
+                t = time.perf_counter()
+                passages = await self._gather(queries, presentation, org_id, patient_id, trace, findings)
+                response.timing_ms["retrieve"] = round((time.perf_counter() - t) * 1000.0, 1)
+                strength_basis = coverage_passages(
+                    sorted(passages, key=lambda p: -(p.calibrated_score or p.fusion_score or p.dense_score or 0.0))
+                )
+                # The differential lists hypotheses, each tied to a cited passage. It does not recommend
+                # treatment, so unresolved "caution" conflicts between literature passages (the clinical
+                # gate's veto) do not apply. What matters is whether the evidence is on topic.
+                # Named findings decide the topic when the model supplied them. Without findings the
+                # facet has no terms and the decision rests on the reranker's score.
+                strength = topical_coverage(
+                    presentation_facet(presentation, findings),
+                    strength_basis,
+                    settings.SUFF_T_INCLUSION,
+                )
+                response.gate = {
+                    "topical_probability": round(strength.coverage_probability, 3),
+                    "threshold": strength.threshold,
+                    "search_queries": queries,
+                    "representation": representation,
+                    "top_scores": [round(p.calibrated_score or 0.0, 3) for p in strength_basis[:5]],
+                }
+                if strength.status != "satisfied":
                     response.abstained = True
-                    response.reason = "The model did not return a usable differential."
+                    response.reason = INSUFFICIENT
+                    response.generator_profile = None
+                else:
+                    t = time.perf_counter()
+                    tiers, raw_extra = await self._generate(presentation, passages, response, degraded)
+                    response.timing_ms["generate"] = round((time.perf_counter() - t) * 1000.0, 1)
+                    response.next_best_tests = raw_extra.get("next_best_tests", [])
+                    response.missing_information = raw_extra.get("missing_information", [])
+                    if not any(tiers.values()):
+                        response.abstained = True
+                        response.reason = "The model did not return a usable differential."
         except Exception as exc:  # noqa: BLE001 - the checklist must still reach the clinician
-            logger.error("Differential failed: %s", exc, exc_info=True)
+            timed_out = isinstance(exc, TimeoutError) and budget > 0
+            if timed_out:
+                logger.warning("Differential %s passed its %.0f s budget; ending it in an abstention", trace_id, budget)
+                degraded["deadline"] = True
+                response.reason = "The differential did not finish within the time allowed."
+            else:
+                logger.error("Differential failed: %s", exc, exc_info=True)
+                response.reason = "The differential could not be generated."
             degraded["differential"] = True
             response.abstained = True
-            response.reason = "The differential could not be generated."
         add_checklist(tiers, alerts)
         response.most_likely, response.expanded, response.cant_miss = tiers["most_likely"], tiers["expanded"], tiers["cant_miss"]
         response.degraded_mode = degraded
@@ -424,7 +469,7 @@ class DifferentialService:
         if local:
             # Measured on TREC-CDS: the 7B's compact differential has weak citations and findings.
             degraded["local_model_low_reliability"] = True
-        by_id = {p.chunk_id: (p.text or "")[:chars] for p in shown}
+        by_id = {p.chunk_id: patient_text.passage_for_model(p)[:chars] for p in shown}
         evidence = "\n\n".join(f"[{cid}] {text}" for cid, text in by_id.items())
         user = (
             f"Case:\n{presentation}\n\nEvidence:\n{evidence}\n\n"

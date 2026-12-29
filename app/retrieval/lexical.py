@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -193,7 +194,10 @@ class LexicalRetriever:
     def _bm25_tokens(text: str) -> List[str]:
         """Tokenise a query or a passage. A sentence period stays off the word."""
         tokens = []
-        for match in _FTS_TOKEN_RE.finditer((text or "").lower()):
+        folded = "".join(
+            ch for ch in unicodedata.normalize("NFKD", text or "") if not unicodedata.combining(ch)
+        )
+        for match in _FTS_TOKEN_RE.finditer(folded.lower()):
             term = match.group(0)
             if not re.fullmatch(r"\d+(?:\.\d+)?", term):
                 term = term.strip("._/+-")
@@ -259,7 +263,15 @@ class LexicalRetriever:
                 merged[-1] = (merged[-1][0], max(merged[-1][1], end))
             else:
                 merged.append((begin, end))
-        return " ".join(" ".join(words[begin:end]) for begin, end in merged)
+        clipped = " ".join(" ".join(words[begin:end]) for begin, end in merged)
+        # A clip that starts mid-sentence, or ends on a comma or a dangling word, is not readable.
+        if clipped and (
+            clipped[:1].islower()
+            or clipped.rstrip().endswith(",")
+            or re.search(r"\b(?:for|to|a|an|the|of|and|or)$", clipped.rstrip("."), re.I)
+        ):
+            return " ".join(words)
+        return clipped
 
     @staticmethod
     def _caution_sentences(context: str) -> List[str]:
@@ -315,7 +327,9 @@ class LexicalRetriever:
     @staticmethod
     def focus_query(query: str) -> str:
         """Question plus caution sentences. History filler stays out of the embedding."""
-        raw = query or ""
+        from app.safety.risk_numbers import without_state_instructions
+
+        raw = without_state_instructions(query or "") or (query or "")
         marker = "patient retrieval context:"
         index = raw.lower().find(marker)
         if index < 0:
@@ -620,6 +634,9 @@ class LexicalRetriever:
         constraints: Optional[Dict[str, Any]] = None,
     ) -> List[CandidatePassage]:
         self.last_error = None
+        from app.safety.risk_numbers import without_state_instructions
+
+        query = without_state_instructions(query) or query
         try:
             full_corpus = await self._fts_candidates(
                 query, org_id, k, source_type_filter, patient_id, constraints

@@ -10,6 +10,20 @@ from app.core.config import settings
 from app.main import app
 
 
+def test_retrieval_and_embedding_share_the_caller_quota(monkeypatch):
+    from app.api.admission import caller_quota
+
+    monkeypatch.setattr(settings, "CHAT_PER_CALLER_PER_MINUTE", 1)
+    caller_quota.reset()
+    client = TestClient(app)
+    first = client.post("/api/v1/embedding/embed", json={"text": "metformin"})
+    second = client.post("/api/v1/embedding/embed", json={"text": "metformin"})
+    assert first.status_code != 429
+    assert second.status_code == 429
+    assert second.headers.get("retry-after")
+    caller_quota.reset()
+
+
 def test_a_full_chat_pool_answers_429_with_retry_after(monkeypatch):
     monkeypatch.setattr(settings, "CHAT_MAX_CONCURRENCY", 2)
     called = []
@@ -74,3 +88,26 @@ def test_the_cds_evidence_service_shares_the_pool(monkeypatch):
     finally:
         app.dependency_overrides.clear()
     assert resp.status_code == 429
+
+
+def test_one_caller_cannot_exceed_the_per_minute_chat_quota(monkeypatch):
+    monkeypatch.setattr(settings, "CHAT_PER_CALLER_PER_MINUTE", 2)
+    monkeypatch.setattr(settings, "CHAT_MAX_CONCURRENCY", 8)
+
+    async def fake_chat(pipeline, request):
+        return pipelines._failed_compare_arm(pipeline, RuntimeError("stub"))
+
+    monkeypatch.setattr(pipelines, "_chat", fake_chat)
+    from app.api.admission import caller_quota
+
+    caller_quota.reset()
+    client = TestClient(app)
+    body = {"query": "Is metformin first-line?", "user_id": "quota-user", "org_id": "o"}
+    assert client.post("/api/v1/pipelines/two-stage/chat", json=body).status_code == 200
+    assert client.post("/api/v1/pipelines/two-stage/chat", json=body).status_code == 200
+    blocked = client.post("/api/v1/pipelines/two-stage/chat", json=body)
+    assert blocked.status_code == 429
+    assert blocked.headers["retry-after"]
+    other = {"query": "Is metformin first-line?", "user_id": "other-user", "org_id": "o"}
+    assert client.post("/api/v1/pipelines/two-stage/chat", json=other).status_code == 200
+    caller_quota.reset()

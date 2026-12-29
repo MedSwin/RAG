@@ -162,9 +162,13 @@ class EmbeddingClient:
         """
         if not texts:
             return []
+        from app.safety.patient_text import patient_text_for_model
         from app.services.medswin.governance import lead_with_caution, redact_phi_text
 
-        texts = [lead_with_caution(redact_phi_text(text or "")) for text in texts]
+        texts = [
+            lead_with_caution(redact_phi_text(patient_text_for_model(text or "")))
+            for text in texts
+        ]
         if self.protocol == "bedrock":
             return await self._embed_bedrock(texts, input_type)
         if settings.CLOUD_MODE and input_type is None:

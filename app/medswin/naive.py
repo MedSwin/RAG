@@ -10,6 +10,7 @@ generator.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -20,9 +21,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from app.agents.base import prioritize_passages
+from app.core import progress
 from app.core.config import settings
 from app.core.database import get_database
 from app.medswin.ledger import build_retrieval_ledger
+from app.medswin.orchestrator import with_prior_turns
+from app.safety import patient_text
+from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores, computed_score_context
 from app.services.medswin.governance import ensure_cds_language, lead_with_caution, redact_phi_text, redact_public_chat
 from app.repositories.sessions import SessionRepository
 from app.repositories.traces import TraceRepository
@@ -48,6 +53,7 @@ from app.services.adapters.llm import LLMClient
 from app.services.medswin.governance import build_citation
 from app.services.prompts.benchmark import normalise_exact_answer
 from app.services.prompts.structured import extract_json_object
+from app.safety.risk_numbers import RiskNumbers, filter_plain_answer
 from app.safety.untrusted import quote_untrusted
 
 logger = logging.getLogger(__name__)
@@ -260,146 +266,190 @@ class NaiveRAGOrchestrator:
         )
         trace.degraded_mode.update(session_state)
         query = redact_phi_text(query)
+        budget = float(settings.CHAT_DEADLINE_S or 0)
 
         try:
-            embed_started = time.perf_counter()
-            embeddings = await self.embedding_client.embed([query])
-            embed_ms = (time.perf_counter() - embed_started) * 1000.0
-            query_embedding = embeddings[0] if embeddings else None
-            if query_embedding is None:
-                raise RuntimeError("Embedding service returned no vector for the query")
+            async with asyncio.timeout(budget if budget > 0 else None):
+                await patient_text.start(getattr(self.llm, "backend", ""), patient_id, org_id)
+                query = patient_text.patient_text_for_model(query)
+                try:
+                    prior_traces = await self.trace_repo.get_by_session_id(session_id, org_id, user_id, limit=6)
+                except Exception as exc:  # noqa: BLE001 - a missing history must not block the question
+                    logger.warning("Conversation history unavailable: %s", type(exc).__name__)
+                    prior_traces = []
+                prior = [
+                    (str(item.get("query") or ""), str(item.get("final_answer") or item.get("answer") or ""))
+                    for item in reversed(prior_traces or [])
+                    if isinstance(item, dict)
+                ]
+                query = with_prior_turns(query, prior)
+                progress.status("searching")
+                embed_started = time.perf_counter()
+                from app.safety.risk_numbers import without_state_instructions
 
-            retrieve_started = time.perf_counter()
-            ranking_depth = max(k, min(int(constraints.get("ranking_depth", 20)), settings.MAX_TOP_K))
-            passages, backend, retrieval_trace = await self._retrieve(
-                query_embedding, org_id, ranking_depth, patient_id, constraints
-            )
-            retrieve_ms = (time.perf_counter() - retrieve_started) * 1000.0
-            trace.retrieval_traces.append(retrieval_trace)
-            trace.retrieval_backend = backend
-            trace.tool_calls.append(
-                ToolCall(
-                    tool_name="retrieval.naive_dense",
-                    parameters={"top_k": ranking_depth, "generation_top_k": k, "backend": backend},
-                    result={"count": len(passages)},
-                )
-            )
+                embeddings = await self.embedding_client.embed([without_state_instructions(query) or query])
+                embed_ms = (time.perf_counter() - embed_started) * 1000.0
+                query_embedding = embeddings[0] if embeddings else None
+                if query_embedding is None:
+                    raise RuntimeError("Embedding service returned no vector for the query")
 
-            diagnosis = await self._diagnose_corpus(org_id, patient_id, constraints)
-            if not passages and self._is_infrastructure_gap(diagnosis, backend):
-                note = self._infrastructure_answer(backend, diagnosis)
-                degraded = {"no_embeddings": True} if diagnosis.get("embedded_count") == 0 else {"empty_index": True}
-                decision = PolicyDecision(
-                    passed=False,
-                    action=PolicyAction.INSUFFICIENT_EVIDENCE,
-                    reason=note,
-                    missing_facets=["retrieved_evidence"],
+                retrieve_started = time.perf_counter()
+                ranking_depth = max(k, min(int(constraints.get("ranking_depth", 20)), settings.MAX_TOP_K))
+                passages, backend, retrieval_trace = await self._retrieve(
+                    query_embedding, org_id, ranking_depth, patient_id, constraints
                 )
+                retrieve_ms = (time.perf_counter() - retrieve_started) * 1000.0
+                trace.retrieval_traces.append(retrieval_trace)
+                trace.retrieval_backend = backend
+                trace.tool_calls.append(
+                    ToolCall(
+                        tool_name="retrieval.naive_dense",
+                        parameters={"top_k": ranking_depth, "generation_top_k": k, "backend": backend},
+                        result={"count": len(passages)},
+                    )
+                )
+
+                diagnosis = await self._diagnose_corpus(org_id, patient_id, constraints)
+                if not passages and self._is_infrastructure_gap(diagnosis, backend):
+                    note = self._infrastructure_answer(backend, diagnosis)
+                    degraded = {"no_embeddings": True} if diagnosis.get("embedded_count") == 0 else {"empty_index": True}
+                    decision = PolicyDecision(
+                        passed=False,
+                        action=PolicyAction.INSUFFICIENT_EVIDENCE,
+                        reason=note,
+                        missing_facets=["retrieved_evidence"],
+                    )
+                    return await self._respond(
+                        trace,
+                        org_id,
+                        passages=[], ranked_passages=[],
+                        backend=backend,
+                        answer=note,
+                        notes=note,
+                        started=started,
+                        embed_ms=embed_ms,
+                        retrieve_ms=retrieve_ms,
+                        generate_ms=0.0,
+                        degraded=degraded,
+                        decision=decision,
+                        abstained=True,
+                    )
+                if not passages:
+                    reason = "Naive RAG retrieved no passages, so it did not call the generator."
+                    decision = PolicyDecision(
+                        passed=False,
+                        action=PolicyAction.INSUFFICIENT_EVIDENCE,
+                        reason=reason,
+                        missing_facets=["retrieved_evidence"],
+                    )
+                    from app.medswin.abstain import insufficient_answer
+
+                    return await self._respond(
+                        trace,
+                        org_id,
+                        passages=[],
+                        ranked_passages=[],
+                        backend=backend,
+                        answer=str(
+                            attach_computed_score(
+                                {"answer": insufficient_answer(query, decision), "insufficient_evidence": True},
+                                query,
+                                chart_texts_for_scores(query, []),
+                            ).get("answer")
+                            or insufficient_answer(query, decision)
+                        ),
+                        notes=reason,
+                        started=started,
+                        embed_ms=embed_ms,
+                        retrieve_ms=retrieve_ms,
+                        generate_ms=0.0,
+                        degraded={"empty_retrieval": True},
+                        decision=decision,
+                        abstained=True,
+                    )
+
+                local_2k = getattr(self.llm, "backend", "") in {"medswin_local", "local_http"}
+                effective_char_ceiling = (
+                    min(settings.NAIVE_MAX_CONTEXT_CHARS, 2800) if local_2k else settings.NAIVE_MAX_CONTEXT_CHARS
+                )
+                effective_token_budget = min(settings.TOKEN_BUDGET_B, 950) if local_2k else settings.TOKEN_BUDGET_B
+                packed = _truncate_context(
+                    passages[:k],
+                    effective_char_ceiling,
+                    effective_token_budget,
+                )
+                packed_tokens = sum(token_count(passage) for passage in packed)
+                trace.tool_calls.append(
+                    ToolCall(
+                        tool_name="packing.naive",
+                        parameters={
+                            "token_budget": effective_token_budget,
+                            "char_ceiling": effective_char_ceiling,
+                        },
+                        result={
+                            "retrieved_passages": len(passages),
+                            "packed_passages": len(packed),
+                            "packed_tokens": packed_tokens,
+                        },
+                    )
+                )
+                progress.status("writing")
+                generate_started = time.perf_counter()
+                answer, benchmark_artifact = await self._generate(query, packed, benchmark=benchmark)
+                generate_ms = (time.perf_counter() - generate_started) * 1000.0
+                from app.medswin.orchestrator import medication_alert_lines, run_medication_check
+
+                chart_texts = [p.text or "" for p in packed if p.source_type == SourceType.EMR]
+                check = run_medication_check(query, f"{query}\n{answer}", chart_texts)
+                lines = medication_alert_lines(check)
+                if lines:
+                    answer = "\n".join(lines) + "\n\n" + answer
+                trace.medication_safety = check.as_dict()
                 return await self._respond(
                     trace,
                     org_id,
-                    passages=[], ranked_passages=[],
+                    passages=packed,
+                    ranked_passages=passages,
                     backend=backend,
-                    answer=note,
-                    notes=note,
+                    answer=answer,
+                    notes=NAIVE_POLICY_REASON,
                     started=started,
                     embed_ms=embed_ms,
                     retrieve_ms=retrieve_ms,
-                    generate_ms=0.0,
-                    degraded=degraded,
-                    decision=decision,
-                    abstained=True,
+                    generate_ms=generate_ms,
+                    benchmark_artifact=benchmark_artifact,
                 )
-            if not passages:
-                reason = "Naive RAG retrieved no passages, so it did not call the generator."
-                decision = PolicyDecision(
-                    passed=False,
-                    action=PolicyAction.INSUFFICIENT_EVIDENCE,
-                    reason=reason,
-                    missing_facets=["retrieved_evidence"],
-                )
-                from app.medswin.abstain import insufficient_answer
-
-                return await self._respond(
-                    trace,
-                    org_id,
-                    passages=[],
-                    ranked_passages=[],
-                    backend=backend,
-                    answer=insufficient_answer(query, decision),
-                    notes=reason,
-                    started=started,
-                    embed_ms=embed_ms,
-                    retrieve_ms=retrieve_ms,
-                    generate_ms=0.0,
-                    degraded={"empty_retrieval": True},
-                    decision=decision,
-                    abstained=True,
-                )
-
-            local_2k = getattr(self.llm, "backend", "") in {"medswin_local", "local_http"}
-            effective_char_ceiling = (
-                min(settings.NAIVE_MAX_CONTEXT_CHARS, 2800) if local_2k else settings.NAIVE_MAX_CONTEXT_CHARS
-            )
-            effective_token_budget = min(settings.TOKEN_BUDGET_B, 950) if local_2k else settings.TOKEN_BUDGET_B
-            packed = _truncate_context(
-                passages[:k],
-                effective_char_ceiling,
-                effective_token_budget,
-            )
-            packed_tokens = sum(token_count(passage) for passage in packed)
-            trace.tool_calls.append(
-                ToolCall(
-                    tool_name="packing.naive",
-                    parameters={
-                        "token_budget": effective_token_budget,
-                        "char_ceiling": effective_char_ceiling,
-                    },
-                    result={
-                        "retrieved_passages": len(passages),
-                        "packed_passages": len(packed),
-                        "packed_tokens": packed_tokens,
-                    },
-                )
-            )
-            generate_started = time.perf_counter()
-            answer, benchmark_artifact = await self._generate(query, packed, benchmark=benchmark)
-            generate_ms = (time.perf_counter() - generate_started) * 1000.0
-            return await self._respond(
-                trace,
-                org_id,
-                passages=packed,
-                ranked_passages=passages,
-                backend=backend,
-                answer=answer,
-                notes=NAIVE_POLICY_REASON,
-                started=started,
-                embed_ms=embed_ms,
-                retrieve_ms=retrieve_ms,
-                generate_ms=generate_ms,
-                benchmark_artifact=benchmark_artifact,
-            )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Naive RAG failed: %s", exc, exc_info=True)
+            timed_out = isinstance(exc, TimeoutError) and budget > 0
+            if timed_out:
+                logger.warning("Naive request %s passed its %.0f s budget; ending it in an abstention", trace_id, budget)
+            else:
+                logger.error("Naive RAG failed: %s", exc, exc_info=True)
             trace.error_type = type(exc).__name__
+            failure = (
+                "The evidence check did not finish within the time allowed, so no answer is given."
+                if timed_out
+                else "Naive RAG encountered an error processing your query."
+            )
             decision = PolicyDecision(
                 passed=False,
                 action=PolicyAction.INSUFFICIENT_EVIDENCE,
-                reason=f"Naive RAG failed: {type(exc).__name__}.",
+                reason=failure if timed_out else f"Naive RAG failed: {type(exc).__name__}.",
                 missing_facets=["retrieved_evidence"],
             )
+            degraded = {"deadline": True, "error": True} if timed_out else {"error": True}
             return await self._respond(
                 trace,
                 org_id,
                 passages=[], ranked_passages=[],
                 backend="error",
-                answer="Naive RAG encountered an error processing your query.",
+                answer=failure,
                 notes=type(exc).__name__,
                 started=started,
                 embed_ms=0.0,
                 retrieve_ms=0.0,
                 generate_ms=0.0,
-                degraded={"error": True},
+                degraded=degraded,
                 decision=decision,
                 abstained=True,
             )
@@ -502,11 +552,16 @@ class NaiveRAGOrchestrator:
         per_passage_cap = 2600 if local_2k else None
         blocks = []
         for idx, passage in enumerate(passages, start=1):
-            body = quote_untrusted(lead_with_caution(redact_phi_text(passage.text or "")))
+            body = quote_untrusted(lead_with_caution(patient_text.passage_for_model(passage)))
             if per_passage_cap:
                 body = body[:per_passage_cap]
             blocks.append(f"[{idx}] chunk_id={passage.chunk_id} doc_id={passage.doc_id}\n{body}")
         context = "\n\n".join(blocks)
+        emr_texts = [p.text or "" for p in passages if p.source_type == SourceType.EMR]
+        chart_texts = chart_texts_for_scores(query, emr_texts)
+        score_facts = computed_score_context(" ".join(chart_texts))
+        if score_facts:
+            context = f"{context}\n\nScores computed from the chart:\n" + "\n".join(score_facts)
         instruction = (
             "Answer the question using the retrieved passages. "
             "If the passages are weak or incomplete, still give your best answer."
@@ -533,10 +588,20 @@ class NaiveRAGOrchestrator:
                 rendered_text=answer,
                 exact_answer=normalise_exact_answer(data.get("exact_answer"), query),
                 ideal_answer=" ".join(str(data.get("ideal_answer") or answer).split()[:200]),
-                cited_chunk_ids=[passage.chunk_id for passage in passages],
+                cited_chunk_ids=[passage.chunk_id for passage in self._named_in_answer(answer, passages)],
             )
         response = await self.llm.call_llm(messages)
-        return str(response.get("content") or "").strip() or "No answer was generated.", None
+        answer = str(response.get("content") or "").strip()
+        # Naive RAG skips the evidence checks by design, but not this one: a made-up patient risk is
+        # unsafe on any page (ADR 0008).
+        risks = RiskNumbers(
+            query,
+            [p.text or "" for p in passages if p.source_type != SourceType.EMR],
+            emr_texts,
+        )
+        filtered = filter_plain_answer(answer, risks) or "No answer was generated."
+        attached = attach_computed_score({"answer": filtered}, query, chart_texts)
+        return str(attached.get("answer") or filtered), None
 
     async def _diagnose_corpus(
         self,
@@ -564,6 +629,12 @@ class NaiveRAGOrchestrator:
                 "index_exists": Path(settings.HNSW_INDEX_PATH).exists(),
                 "error": type(exc).__name__,
             }
+
+    @staticmethod
+    def _named_in_answer(answer: str, passages: Sequence[CandidatePassage]) -> List[CandidatePassage]:
+        """Cite a retrieved passage only when the answer names its chunk id."""
+        text = answer or ""
+        return [passage for passage in passages if passage.chunk_id and passage.chunk_id in text]
 
     @staticmethod
     def _is_infrastructure_gap(diagnosis: Dict[str, Any], backend: str) -> bool:
@@ -612,6 +683,8 @@ class NaiveRAGOrchestrator:
         abstained: bool = False,
     ) -> ChatResponse:
         answer = ensure_cds_language(answer) if answer else answer
+        if answer and not abstained and not progress.deltas_sent():
+            progress.delta(redact_phi_text(answer))
         if answer and not any(message.content == answer for message in trace.messages):
             trace.messages.append(AgentMessage(role="user", agent_id="naive_rag", content=trace.query))
             trace.messages.append(AgentMessage(role="assistant", agent_id="naive_rag", content=answer))
@@ -622,10 +695,11 @@ class NaiveRAGOrchestrator:
             evidence_ledger=ledger,
             policy_decision=decision,
         )
-        citations = [build_citation(passage) for passage in passages]
+        cited = self._named_in_answer(answer, passages)
+        citations = [build_citation(passage) for passage in cited]
         provenance = AnswerProvenance(
-            statements=[{"chunk_id": p.chunk_id, "use": "naive_context"} for p in passages],
-            cited_chunk_ids=[p.chunk_id for p in passages],
+            statements=[{"chunk_id": p.chunk_id, "use": "naive_context"} for p in cited],
+            cited_chunk_ids=[p.chunk_id for p in cited],
         )
         timing = {
             "embed": round(embed_ms, 2),
@@ -657,7 +731,7 @@ class NaiveRAGOrchestrator:
             answer_artifact=benchmark_artifact or AnswerArtifact(
                 content=answer,
                 rendered_text=answer,
-                cited_chunk_ids=[p.chunk_id for p in passages],
+                cited_chunk_ids=[p.chunk_id for p in cited],
                 abstained=abstained,
             ),
             evidence_bundle=bundle,

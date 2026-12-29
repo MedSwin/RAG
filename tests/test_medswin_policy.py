@@ -38,7 +38,10 @@ def test_a_low_caution_is_named_in_the_gate_reason():
         contradictions=[pair],
         stop_retrieval=True,
     )
-    assert decision.action == PolicyAction.INSUFFICIENT_EVIDENCE
+    # ADR 0008: a low caution is stated beside the answer. It no longer withholds it.
+    assert decision.action == PolicyAction.ACCEPT
+    assert decision.passed is True
+    assert decision.grade == "moderate"
     assert decision.reason == "An unresolved caution qualifies this recommendation."
     caution = _passage("caution", "Avoid apixaban.")
     named = EvidenceGate().decide(

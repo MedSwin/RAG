@@ -38,6 +38,12 @@ def test_freerouter_resolves_to_the_openai_compatible_backend(monkeypatch):
     assert settings.active_generation_model() == "google/gemini-3.5-flash"
 
 
+def test_hosted_generation_waits_long_enough_for_a_streamed_synthesis(monkeypatch):
+    _gateway(monkeypatch)
+    client = LLMClient("http://ignored")
+    assert client.timeout >= 180
+
+
 def test_the_gateway_falls_back_to_the_free_router_names(monkeypatch):
     monkeypatch.setattr(settings, "OPENAI_COMPAT_BASE_URL", None)
     monkeypatch.setattr(settings, "OPENAI_COMPAT_API_KEY", None)
@@ -104,3 +110,121 @@ async def test_a_model_that_rejects_response_format_gets_one_plain_retry(monkeyp
     assert len(bodies) == 2
     assert "response_format" not in bodies[1]
     assert any("answer" in str(message.get("content")) for message in bodies[1]["messages"])
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_503_is_retried_once_before_the_answer_is_withheld(monkeypatch):
+    _gateway(monkeypatch)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(503, json={"error": "unavailable"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{\"answer\": \"ok\"}"}}]})
+
+    client = LLMClient("http://ignored")
+    _install_transport(client, handler)
+    result = await client.call_llm([{"role": "user", "content": "q"}])
+    await client.close()
+
+    assert result["content"] == "{\"answer\": \"ok\"}"
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_stream_retries_one_503_before_failing(monkeypatch):
+    _gateway(monkeypatch)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(503, json={"error": "unavailable"})
+        payload = (
+            'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=payload)
+
+    client = LLMClient("http://ignored")
+    _install_transport(client, handler)
+    chunks = [chunk async for chunk in client.stream_llm([{"role": "user", "content": "q"}])]
+    await client.close()
+
+    assert chunks == ["ok"]
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_stream_yields_delta_text_in_order(monkeypatch):
+    _gateway(monkeypatch)
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        payload = (
+            'data: {"choices":[{"delta":{"content":"{\\"answer\\": "}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"\\"ok\\"}"}}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=payload)
+
+    client = LLMClient("http://ignored")
+    _install_transport(client, handler)
+    chunks = [chunk async for chunk in client.stream_llm([{"role": "user", "content": "q"}])]
+    await client.close()
+
+    assert seen["body"]["stream"] is True
+    assert chunks == ['{"answer": ', '"ok"}']
+    assert "".join(chunks) == '{"answer": "ok"}'
+
+
+@pytest.mark.asyncio
+async def test_an_empty_nonstream_reply_is_filled_from_the_stream(monkeypatch):
+    _gateway(monkeypatch)
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(bool(body.get("stream")))
+        if body.get("stream"):
+            payload = (
+                'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+                'data: {"choices":[{"delta":{"content":"pong"},"finish_reason":"stop"}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=payload)
+        return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": None}}]})
+
+    client = LLMClient("http://ignored")
+    _install_transport(client, handler)
+    result = await client.call_llm([{"role": "user", "content": "q"}])
+    await client.close()
+
+    assert result["content"] == "pong"
+    assert calls == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_reply_is_retried_once_before_it_fails(monkeypatch):
+    _gateway(monkeypatch)
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        streamed = bool(body.get("stream"))
+        calls.append(streamed)
+        if streamed:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="data: [DONE]\n\n")
+        if calls.count(False) == 1:
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": None}}]})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "pong"}}]})
+
+    client = LLMClient("http://ignored")
+    _install_transport(client, handler)
+    result = await client.call_llm([{"role": "user", "content": "q"}])
+    await client.close()
+
+    assert result["content"] == "pong"
+    assert calls == [False, True, False]

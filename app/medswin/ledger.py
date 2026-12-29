@@ -7,7 +7,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.schemas.agents import AgentClaimBatch
-from app.schemas.enums import EvidencePolarity
+from app.schemas.enums import EvidencePolarity, SourceType
 from app.schemas.evidence import (
     CandidatePassage,
     ContradictionPair,
@@ -2457,6 +2457,19 @@ def _skip_weak_support(entry: EvidenceLedgerEntry, claim: EvidenceClaim) -> bool
     return _weak_patient_mention(entry, claim) or _weak_evidence_mention(entry, claim)
 
 
+def _qualifies_own_advice(entry: EvidenceLedgerEntry, claim: EvidenceClaim) -> bool:
+    """True for the caution inside a guideline that recommends the same drug (see infer_polarity).
+
+    It is paired once, as a low-severity qualifier. Only the text-derived claim is exempt: a warning
+    a specialist agent raised on the same passage still counts in full.
+    """
+    return (
+        entry.source_type == SourceType.CPG
+        and claim.agent_id == "retrieval"
+        and any(c.polarity == EvidencePolarity.QUALIFIES and c.agent_id == "retrieval" for c in entry.claims)
+    )
+
+
 def detect_contradictions(ledger: List[EvidenceLedgerEntry]) -> List[ContradictionPair]:
     by_facet: Dict[str, Dict[str, List[EvidenceLedgerEntry]]] = {}
     for entry in ledger:
@@ -2536,7 +2549,8 @@ def detect_contradictions(ledger: List[EvidenceLedgerEntry]) -> List[Contradicti
                 EvidencePolarity.SAFETY,
                 EvidencePolarity.CONTRADICTS,
             }:
-                safety_warnings.append((entry, claim))
+                if not _qualifies_own_advice(entry, claim):
+                    safety_warnings.append((entry, claim))
             elif (
                 claim.polarity == EvidencePolarity.SUPPORTS
                 and claim.facet != "safety_contraindications"

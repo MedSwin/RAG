@@ -21,10 +21,11 @@ from app.agents.quality import QualityAgent
 from app.agents.safety import SafetyAgent
 from app.agents.synthesis import UNGROUNDED_ANSWER, SynthesisAgent
 from app.agents.weights import ReliabilityWeights
-from app.core import telemetry
+from app.core import progress, telemetry
 from app.core.config import settings
 from app.safety.verifier import get_verifier
 from app.medswin.abstain import insufficient_answer
+from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores
 from app.medswin.gate import EvidenceGate
 from app.medswin.ledger import (
     adjudicate_contradictions,
@@ -66,6 +67,7 @@ from app.services.adapters.llm import LLMClient
 from app.services.adapters.reranker import RerankerClient
 from app.services.medswin.governance import build_citation, redact_phi_text, redact_public_chat
 from app.safety.drug_rules import MedicationCheck, chart_allergies, check_medications, find_drugs
+from app.safety import patient_text
 from app.safety.untrusted import quote_untrusted
 
 SEARCH_FAILED = "The evidence search failed, so no evidence was read. This is not a finding about the evidence."
@@ -74,15 +76,23 @@ logger = logging.getLogger(__name__)
 
 
 def merge_candidate_scores(existing: CandidatePassage, incoming: CandidatePassage) -> None:
-    """Fill missing retrieval scores. A later zero calibration replaces the old score."""
+    """Keep the strongest score seen for a passage across retrieve-more loops.
+
+    A later loop rewrites the query. That rewrite can score a passage lower than the
+    original question did. Replacing the earlier score then drops a passage that had
+    already cleared inclusion, and the gate withholds an answer the first search found.
+    A missing score is still filled; a later higher score still updates.
+    """
     if existing.dense_score is None and incoming.dense_score is not None:
         existing.dense_score = incoming.dense_score
     if existing.lexical_score is None and incoming.lexical_score is not None:
         existing.lexical_score = incoming.lexical_score
     if incoming.rerank_score is not None:
-        existing.rerank_score = incoming.rerank_score
+        if existing.rerank_score is None or incoming.rerank_score > existing.rerank_score:
+            existing.rerank_score = incoming.rerank_score
     if incoming.calibrated_score is not None:
-        existing.calibrated_score = incoming.calibrated_score
+        if existing.calibrated_score is None or incoming.calibrated_score > existing.calibrated_score:
+            existing.calibrated_score = incoming.calibrated_score
 
 
 CHART_UNAVAILABLE_LINE = (
@@ -93,6 +103,7 @@ CHART_UNAVAILABLE_LINE = (
 _REMOVAL_TEXT = {
     "claim_verifier": "the claim verifier did not find it supported by the shown passages",
     "question_not_claim": "it repeated a question instead of answering it",
+    "patient_risk_number": "it gave a risk figure that no source supplies, and no validated estimate was found",
 }
 
 
@@ -140,6 +151,21 @@ PIPELINE_POLICIES = {
         PipelineId.FULL, True, True, True, True, True, True, True, 20, settings.TOKEN_BUDGET_B
     ),
 }
+
+
+def with_prior_turns(query: str, prior: List[tuple]) -> str:
+    """Put earlier turns in front of a follow-up. A repeated question stays as asked."""
+    kept = [(str(asked).strip(), str(answer or "").strip()) for asked, answer in prior if str(asked or "").strip()]
+    kept = [(asked, answer) for asked, answer in kept if asked != (query or "").strip()]
+    if not kept:
+        return query
+    lines = ["Earlier in this conversation:"]
+    for asked, answer in kept[-3:]:
+        lines.append(f"Clinician: {asked}")
+        if answer:
+            lines.append(f"Answer: {answer[:500]}")
+    lines.append(f"Follow-up: {query}")
+    return "\n".join(lines)
 
 
 async def _resume_or_create_session(
@@ -591,6 +617,22 @@ class MedSwinOrchestrator:
         budget = float(settings.CHAT_DEADLINE_S or 0)
         try:
             async with asyncio.timeout(budget if budget > 0 else None):
+                # Before the first model call. The fixed medication rules keep the clinician's own wording,
+                # because a removed stop date would change what they find.
+                clinician_query = query
+                await patient_text.start(getattr(self.supervisor, "backend", ""), patient_id, org_id, self.chunk_repo)
+                query = patient_text.patient_text_for_model(query)
+                try:
+                    prior_traces = await self.trace_repo.get_by_session_id(session_id, org_id, user_id, limit=6)
+                except Exception as exc:  # noqa: BLE001 - a missing history must not block the question
+                    logger.warning("Conversation history unavailable: %s", type(exc).__name__)
+                    prior_traces = []
+                prior = [
+                    (str(item.get("query") or ""), str(item.get("final_answer") or item.get("answer") or ""))
+                    for item in reversed(prior_traces or [])
+                    if isinstance(item, dict)
+                ]
+                query = with_prior_turns(query, prior)
                 normalize_started = time.perf_counter()
                 query_spec = await self.normalizer.normalize(query, trace)
                 trace.timing_ms["normalize"] = round((time.perf_counter() - normalize_started) * 1000.0, 2)
@@ -605,6 +647,7 @@ class MedSwinOrchestrator:
                 except ValueError:
                     query_spec.clinical_scope = ClinicalScope.CLINICIAN_CDS
 
+                progress.status("searching")
                 retrieve_started = time.perf_counter()
                 evidence_bundle, final_check = await self._retrieve_with_sufficiency(
                     query=query,
@@ -678,6 +721,23 @@ class MedSwinOrchestrator:
                     answer = decision.reason if search_failed or corpus_empty else insufficient_answer(
                         query, decision, evidence_bundle.facet_coverage, evidence_bundle.passages
                     )
+                    attached = attach_computed_score(
+                        {"answer": answer, "insufficient_evidence": True},
+                        query,
+                        chart_texts_for_scores(query, []),
+                    )
+                    answer = str(attached.get("answer") or answer)
+                    # Alerts stay even when the evidence answer is withheld: the question may already
+                    # name a dangerous pair.
+                    answer, _medication_check = await self._apply_medication_rules(
+                        clinician_query,
+                        answer,
+                        patient_id,
+                        org_id,
+                        trace,
+                        degraded,
+                        check_text=f"{clinician_query}\n{answer}",
+                    )
                     citations = self._citations(evidence_bundle)
                     trace.completed_at = datetime.utcnow()
                     trace.final_answer = answer
@@ -710,6 +770,7 @@ class MedSwinOrchestrator:
                         timing_ms=trace.timing_ms,
                     ))
 
+                progress.status("writing")
                 synthesis_started = time.perf_counter()
                 answer, provenance, answer_artifact = await self.synthesis_agent.synthesize_with_artifact(
                     _model_question(query, trace.retrieval_query or ""),
@@ -766,12 +827,17 @@ class MedSwinOrchestrator:
                     sufficiency_decision = self.gate.to_sufficiency_decision(decision)
                     trace.sufficiency_decision = sufficiency_decision
                 medication_check = None
-                if not answer_artifact.abstained:
-                    answer, medication_check = await self._apply_medication_rules(
-                        query, answer, patient_id, org_id, trace, degraded
-                    )
-                    if medication_check.alerts or degraded.get("medication_rules"):
-                        answer_artifact.rendered_text = answer
+                answer, medication_check = await self._apply_medication_rules(
+                    clinician_query,
+                    answer,
+                    patient_id,
+                    org_id,
+                    trace,
+                    degraded,
+                    check_text=None if not answer_artifact.abstained else f"{clinician_query}\n{answer}",
+                )
+                if medication_check.alerts or degraded.get("medication_rules"):
+                    answer_artifact.rendered_text = answer
                 if (
                     not answer_artifact.abstained
                     and settings.TOPICAL_GATE_ENABLED
@@ -790,6 +856,9 @@ class MedSwinOrchestrator:
                     trace.tool_calls.append(
                         ToolCall(tool_name="policy.population_caveat", parameters={"frame": frame}, result={"applied": True})
                     )
+                if not answer_artifact.abstained and not progress.deltas_sent():
+                    # Answer text is sent only after the claim check and the medication rules.
+                    progress.delta(redact_phi_text(answer))
                 citations = self._citations(evidence_bundle)
                 trace.answer_provenance = provenance
                 trace.completed_at = datetime.utcnow()
@@ -901,11 +970,12 @@ class MedSwinOrchestrator:
         org_id: str,
         trace: AuditTrace,
         degraded: Optional[Dict[str, bool]] = None,
+        check_text: Optional[str] = None,
     ) -> tuple:
         """Run the fixed rule table and lead the answer with any alert it raises."""
         chart = await self._chart_texts(patient_id, org_id)
         chart_unavailable = chart is None
-        check = run_medication_check(query, answer, chart or [])
+        check = run_medication_check(query, check_text or answer, chart or [])
         trace.medication_safety = {
             **check.as_dict(),
             "chart_unavailable": chart_unavailable,
@@ -965,7 +1035,10 @@ class MedSwinOrchestrator:
         ]
         if not emr_chunks:
             return remember(query)
-        synopsis = _chart_synopsis(emr_chunks)
+        # De-identified before the cut: a name can outlive the label that marks it as one.
+        synopsis = _chart_synopsis(
+            [{"text": patient_text.chart_row_for_model(str(c.get("text") or c.get("content")))} for c in emr_chunks]
+        )
         if not synopsis:
             return remember(query)
         trace.messages.append(
@@ -1184,6 +1257,7 @@ class MedSwinOrchestrator:
                     constraints=constraints,
                     query_spec=query_spec,
                     contradictions=contradictions if "contradictions" in locals() else [],
+                    query=query,
                 )
                 next_hints = (
                     preview.policy_decision.retrieval_hints if preview.policy_decision else {}
@@ -1211,6 +1285,7 @@ class MedSwinOrchestrator:
                     query_spec=query_spec,
                     contradictions=contradictions if "contradictions" in locals() else [],
                     stop_retrieval=True,
+                    query=query,
                 )
                 final_check = check
                 trace.sufficiency_checks.append(check)
@@ -1218,6 +1293,7 @@ class MedSwinOrchestrator:
                     trace.policy_decisions.append(check.policy_decision)
                 break
 
+            progress.status("checking_evidence")
             routed = (hints or {}).get("routed_agents") or (hints or {}).get("routed_agent")
             missing = (hints or {}).get("missing_facets") or []
             ranked_candidates = self.retriever.rank(all_candidates, facets=facets)
@@ -1276,6 +1352,7 @@ class MedSwinOrchestrator:
                 constraints=constraints,
                 query_spec=query_spec,
                 contradictions=contradictions,
+                query=query,
             )
             final_check = check
             trace.sufficiency_checks.append(check)

@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.api.admission import differential_pool
+from app.api.admission import caller_quota, differential_pool
 from app.api.errors import documented
 from app.api.tenant import bind_tenant
 from app.core import telemetry
@@ -38,6 +38,10 @@ class DifferentialRequest(BaseModel):
 )
 async def differential(request: DifferentialRequest, http_request: Request):
     user_id, org_id = bind_tenant(http_request, request.user_id, request.org_id)
+    from app.api.tenant import require_care_team
+
+    await require_care_team(http_request, request.patient_id, org_id)
+    caller_quota.check(user_id, "differential")
     started = time.perf_counter()
     try:
         # A differential costs about eight model calls: a full pool answers 429 rather than queue.

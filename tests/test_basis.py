@@ -46,6 +46,11 @@ def test_basis_turns_degraded_flags_into_plain_text():
     assert not any("uncalibrated" in x for x in basis["limitations"])
 
 
+def test_basis_says_when_the_claim_verifier_did_not_run():
+    basis = build_basis(_resp(degraded={"unverified": True}), "q")
+    assert "The claim verifier could not run, so sentences were not checked against the evidence." in basis["limitations"]
+
+
 def test_the_chart_counts_as_used_only_when_chart_text_was_found():
     """UI audit F7: a mistyped patient ID gave a general answer that read as patient-specific."""
     plain = build_basis(_resp(), "q", patient_requested=True)

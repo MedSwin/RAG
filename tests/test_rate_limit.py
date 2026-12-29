@@ -170,7 +170,7 @@ def test_a_generation_admission_retries_once_when_retry_after_is_short():
 def test_a_saturated_queue_does_not_call_another_model():
     local = "http://127.0.0.1:9/v1/chat/completions"
     limiter = AdaptiveModelRateLimiter()
-    blocked = _StatusClient([(503, {})])
+    blocked = _StatusClient([(503, {}), (503, {})])
     seen = []
 
     async def _post(url, json, headers):
@@ -190,8 +190,8 @@ def test_a_saturated_queue_does_not_call_another_model():
         )
     )
     assert response.status_code == 503
-    assert blocked.calls == 1
-    assert seen == [local]
+    assert blocked.calls == 2
+    assert seen == [local, local]
 
     again = _StatusClient([(503, {"Retry-After": "0"}), (503, {"Retry-After": "0"})])
     repeated = []

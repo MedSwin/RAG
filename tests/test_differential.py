@@ -133,6 +133,26 @@ def test_presentation_facet_without_findings_has_no_terms():
     assert presentation_facet("transferred reportedly yesterday").keywords == []
 
 
+def test_named_findings_reject_high_scoring_passages_about_another_problem():
+    from app.medswin.topical import topical_coverage
+    from app.schemas.enums import SourceType
+    from app.schemas.evidence import CandidatePassage
+
+    passages = [
+        CandidatePassage(
+            chunk_id="p1",
+            doc_id="p1",
+            source_type=SourceType.LIT,
+            text="Community-acquired pneumonia is treated according to CURB-65 severity.",
+            calibrated_score=0.95,
+        )
+    ]
+    named = topical_coverage(presentation_facet("black stool", ["melena"]), passages, 0.55)
+    unnamed = topical_coverage(presentation_facet("black stool").model_copy(update={"keywords": []}), passages, 0.55)
+    assert named.status != "satisfied"
+    assert unnamed.coverage_probability > named.coverage_probability
+
+
 def test_negated_red_flag_wording_does_not_fire():
     assert not any(a["rule_id"] == "rf-syncope" for a in check_red_flags("Fell. No head trauma or loss of consciousness."))
     assert not check_red_flags("Denies chest pain.")
@@ -235,3 +255,110 @@ def test_gather_drops_weak_passages_orders_by_score_and_traces_queries():
     assert ids[0] == "gi-bleed"  # strongest first within the round
     assert "unscored" in ids  # reranker failed open: kept
     assert sum(tc.tool_name == "differential.retrieve" for tc in trace.tool_calls) == 3
+
+
+def test_differential_does_not_abstain_when_named_findings_are_in_unreranked_passages():
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+
+    from app.medswin.differential import DifferentialItem, DifferentialService
+    from app.schemas.enums import SourceType
+    from app.schemas.evidence import CandidatePassage
+
+    passage = CandidatePassage(
+        chunk_id="p1",
+        doc_id="p1",
+        source_type=SourceType.LIT,
+        text="Melena is black tarry stool from upper gastrointestinal bleeding.",
+        fusion_score=0.88,
+        dense_score=0.84,
+    )
+
+    async def represent(_presentation):
+        return "Black stool", ["melena"], ["upper gastrointestinal bleed"]
+
+    async def gather(*_a, **_k):
+        return [passage]
+
+    async def generate(*_a, **_k):
+        item = DifferentialItem(
+            diagnosis="Upper gastrointestinal bleed",
+            why="Melena is black tarry stool.",
+            evidence_ids=["p1"],
+        )
+        return {"most_likely": [item], "expanded": [], "cant_miss": []}, {}
+
+    async def persist(*_args, **_kwargs):
+        return None
+
+    svc = DifferentialService.__new__(DifferentialService)
+    svc.o = SimpleNamespace(pipeline="two-stage", supervisor=SimpleNamespace(backend="test"), _persist_trace=persist)
+    svc._represent = represent
+    svc._gather = gather
+    svc._generate = generate
+    response = _asyncio.run(svc.run("black stool", "u", "o"))
+    assert response.abstained is False
+    assert response.most_likely[0].diagnosis == "Upper gastrointestinal bleed"
+
+
+def test_differential_still_abstains_when_unreranked_passages_are_about_another_problem():
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+
+    from app.medswin.differential import DifferentialService
+    from app.schemas.enums import SourceType
+    from app.schemas.evidence import CandidatePassage
+
+    passage = CandidatePassage(
+        chunk_id="p1",
+        doc_id="p1",
+        source_type=SourceType.LIT,
+        text="Community-acquired pneumonia is treated according to CURB-65 severity.",
+        fusion_score=0.95,
+        dense_score=0.94,
+    )
+
+    async def represent(_presentation):
+        return "Black stool", ["melena"], ["upper gastrointestinal bleed"]
+
+    async def gather(*_a, **_k):
+        return [passage]
+
+    async def generate(*_a, **_k):
+        raise AssertionError("generate should not run")
+
+    async def persist(*_args, **_kwargs):
+        return None
+
+    svc = DifferentialService.__new__(DifferentialService)
+    svc.o = SimpleNamespace(pipeline="two-stage", supervisor=SimpleNamespace(backend="test"), _persist_trace=persist)
+    svc._represent = represent
+    svc._gather = gather
+    svc._generate = generate
+    response = _asyncio.run(svc.run("black stool", "u", "o"))
+    assert response.abstained is True
+
+
+def test_differential_past_its_budget_ends_in_a_deadline_abstention(monkeypatch):
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+
+    from app.core.config import settings
+    from app.medswin.differential import DifferentialService
+
+    monkeypatch.setattr(settings, "CHAT_DEADLINE_S", 0.2)
+
+    async def slow_represent(_presentation):
+        await _asyncio.sleep(5)
+        return "late", [], []
+
+    async def persist(*_args, **_kwargs):
+        return None
+
+    svc = DifferentialService.__new__(DifferentialService)
+    svc.o = SimpleNamespace(pipeline="two-stage", supervisor=SimpleNamespace(backend="test"), _persist_trace=persist)
+    svc._represent = slow_represent
+    response = _asyncio.run(svc.run("chest pain", "u", "o"))
+    assert response.degraded_mode.get("deadline") is True
+    assert response.abstained is True
+    assert "time allowed" in (response.reason or "")

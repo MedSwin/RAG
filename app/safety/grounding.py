@@ -96,7 +96,10 @@ class GroundingChecker:
 
     def __init__(self, evidence_texts: Sequence[str], context_texts: Iterable[str] = ()):
         corpus = "\n".join(list(evidence_texts) + list(context_texts))
-        self.numbers = _numbers(corpus)
+        # "thirty days" in a passage is the same quantity as "30 days" in the answer.
+        from app.safety.risk_numbers import _plain
+
+        self.numbers = _numbers(corpus) | _numbers(_plain(corpus))
         self.drugs = _drugs(corpus)
         self._lower = corpus.lower()
 

@@ -197,16 +197,22 @@ class AdaptiveModelRateLimiter:
             if status_code in {500, 502, 503, 504}:
                 last_response = response
                 if not replay_safe:
-                    delay = _retry_after_seconds(response) if status_code == 503 else None
-                    if delay is None or delay > 30 or attempt > 1:
+                    # A gateway 502/503/504 often means the model never started.
+                    # Retry once. A 500 may have already generated, so it is not replayed.
+                    if status_code == 500 or attempt > 1:
                         return response
+                    delay = _retry_after_seconds(response)
+                    if delay is not None and delay > 30:
+                        return response
+                    wait = delay if delay is not None else _retry_backoff_seconds(attempt, url=url)
                     self._retry_events += 1
                     logger.warning(
-                        "Model HTTP 503 for %s; waiting %.2fs for one admission retry",
+                        "Model HTTP %d for %s; waiting %.2fs for one admission retry",
+                        status_code,
                         key,
-                        delay,
+                        wait,
                     )
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(wait)
                     continue
                 self._retry_events += 1
                 if attempt == settings.MODEL_RATE_LIMIT_MAX_ATTEMPTS:

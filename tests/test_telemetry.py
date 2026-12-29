@@ -16,6 +16,7 @@ def test_metrics_text_counts_requests_and_latency():
     assert 'medswin_requests_total{pipeline="two-stage",outcome="answered",reason="none"} 1' in text
     assert 'outcome="abstained",reason="insufficient_evidence"} 1' in text
     assert 'medswin_request_latency_ms_bucket{pipeline="two-stage",le="1000"} 1' in text
+    assert 'medswin_request_latency_ms_bucket{pipeline="two-stage",le="600000"} 2' in text
     assert 'le="+Inf"} 2' in text
     assert 'medswin_request_latency_ms_count{pipeline="two-stage"} 2' in text
     telemetry.reset()

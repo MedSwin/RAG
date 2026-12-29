@@ -347,7 +347,7 @@ async def root():
     return RedirectResponse(url="/api/v1/dashboard/")
 
 
-@app.get("/metrics", include_in_schema=False)
+@app.get("/metrics")
 async def metrics():
     """Prometheus text metrics: requests by outcome and abstention reason, and latency."""
     from fastapi.responses import PlainTextResponse

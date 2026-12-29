@@ -60,7 +60,7 @@ def test_an_override_needs_a_reason_and_another_users_trace_is_not_found():
 
 
 def test_both_pages_offer_exactly_the_server_reason_codes():
-    for page in ("web/src/App.tsx", "web/public/index.html"):
+    for page in ("web/src/components/FeedbackBar.tsx", "web/public/index.html"):
         text = (ROOT / page).read_text(encoding="utf-8")
         block = text[text.index("const OVERRIDE_REASONS") :]
         block = block[: block.index("];")]
@@ -78,8 +78,9 @@ def test_both_pages_send_the_signed_in_token_and_take_identity_from_it():
 
 
 def test_the_two_clinician_pages_keep_the_same_behaviour():
-    """UI audit F8: the React app and the fallback page must not drift apart."""
-    react = (ROOT / "web/src/App.tsx").read_text(encoding="utf-8") + (ROOT / "web/src/api.ts").read_text(encoding="utf-8")
+    """UI audit F8: the safety wording must not drift apart. The React app is a conversation and the
+    fallback page a single question, so their controls differ."""
+    react = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "web/src").rglob("*.ts*")))
     fallback = (ROOT / "web/public/index.html").read_text(encoding="utf-8")
 
     def removal_codes(text):
@@ -89,7 +90,6 @@ def test_the_two_clinician_pages_keep_the_same_behaviour():
 
     assert removal_codes(react) == removal_codes(fallback) != set()
     shared = [
-        "Cancel",
         "Reference: ",
         "Retrieved, not cited",
         "Which passage backs each statement",
@@ -101,6 +101,11 @@ def test_the_two_clinician_pages_keep_the_same_behaviour():
         "Verdict checked: an independent model read the same evidence and decided",
         "patient-specific questions are not sent for an independent check",
         "the independent verdict check is turned off",
+        "The evidence found covers this question well",
+        "The evidence found covers most of this question",
+        "Limited answer: the evidence found covers only part of this question",
+        "Gaps in the evidence",
+        "Anything not covered here was not assessed; this does not mean it is absent.",
     ]
     for phrase in shared:
         assert phrase in react, f"React app lacks: {phrase}"
@@ -113,8 +118,14 @@ def test_signing_out_clears_the_last_answer_on_both_pages():
     fallback = (ROOT / "web/public/index.html").read_text(encoding="utf-8")
     react_out = react[react.index("Signed out: the next person"):]
     react_out = react_out[: react_out.index("setSignedIn(identity)")]
-    for step in ("ticket.current++", "abort()", "setResponse(null)", "setCompare(null)", "setTrace(null)", 'setQuery("")'):
+    for step in ("clear()", 'setDraft("")'):
         assert step in react_out, step
+    # What clear() does: end the request, then drop every turn and the patient.
+    hook = (ROOT / "web/src/useConversation.ts").read_text(encoding="utf-8")
+    hook_clear = hook[hook.index("clear() {") :]
+    assert "abort()" in hook_clear and 'dispatch({ type: "clear" })' in hook_clear
+    state = (ROOT / "web/src/conversation.ts").read_text(encoding="utf-8")
+    assert re.search(r'case "clear":\s*return emptyConversation\(\);', state)
     fallback_out = fallback[fallback.index("function signOut()"):]
     fallback_out = fallback_out[: fallback_out.index("showIdentity();\n    }")]
     for step in ("ticket++", "abort()", "out.innerHTML", "getElementById('query').value = ''"):

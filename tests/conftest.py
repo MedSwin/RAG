@@ -28,6 +28,18 @@ def _no_hosted_decision_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _care_team_allows_by_default(monkeypatch, request):
+    """Most unit tests have no care-team store. Tests of the check itself replace this."""
+    if request.path.name == "test_care_team.py":
+        return
+
+    async def allow(org_id, user_id, patient_id):
+        return True
+
+    monkeypatch.setattr("app.api.tenant.care_team_allows", allow)
+
+
+@pytest.fixture(autouse=True)
 def _revocation_list_read(monkeypatch):
     """The revocation list fails closed until read; unit tests start with an empty, read list."""
     from app.api import revocation

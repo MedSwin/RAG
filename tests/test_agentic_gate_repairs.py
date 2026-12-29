@@ -2758,6 +2758,19 @@ def test_a_low_caution_is_named_when_the_gate_abstains():
     assert "high-severity" in high_text.lower()
     assert "apixaban" in high_text.lower()
     assert "Avoid apixaban." in high_text
+    off_topic = insufficient_answer(
+        "What is this pneumonia patient's CURB-65 score?",
+        decision,
+        passages=[
+            CandidatePassage(
+                chunk_id="caution",
+                doc_id="doc-caution",
+                source_type=SourceType.SAFETY,
+                text="Brain shift is a contraindication to LP, whether CSF pressure is raised or not.",
+            )
+        ],
+    )
+    assert "contraindication to LP" not in off_topic
     long_text = insufficient_answer(
         "Which dose?",
         decision,
@@ -2772,6 +2785,93 @@ def test_a_low_caution_is_named_when_the_gate_abstains():
     )
     assert "Avoid apixaban." in long_text
     assert "clinic visits" not in long_text
+    fragment = insufficient_answer(
+        "What is this pneumonia patient's CURB-65 score?",
+        decision,
+        passages=[
+            CandidatePassage(
+                chunk_id="caution",
+                doc_id="doc-caution",
+                source_type=SourceType.SAFETY,
+                text="Use CURB-65 with caution, and antibiotics should not be delayed.",
+            )
+        ],
+    )
+    assert "Use CURB-65 with caution, should not be delayed." not in fragment
+    assert "Use CURB-65 with caution" in fragment
+    clipped_end = insufficient_answer(
+        "What is this pneumonia patient's CURB-65 score?",
+        decision,
+        passages=[
+            CandidatePassage(
+                chunk_id="caution",
+                doc_id="doc-caution",
+                source_type=SourceType.SAFETY,
+                text="Use CURB-65 with caution,.",
+            )
+        ],
+    )
+    assert "Use CURB-65 with caution,." not in clipped_end
+    dangling = insufficient_answer(
+        "What is this patient's CURB-65 score?",
+        decision,
+        passages=[
+            CandidatePassage(
+                chunk_id="caution",
+                doc_id="doc-caution",
+                source_type=SourceType.SAFETY,
+                text="Current studies in the literature do not suggest a role for.",
+            )
+        ],
+    )
+    assert "do not suggest a role for." not in dangling
+    comma_cut = insufficient_answer(
+        "What is this pneumonia patient's CURB-65 score?",
+        decision,
+        passages=[
+            CandidatePassage(
+                chunk_id="caution",
+                doc_id="doc-caution",
+                source_type=SourceType.SAFETY,
+                text="Use CURB-65 with caution,",
+            )
+        ],
+    )
+    assert "Use CURB-65 with caution,." not in comma_cut
+    continued = insufficient_answer(
+        "What is this pneumonia patient's CURB-65 score?",
+        decision,
+        passages=[
+            CandidatePassage(
+                chunk_id="caution",
+                doc_id="doc-caution",
+                source_type=SourceType.SAFETY,
+                text=(
+                    "Use CURB-65 with caution, Death following delayed "
+                    "antibiotics is feared by physicians."
+                ),
+            )
+        ],
+    )
+    assert "Use CURB-65 with caution,." not in continued
+    assert "Death following delayed antibiotics" in continued
+    dangling_cut = insufficient_answer(
+        "What is this patient's CURB-65 score?",
+        decision,
+        passages=[
+            CandidatePassage(
+                chunk_id="caution",
+                doc_id="doc-caution",
+                source_type=SourceType.SAFETY,
+                text=(
+                    "Current studies in the literature do not suggest a role for "
+                    "CURB-65 alone."
+                ),
+            )
+        ],
+    )
+    assert "do not suggest a role for." not in dangling_cut
+    assert "CURB-65 alone" in dangling_cut
     mixed_source = insufficient_answer(
         "Which dose?",
         decision,
@@ -3750,6 +3850,9 @@ def test_a_keyword_does_not_match_inside_another_word():
     assert keyword_in_text("lab", "available evidence") is False
     assert keyword_in_text("apixaban", "Start apixaban 5 mg.") is True
     assert keyword_in_text("first-line", "First-line guideline recommends amoxicillin.") is True
+    assert keyword_in_text("behcet", "Apremilast reduced oral ulcers in Behçet's syndrome.") is True
+    assert keyword_in_text("tumour", "MYC is not a tumor suppressor.") is True
+    assert keyword_in_text("tumor", "MYC is not a tumour suppressor.") is True
     facet = ClinicalFacet(name="patient_applicability", keywords=["age"], source_policy="EMR")
     passage = _passage("emr-1", "Management of atrial fibrillation in clinic.", source_type=SourceType.EMR)
     assert score_passage_facets(passage, [facet])["patient_applicability"] == 0.0
@@ -4197,6 +4300,31 @@ def test_a_later_drug_replaces_a_repeated_caution_at_the_passage_cap():
     assert len(selected) <= settings.MMR_MAX_EVIDENCE_CHUNKS
     assert "apix" in kept
     assert any(chunk_id.startswith("w-") for chunk_id in kept)
+
+
+def test_select_bundle_packs_passages_when_none_clear_inclusion():
+    from app.scoring.utility import select_bundle
+
+    named = CandidatePassage(
+        chunk_id="named",
+        doc_id="named",
+        source_type=SourceType.LIT,
+        text="Apixaban is used in atrial fibrillation.",
+        calibrated_score=0.50,
+        fusion_score=0.50,
+        token_count=12,
+    )
+    missed = CandidatePassage(
+        chunk_id="miss",
+        doc_id="miss",
+        source_type=SourceType.LIT,
+        text="Apixaban is used in atrial fibrillation.",
+        fusion_score=0.82,
+        dense_score=0.80,
+        token_count=12,
+    )
+    assert [item.chunk_id for item in select_bundle([named], token_budget=400, max_chunks=4)] == ["named"]
+    assert [item.chunk_id for item in select_bundle([missed], token_budget=400, max_chunks=4)] == ["miss"]
 
 
 def test_a_passage_below_inclusion_is_not_packed():

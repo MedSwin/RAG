@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app.api.admission import caller_quota
+from app.api.errors import documented
 from app.api.tenant import bind_body_org, bind_org, require_operator
 from app.core.config import settings
 from app.core.indexing.hnsw import HNSWIndexBuilder
@@ -120,6 +122,10 @@ async def _search(request: QueryRequest) -> RetrievalResponse:
     embedding_client = EmbeddingClient(settings.active_embedding_url())
     reranker_client = RerankerClient(settings.active_reranker_url()) if request.use_reranking else None
     try:
+        if settings.CLOUD_MODE:
+            from app.safety.patient_text import start
+
+            await start("openai_compat", request.patient_id, request.org_id)
         vectors = await embedding_client.embed(
             [request.query],
             input_type="query" if settings.CLOUD_MODE else None,
@@ -204,11 +210,20 @@ def _without_chart_for_clinicians(request: QueryRequest, http_request: Request) 
     return request.model_copy(update={"patient_id": None})
 
 
-@router.post("/search", response_model=RetrievalResponse)
+_QUOTA = documented(
+    429,
+    "This caller has used the per-minute quota; retry after the Retry-After seconds.",
+    headers={"Retry-After": {"schema": {"type": "integer"}, "description": "Seconds to wait"}},
+)
+
+
+@router.post("/search", response_model=RetrievalResponse, responses=_QUOTA)
 async def search_documents(request: QueryRequest, http_request: Request):
     """Search one organization's active ANN corpus and optionally rerank it."""
     request = bind_body_org(http_request, request)
     request = _without_chart_for_clinicians(request, http_request)
+    caller = str(getattr(http_request.state, "user_id", "") or request.org_id)
+    caller_quota.check(caller, "retrieval-search")
     try:
         return await _search(request)
     except HTTPException:
@@ -218,7 +233,7 @@ async def search_documents(request: QueryRequest, http_request: Request):
         raise HTTPException(status_code=500, detail="Search failed")
 
 
-@router.get("/search", response_model=RetrievalResponse)
+@router.get("/search", response_model=RetrievalResponse, responses=_QUOTA)
 async def search_documents_get(
     http_request: Request,
     # The same 6,000-character limit as the POST body; before this an over-long query was a 500 (F-13).
@@ -248,8 +263,9 @@ async def search_documents_get(
 
 
 @router.get("/index/info", response_model=IndexInfo)
-async def get_index_info():
+async def get_index_info(http_request: Request):
     """Read the active HNSW artifact using JSON or SQLite label mappings."""
+    require_operator(http_request)
     index_path = Path(settings.HNSW_INDEX_PATH)
     mapping_path = Path(settings.HNSW_MAPPING_PATH)
     if not index_path.exists():

@@ -6,6 +6,7 @@ import hashlib
 import uuid
 from typing import Any, Dict, List, Sequence
 
+from app.medswin.topical import facet_label
 from app.safety.cards import medication_service_descriptors
 from app.schemas.enums import PolicyAction
 from app.schemas.traces import ChatResponse
@@ -56,6 +57,7 @@ def cards_from_chat(
     *,
     hook_instance: str | None = None,
     patient_id: str | None = None,
+    question: str | None = None,
 ) -> List[Dict[str, Any]]:
     """Map one chat decision to zero or one CDS card."""
     decision = response.policy_decision
@@ -128,7 +130,7 @@ def cards_from_chat(
         conflict_drug=_caution_drug_name(passages, decision, contradictions, severity="high"),
         medium_name=_caution_drug_name(passages, decision, contradictions, severity="medium"),
         chart_caution=_chart_caution_line(decision, contradictions),
-        evidence_caution=_evidence_caution_line(passages, decision, contradictions),
+        evidence_caution=_evidence_caution_line(passages, decision, contradictions, query=question),
         verdict_check=_verdict_check_line(response.answer_artifact.decision_check if response.answer_artifact else None) if accepted else "",
     )
     card: Dict[str, Any] = {
@@ -273,7 +275,51 @@ def _chart_caution_line(decision: Any, contradictions: List[Any]) -> str:
     return " ".join(lines)
 
 
-def _evidence_caution_line(passages: List[Any], decision: Any, contradictions: List[Any]) -> str:
+def _truncated_caution(span: str) -> bool:
+    """True when a caution clip ends mid-clause."""
+    import re
+
+    return bool(re.search(r",\s*$|,\.$|\b(?:for|to|a|an|the|of|and|or)\.?$", (span or "").strip(), re.I))
+
+
+def _readable_caution(span: str, sentence: str, passage: str) -> str:
+    """Finish a clipped caution from the source sentence when the corpus continues."""
+    import re
+
+    span = (span or "").strip()
+    if span and not _truncated_caution(span):
+        return span
+    for candidate in (sentence, passage):
+        raw = " ".join((candidate or "").split())
+        if not raw:
+            continue
+        needle = span.rstrip(".,").strip()
+        start = raw.lower().find(needle.lower()) if needle else 0
+        if start < 0:
+            start = 0
+        rest = raw[start:]
+        match = re.search(r"[.!?]", rest)
+        finished = rest[: match.end()].strip() if match else rest.strip()
+        if finished and not _truncated_caution(finished):
+            return finished
+    return ""
+
+
+def _caution_fits_query(query: str | None, passage: Any) -> bool:
+    """Keep a caution only when it is about the question being asked."""
+    if not query:
+        return True
+    from app.medswin.topical import names_missing_from
+
+    return not names_missing_from(query, [passage])
+
+
+def _evidence_caution_line(
+    passages: List[Any],
+    decision: Any,
+    contradictions: List[Any],
+    query: str | None = None,
+) -> str:
     """Return the caution sentence from a cited evidence passage."""
     import re
 
@@ -300,6 +346,8 @@ def _evidence_caution_line(passages: List[Any], decision: Any, contradictions: L
         chunk_id = getattr(passage, "chunk_id", None)
         if chunk_id not in cited:
             continue
+        if not _caution_fits_query(query, passage):
+            continue
         text = getattr(passage, "text", "") or ""
         for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
             if not sentence.strip():
@@ -308,6 +356,10 @@ def _evidence_caution_line(passages: List[Any], decision: Any, contradictions: L
                 continue
             span = LexicalRetriever._caution_span(sentence).strip()
             if not span or span in spans:
+                continue
+            span = _readable_caution(span, sentence, text)
+            # A truncated corpus sentence is not a caution a clinician can read.
+            if not span or span in spans or _truncated_caution(span):
                 continue
             drugs = intervention_tokens(span)
             on_conflict = chunk_id in conflict_ids
@@ -517,7 +569,7 @@ def _detail(
     evidence_caution: str = "",
     verdict_check: str = "",
 ) -> str:
-    missing_text = ", ".join(missing) if missing else "none"
+    missing_text = ", ".join(facet_label(name) for name in missing) if missing else "none"
     passage_text = ", ".join(passage_ids) if passage_ids else "none"
     if synthesis_failed:
         outcome = (
@@ -540,14 +592,14 @@ def _detail(
     if chart_caution and chart_caution.lower() not in lead.lower():
         sentence = chart_caution if chart_caution.endswith(".") else f"{chart_caution}."
         lead = f"{lead} {sentence}"
-    if evidence_caution and evidence_caution.lower() not in lead.lower():
-        sentence = evidence_caution if evidence_caution.endswith(".") else f"{evidence_caution}."
+    if evidence_caution and evidence_caution.lower() not in lead.lower() and not _truncated_caution(evidence_caution):
+        sentence = evidence_caution if evidence_caution.endswith((".", "!", "?")) else f"{evidence_caution}."
         lead = f"{lead} {sentence}"
     if verdict_check:
         lead = f"{lead} {verdict_check}"
     return (
         f"{lead} "
-        f"Missing facets: {missing_text}. "
+        f"Not fully covered by the evidence: {missing_text}. "
         f"Contradictions: {contradiction_count}. "
         f"Passage ids: {passage_text}. "
         "Clinician decision support only. This card does not establish a diagnosis or a treatment order."

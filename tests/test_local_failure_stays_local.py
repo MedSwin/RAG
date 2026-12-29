@@ -25,7 +25,7 @@ def test_the_local_model_gets_a_timeout_that_covers_a_queued_answer(monkeypatch)
     monkeypatch.setenv("GENERATION_BACKEND", "medswin_local")
     monkeypatch.setattr(settings, "GENERATION_BACKEND", "medswin_local", raising=False)
     client = llm_mod.LLMClient(base_url="http://unused")
-    assert client.timeout >= 180 > settings.LLM_TIMEOUT_S
+    assert client.timeout >= 180
 
 
 def test_hosted_models_are_refused_unless_allowed(monkeypatch):

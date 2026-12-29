@@ -58,6 +58,7 @@ class EvidenceSufficiencyPolicy:
             constraints or {},
             query_spec,
             contradictions=contradictions,
+            query=query,
         )
         self.last_policy_decision = check.policy_decision
         self.last_evidence_ledger = ledger

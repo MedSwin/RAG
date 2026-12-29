@@ -90,6 +90,15 @@ def test_a_blank_trace_id_does_not_claim_a_stored_trace():
     assert "trace_id" not in card["extension"]
 
 
+def test_cds_evidence_openapi_documents_429():
+    from app.main import app
+
+    app.openapi_schema = None
+    spec = app.openapi()
+    responses = spec["paths"]["/cds-services/{service_id}"]["post"]["responses"]
+    assert "429" in responses
+
+
 def test_discovery_names_the_evidence_service():
     response = _app(None).get("/cds-services")
     assert response.status_code == 200
@@ -269,7 +278,8 @@ def test_insufficient_decision_returns_a_warning_card():
     cards = cards_from_chat(_response(accepted=False))
     assert cards[0]["indicator"] == "warning"
     assert cards[0]["summary"] == "The available evidence is insufficient."
-    assert "safety_contraindications" in cards[0]["detail"]
+    assert "safety warnings and contraindications" in cards[0]["detail"]
+    assert "safety_contraindications" not in cards[0]["detail"]
 
 
 def test_unresolved_conflict_returns_a_critical_card():

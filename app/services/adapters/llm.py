@@ -1,12 +1,14 @@
 """LLM client adapter for Bedrock, Foundry, and the local MedSwin server."""
 
 import asyncio
+import json
 import httpx
 import logging
 import os
-from typing import List, Dict, Any, Optional
+from typing import AsyncIterator, List, Dict, Any, Optional
 
 from app.core.config import settings
+from app.safety.patient_text import last_check
 from app.services.adapters.limiter import request_with_model_rate_limit
 from app.services.prompts.structured import JSON_SCHEMA_SYSTEM, schema_instruction
 
@@ -544,6 +546,8 @@ class LLMClient:
         )
         if local_budget:
             messages = _redact_local_messages(messages)
+        else:
+            messages = last_check(messages)
         payload = {"model": self.model, "messages": messages}
         if not self.model.lower().startswith("gpt-5"):
             payload["temperature"] = temperature
@@ -653,6 +657,42 @@ class LLMClient:
                     content = choice["text"]
             if "usage" in data:
                 token_count = data["usage"].get("total_tokens")
+            if not content and self.backend == "openai_compat":
+                # Some FreeRouter routes return finish_reason=length and content=null on the
+                # non-stream path, while the same request streamed carries the text.
+                streamed = []
+                async for chunk in self.stream_llm(
+                    messages,
+                    json_schema=json_schema,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    request_id=request_id,
+                ):
+                    streamed.append(chunk)
+                content = "".join(streamed)
+            if not content and self.backend == "openai_compat":
+                # Stream can also come back empty. One more non-stream attempt is enough
+                # for the intermittent empty FreeRouter replies seen during evaluation.
+                response = await request_with_model_rate_limit(
+                    self.client,
+                    self.base_url,
+                    rate_limit_key=self.rate_limit_key,
+                    logger=logger,
+                    json=payload,
+                    headers=headers,
+                    replay_safe=False,
+                )
+                response.raise_for_status()
+                data = response.json()
+                if "choices" in data and data["choices"]:
+                    choice = data["choices"][0]
+                    finish_reason = choice.get("finish_reason")
+                    if "message" in choice:
+                        content = choice["message"].get("content", "") or ""
+                    elif "text" in choice:
+                        content = choice["text"] or ""
+                if "usage" in data:
+                    token_count = data["usage"].get("total_tokens")
             if not content:
                 raise RuntimeError("LLM endpoint returned no completion content")
             generation = {
@@ -691,5 +731,137 @@ class LLMClient:
             raise
         return parse_converse_response(payload)
 
+    def _chat_headers(self, request_id: Optional[str] = None) -> Dict[str, str]:
+        headers: Dict[str, str] = {}
+        if self.api_key and self.backend == "openai_compat":
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        elif self.api_key:
+            headers["api-key"] = self.api_key
+        if request_id:
+            headers["X-Request-ID"] = request_id
+        return headers
+
+    def _chat_payload(
+        self,
+        messages: List[Dict[str, str]],
+        json_schema: Optional[Dict[str, Any]],
+        temperature: float,
+        max_tokens: Optional[int],
+    ) -> Dict[str, Any]:
+        local_budget = self.backend in {"medswin_local", "local_http"} and (
+            not settings.CLOUD_MODE or self.backend == "medswin_local"
+        )
+        if local_budget:
+            messages = _redact_local_messages(messages)
+        else:
+            messages = last_check(messages)
+        payload: Dict[str, Any] = {"model": self.model, "messages": messages}
+        if not self.model.lower().startswith("gpt-5"):
+            payload["temperature"] = temperature
+        supplied_max_tokens = max_tokens if max_tokens is not None else _default_max_tokens()
+        if local_budget and supplied_max_tokens is None:
+            supplied_max_tokens = int(os.getenv("MEDSWIN_DEFAULT_MAX_TOKENS", "384"))
+        effective_max_tokens = supplied_max_tokens
+        if not effective_max_tokens and self.backend == "bedrock":
+            configured = int(settings.BEDROCK_MAX_OUTPUT_TOKENS or 0)
+            effective_max_tokens = configured if configured > 0 else 1024
+        if not effective_max_tokens and self.backend == "openai_compat":
+            configured = int(settings.OPENAI_COMPAT_MAX_OUTPUT_TOKENS or 0)
+            effective_max_tokens = configured if configured > 0 else 1024
+        if json_schema and not _schema_already_in_messages(messages, local_budget):
+            payload["messages"] = [{"role": "system", "content": schema_instruction(json_schema)}] + messages
+        if local_budget and effective_max_tokens:
+            payload["messages"] = fit_local_messages(payload["messages"], effective_max_tokens)
+            prompt_tokens = _estimate_message_tokens(payload["messages"])
+            effective_max_tokens = _clamp_local_completion_tokens(effective_max_tokens, prompt_tokens)
+        if effective_max_tokens:
+            if self.model.lower().startswith("gpt-5"):
+                payload["max_completion_tokens"] = effective_max_tokens
+            else:
+                payload["max_tokens"] = effective_max_tokens
+        if json_schema and local_budget and {"answer", "stance"} & set(json_schema.get("properties") or {}):
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "medswin_output", "schema": local_answer_schema(json_schema)},
+            }
+        if json_schema and self.backend == "openai_compat":
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "medswin_output", "schema": json_schema, "strict": False},
+            }
+        return payload
+
+    async def stream_llm(
+        self,
+        messages: List[Dict[str, str]],
+        json_schema: Optional[Dict[str, Any]] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        request_id: Optional[str] = None,
+    ) -> AsyncIterator[str]:
+        """Yield completion text as the gateway writes it. Callers must not show unchecked text."""
+        if temperature is None:
+            temperature = settings.GENERATION_TEMPERATURE
+        payload = self._chat_payload(messages, json_schema, temperature, max_tokens)
+        payload["stream"] = True
+        headers = self._chat_headers(request_id)
+        async with self.client.stream("POST", self.base_url, json=payload, headers=headers) as response:
+            if response.status_code in {502, 503, 504}:
+                await response.aread()
+                await asyncio.sleep(1.5)
+                async with self.client.stream("POST", self.base_url, json=payload, headers=headers) as retry:
+                    retry.raise_for_status()
+                    async for chunk in _iter_sse_text(retry):
+                        yield chunk
+                return
+            if response.status_code == 400 and "response_format" in payload:
+                await response.aread()
+                payload.pop("response_format", None)
+                async with self.client.stream("POST", self.base_url, json=payload, headers=headers) as retry:
+                    retry.raise_for_status()
+                    async for chunk in _iter_sse_text(retry):
+                        yield chunk
+                return
+            response.raise_for_status()
+            async for chunk in _iter_sse_text(response):
+                yield chunk
+
     async def close(self):
         await self.client.aclose()
+
+
+def _delta_text(delta: Any) -> str:
+    if not isinstance(delta, dict):
+        return ""
+    content = delta.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "".join(parts)
+    return ""
+
+
+async def _iter_sse_text(response: httpx.Response):
+    async for line in response.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        body = line[5:].strip()
+        if not body or body == "[DONE]":
+            continue
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            continue
+        choice = ((data.get("choices") or [{}])[0]) if isinstance(data, dict) else {}
+        text = _delta_text(choice.get("delta") or {})
+        if not text and isinstance(choice.get("message"), dict):
+            message_content = choice["message"].get("content")
+            text = message_content if isinstance(message_content, str) else ""
+        if text:
+            yield text

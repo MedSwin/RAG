@@ -92,3 +92,22 @@ def test_the_spec_is_public_and_documents_problem_errors(monkeypatch):
         assert list(chat[code]["content"]) == ["application/problem+json"]
     assert "Retry-After" in spec["paths"]["/api/v1/differential"]["post"]["responses"]["429"]["headers"]
     assert spec["components"]["securitySchemes"]["bearerAuth"]["scheme"] == "bearer"
+
+
+def test_openapi_documents_quota_429_on_search_and_embedding_and_lists_metrics():
+    from app.main import app
+
+    app.openapi_schema = None
+    spec = app.openapi()
+    for path, method in (
+        ("/api/v1/retrieval/search", "post"),
+        ("/api/v1/retrieval/search", "get"),
+        ("/api/v1/embedding/embed", "post"),
+        ("/api/v1/embedding/embed/batch", "post"),
+    ):
+        responses = spec["paths"][path][method]["responses"]
+        assert "429" in responses, path
+        assert "Retry-After" in responses["429"]["headers"], path
+    assert "/metrics" in spec["paths"]
+    assert "get" in spec["paths"]["/api/v1/pipelines/{pipeline}/chat/runs/{run_id}"]
+    assert "post" in spec["paths"]["/api/v1/pipelines/{pipeline}/chat/runs/{run_id}/cancel"]

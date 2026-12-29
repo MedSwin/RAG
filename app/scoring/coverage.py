@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 import re
+import unicodedata
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from app.core.config import settings
@@ -56,20 +57,30 @@ def _safety_score(passage: CandidatePassage) -> float:
     return clamp(hits * 0.18)
 
 
+def _fold(text: str) -> str:
+    """Drop accents so Behcet matches Behçet."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def keyword_in_text(keyword: str, text: str) -> bool:
     """Match a keyword as a whole token. A phrase matches as written."""
-    needle = (keyword or "").lower().strip()
+    needle = _fold(keyword or "").lower().strip()
     if not needle:
         return False
-    lowered = (text or "").lower()
+    lowered = _fold(text or "").lower()
     if " " in needle or "-" in needle:
         return needle in lowered
-    tokens = set(re.findall(r"[a-z0-9]+", (text or "").lower()))
+    tokens = set(re.findall(r"[a-z0-9]+", lowered))
     if needle in tokens:
         return True
     if needle.endswith("s") and needle[:-1] in tokens:
         return True
-    return f"{needle}s" in tokens
+    if f"{needle}s" in tokens:
+        return True
+    from app.medswin.topical import _spelling_forms
+
+    return any(form in tokens for form in _spelling_forms(needle))
 
 
 def score_passage_facets(
@@ -1092,6 +1103,8 @@ def _ungoverned_caution(text: str) -> bool:
     """True when caution wording is not cancelled by a nearby negation."""
     for match in _CAUTION.finditer(text or ""):
         window = text[max(0, match.start() - 48):match.start()]
+        # A negation governs only its own sentence: "not indicated here. Avoid X" still says avoid X.
+        window = re.split(r"[.!?;]\s+|\n", window)[-1]
         if _LOCAL_NEGATION.search(window):
             continue
         phrase = match.group(0).lower()
@@ -1129,10 +1142,29 @@ def _ungoverned_caution(text: str) -> bool:
     )
 
 
+def _recommends_what_it_cautions(text: str) -> bool:
+    """True when one sentence recommends a drug and the cautions name no other drug."""
+    from app.medswin.ledger import _has_recommendation_verb, intervention_tokens
+
+    advice, cautions = [], []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        if _ungoverned_caution(sentence):
+            cautions.append(sentence)
+        elif _has_recommendation_verb(sentence):
+            advice.append(sentence)
+    recommended = intervention_tokens(" ".join(advice))
+    return bool(recommended) and intervention_tokens(" ".join(cautions)) <= recommended
+
+
 def infer_polarity(passage: CandidatePassage, facet: ClinicalFacet) -> EvidencePolarity:
     text = passage.text or ""
     if _ungoverned_caution(text):
-        return EvidencePolarity.CONTRADICTS if facet.name != "safety_contraindications" else EvidencePolarity.SAFETY
+        if facet.name == "safety_contraindications":
+            return EvidencePolarity.SAFETY
+        # A guideline that recommends a drug and says when to avoid it limits its own advice.
+        if passage.source_type == SourceType.CPG and _recommends_what_it_cautions(text):
+            return EvidencePolarity.QUALIFIES
+        return EvidencePolarity.CONTRADICTS
     if _QUALIFY.search(text):
         return EvidencePolarity.QUALIFIES
     explicit = (passage.metadata or {}).get("polarity")

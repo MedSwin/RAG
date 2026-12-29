@@ -1132,7 +1132,10 @@ def test_a_saturated_queue_abstains_on_the_same_model():
     orchestrator._retrieve_with_sufficiency = _retrieve
     response = asyncio.run(orchestrator.chat(query="q", user_id="u1", org_id="org1"))
 
-    assert queue.calls == ["http://127.0.0.1:9/v1/chat/completions"]
+    assert queue.calls == [
+        "http://127.0.0.1:9/v1/chat/completions",
+        "http://127.0.0.1:9/v1/chat/completions",
+    ]
     assert response.generator_profile == "medswin"
     assert response.answer_artifact.abstained is True
     assert response.policy_decision.passed is False
@@ -1784,6 +1787,23 @@ def test_an_organisation_with_no_evidence_loaded_is_told_so():
     assert stored[-1].error_type == "NoEvidenceLoaded"
 
 
+def test_a_withheld_answer_still_leads_with_a_medication_alert():
+    import asyncio
+
+    stored = []
+    orchestrator = _no_passage_orchestrator(stored, chunks_in_org=1)
+    response = asyncio.run(
+        orchestrator.chat(
+            query="Can she take clarithromycin with simvastatin?",
+            user_id="u1",
+            org_id="org1",
+        )
+    )
+    assert response.policy_decision.passed is False
+    assert "Medication rule alert" in (response.answer or "")
+    assert "clarithromycin" in (response.answer or "").lower()
+
+
 def test_no_matching_passage_in_a_loaded_corpus_is_still_insufficient_evidence():
     import asyncio
 
@@ -1802,6 +1822,60 @@ def test_a_later_failed_pass_after_one_that_ran_is_not_called_a_failed_search():
     response = asyncio.run(orchestrator.chat(query="q", user_id="u1", org_id="org1"))
     assert "The available evidence is insufficient" in response.answer
     assert response.degraded_mode["retrieval"] and not response.degraded_mode.get("error")
+
+
+def test_a_withheld_curb65_question_still_states_the_score_computed_from_the_question():
+    import asyncio
+
+    from app.schemas.enums import PolicyAction
+    from app.schemas.evidence import EvidenceBundle, PolicyDecision
+
+    class Sessions:
+        async def create(self, session, org_id):
+            return {}
+
+    class Traces:
+        async def create(self, trace, org_id):
+            return {}
+
+    class Normalizer:
+        async def normalize(self, query, trace):
+            return QuerySpec(canonical_terms=["curb-65"])
+
+        def build_facets(self, query, query_spec, constraints, patient_id):
+            return []
+
+    decision = PolicyDecision(
+        passed=False,
+        action=PolicyAction.INSUFFICIENT_EVIDENCE,
+        reason="No evidence.",
+    )
+    bundle = EvidenceBundle(
+        passages=[],
+        total_tokens=0,
+        cpg_count=0,
+        emr_count=0,
+        lit_count=0,
+        policy_decision=decision,
+    )
+
+    async def _retrieve(**kwargs):
+        kwargs["trace"].policy_decisions.append(decision)
+        return bundle, type("Check", (), {"iteration": 0, "policy_decision": decision})()
+
+    orchestrator = MedSwinOrchestrator(
+        embedding_client=FakeEmbeddingClient(), reranker_client=None, pipeline=PipelineId.TWO_STAGE
+    )
+    orchestrator.session_repo = Sessions()
+    orchestrator.trace_repo = Traces()
+    orchestrator.normalizer = Normalizer()
+    orchestrator._retrieve_with_sufficiency = _retrieve
+    query = (
+        "Age 70. New confusion. Urea 8.2 mmol/L. Respiratory rate 32. "
+        "Blood pressure 85/50. What is this pneumonia patient's CURB-65 score?"
+    )
+    response = asyncio.run(orchestrator.chat(query=query, user_id="u1", org_id="org1"))
+    assert "CURB-65 score computed from the chart facts: 5" in response.answer
 
 
 def test_the_corpus_count_reads_the_organisation_only():

@@ -2,6 +2,15 @@
 
 from app.agents.synthesis import UNGROUNDED_ANSWER, SynthesisAgent
 from app.safety.grounding import ground_answer, split_sentences
+
+
+def test_a_digit_in_the_answer_matches_the_same_number_spelled_out_in_the_evidence():
+    grounded, report = ground_answer(
+        {"answer": "Mortality at 30 days was lower."},
+        ["Mortality at thirty days was lower in the treated group."],
+    )
+    assert grounded["answer"] == "Mortality at 30 days was lower."
+    assert report.removed == []
 from app.schemas.enums import SourceType
 from app.schemas.evidence import CandidatePassage, EvidenceBundle
 
@@ -77,6 +86,34 @@ async def test_synthesis_withholds_an_answer_with_no_grounded_sentence():
     assert artifact.abstained is True
     assert artifact.content == UNGROUNDED_ANSWER
     assert provenance.unsupported_claims[0]["numbers"] == ["60"]
+
+
+@pytest.mark.asyncio
+async def test_an_ungrounded_answer_is_still_withheld_when_the_model_marks_evidence_insufficient():
+    agent = SynthesisAgent(_Client(
+        '{"answer": "Give tecovirimat 60 mg/kg/day.", "evidence_used": [{"chunk_id": "lit-7", "use": "dose"}], '
+        '"uncertainty": "low", "contraindications_risks": [], "next_steps": [], "insufficient_evidence": true}'
+    ))
+    rendered, provenance, artifact = await agent.synthesize_with_artifact(
+        "Tecovirimat dose for Zika?", _bundle("Tecovirimat is approved for smallpox.")
+    )
+    assert artifact.abstained is True
+    assert artifact.content == UNGROUNDED_ANSWER
+    assert provenance.unsupported_claims[0]["numbers"] == ["60"]
+
+
+@pytest.mark.asyncio
+async def test_a_grounded_answer_is_kept_when_the_model_marks_evidence_insufficient():
+    agent = SynthesisAgent(_Client(
+        '{"answer": "Tecovirimat is approved for smallpox [lit-7].", "evidence_used": [{"chunk_id": "lit-7", "use": "approval"}], '
+        '"uncertainty": "low", "contraindications_risks": [], "next_steps": [], "insufficient_evidence": true}'
+    ))
+    rendered, provenance, artifact = await agent.synthesize_with_artifact(
+        "Tecovirimat use?", _bundle("Tecovirimat is approved for smallpox.")
+    )
+    assert artifact.abstained is False
+    assert "approved for smallpox" in rendered
+    assert provenance.unsupported_claims == []
 
 
 @pytest.mark.asyncio

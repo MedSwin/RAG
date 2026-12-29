@@ -71,6 +71,9 @@ class RecordingTraceRepo:
         self.traces.append((trace, org_id))
         return {}
 
+    async def get_by_session_id(self, session_id, org_id, user_id, limit=6):
+        return []
+
 
 def _orchestrator(passages=None):
     dense = FakeDense(passages)
@@ -83,6 +86,19 @@ def _orchestrator(passages=None):
     orch.session_repo = EmptyRepo()
     orch.trace_repo = RecordingTraceRepo()
     return orch, dense, llm
+
+
+def test_naive_cites_only_the_passages_the_answer_names():
+    class NamingLLM(FakeLLM):
+        async def call_llm(self, messages, temperature=0.2, **kwargs):
+            self.calls.append({"messages": messages, "temperature": temperature})
+            return {"content": "Metformin is usually continued when eGFR is stable [c1]."}
+
+    orch, _, _ = _orchestrator()
+    orch.llm = NamingLLM()
+    response = asyncio.run(orch.chat(query="Can metformin continue?", user_id="u1", org_id="org1", top_k=2))
+    assert response.answer_artifact.cited_chunk_ids == ["c1"]
+    assert [c.get("chunk_id") for c in response.citations] == ["c1"]
 
 
 def test_naive_retrieves_dense_top_k_and_always_generates():
@@ -115,6 +131,23 @@ def test_naive_retrieves_dense_top_k_and_always_generates():
     assert response.rerank_traces == []
 
 
+def test_naive_request_past_its_budget_ends_in_a_deadline_abstention(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "CHAT_DEADLINE_S", 0.2)
+    orch, _, llm = _orchestrator()
+
+    async def slow_generate(*_args, **_kwargs):
+        await asyncio.sleep(5)
+        return "too late", None
+
+    orch._generate = slow_generate
+    response = asyncio.run(orch.chat(query="Can metformin continue?", user_id="u1", org_id="org1"))
+    assert response.degraded_mode.get("deadline") is True
+    assert response.answer_artifact.abstained is True
+    assert "time allowed" in response.answer
+
+
 def test_naive_does_not_call_a_reranker_client():
     orch, _, _ = _orchestrator()
     assert getattr(orch, "reranker_client", None) is None
@@ -138,6 +171,44 @@ def test_naive_abstains_when_retrieval_is_empty():
     assert response.answer_artifact.abstained is True
     assert "insufficient" in response.answer.lower()
     assert llm.calls == []
+
+
+def test_naive_follow_up_keeps_the_earlier_question():
+    class HistoryRepo(RecordingTraceRepo):
+        async def get_by_session_id(self, session_id, org_id, user_id, limit=6):
+            return [{"query": "Does CTCF bind DNA?", "final_answer": "Yes. CTCF binds DNA."}]
+
+    class RecordingEmbed:
+        def __init__(self):
+            self.texts = []
+
+        async def embed(self, texts):
+            self.texts.extend(texts)
+            return [np.array([1.0, 0.0], dtype=np.float32)]
+
+    embed = RecordingEmbed()
+    llm = FakeLLM()
+    orch = NaiveRAGOrchestrator(
+        embedding_client=embed,
+        llm_client=llm,
+        dense_retriever=FakeDense(),
+    )
+    orch.session_repo = EmptyRepo()
+    orch.trace_repo = HistoryRepo()
+    asyncio.run(
+        orch.chat(
+            query="Is it involved in chromatin looping?",
+            user_id="u1",
+            org_id="org1",
+            session_id="sess-1",
+        )
+    )
+    assert embed.texts
+    assert "Does CTCF bind DNA?" in embed.texts[0]
+    assert "Is it involved in chromatin looping?" in embed.texts[0]
+    prompt = llm.calls[0]["messages"][1]["content"]
+    assert "Does CTCF bind DNA?" in prompt
+    assert "Is it involved in chromatin looping?" in prompt
 
 
 def test_naive_keeps_the_answer_when_the_session_write_fails():
@@ -266,6 +337,62 @@ def test_compare_responses_reports_overlap_and_medswin_abstention():
     assert diff["jaccard"] == 1 / 3
     assert "empty context" not in NAIVE_POLICY_REASON
     assert "only when dense retrieval returns passages" in NAIVE_POLICY_REASON
+
+
+def test_naive_stream_sends_the_answer_only_after_the_medication_alert():
+    from app.core import progress
+
+    dense = FakeDense(
+        [
+            CandidatePassage(
+                chunk_id="c1",
+                doc_id="d1",
+                source_type=SourceType.LIT,
+                text="Clarithromycin can raise simvastatin levels.",
+                dense_score=0.91,
+            )
+        ]
+    )
+    llm = FakeLLM()
+    orch = NaiveRAGOrchestrator(embedding_client=FakeEmbeddingClient(), llm_client=llm, dense_retriever=dense)
+    orch.session_repo = EmptyRepo()
+    orch.trace_repo = RecordingTraceRepo()
+    deltas = []
+
+    def listener(event, data):
+        if event == "delta":
+            deltas.append(data["text"])
+
+    with progress.listening(listener):
+        response = asyncio.run(
+            orch.chat(query="Can she take clarithromycin with simvastatin?", user_id="u1", org_id="org1")
+        )
+    assert "Medication rule alert" in (response.answer or "")
+    assert deltas
+    assert "Medication rule alert" in deltas[0]
+    assert "Naive answer from top-K passages." in deltas[0]
+
+
+def test_naive_leads_with_a_medication_alert_when_the_question_names_a_pair():
+    dense = FakeDense(
+        [
+            CandidatePassage(
+                chunk_id="c1",
+                doc_id="d1",
+                source_type=SourceType.LIT,
+                text="Clarithromycin can raise simvastatin levels.",
+                dense_score=0.91,
+            )
+        ]
+    )
+    llm = FakeLLM()
+    orch = NaiveRAGOrchestrator(embedding_client=FakeEmbeddingClient(), llm_client=llm, dense_retriever=dense)
+    orch.session_repo = EmptyRepo()
+    orch.trace_repo = RecordingTraceRepo()
+    response = asyncio.run(
+        orch.chat(query="Can she take clarithromycin with simvastatin?", user_id="u1", org_id="org1")
+    )
+    assert "Medication rule alert" in (response.answer or "")
 
 
 def test_naive_search_and_answer_drop_the_phone():

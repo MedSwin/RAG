@@ -23,6 +23,7 @@ import httpx
 
 from app.core.config import settings
 from app.safety import drug_rules
+from app.safety.patient_text import question_for_decider
 from app.services.medswin.governance import redact_phi_text
 from app.services.prompts import decision as prompt
 
@@ -99,7 +100,8 @@ def patient_facts(chart: str, today: Optional[Any] = None) -> Optional[str]:
 def question_names_the_patient(question: str, chart: str) -> bool:
     """True when the question repeats a word from a name, next-of-kin or GP line of the chart."""
     lowered = (question or "").lower()
-    for line in _NAME_LINE.findall(chart or ""):
+    # A name already replaced by a marker is no longer in the question.
+    for line in _NAME_LINE.findall(re.sub(r"\[REDACTED_\w+\]", "", chart or "")):
         for word in re.findall(r"[A-Za-z][A-Za-z'\-]{2,}", line):
             if re.search(rf"(?<![a-z]){re.escape(word.lower())}(?![a-z])", lowered):
                 return True
@@ -143,7 +145,7 @@ async def decide_yes_no(
     body = {
         "model": settings.DECISION_MODEL,
         "input": (
-            f"QUESTION: {redact_phi_text(query)}\n\n"
+            f"QUESTION: {question_for_decider(query)}\n\n"
             + (f"PATIENT FACTS:\n{facts}\n\n" if facts else "")
             + f"EVIDENCE:\n{_evidence(passages)}"
         ),

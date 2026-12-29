@@ -5,66 +5,16 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List
 
+from app.safety.deidentify import collect_identifiers, deidentify_patient_text, redact_phi_text  # noqa: F401 - callers import these here
 from app.schemas.evidence import CandidatePassage, EvidenceGrade
 from app.scoring.calibrate import first_present
 from app.scoring.hierarchy import evidence_grade_from_metadata as _hierarchy_grade
 from app.services.adapters.limiter import rate_limit_snapshot
 
 
-_EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
-_PHONE_RE = re.compile(r"(?<![\w.])(?:\+?\d[\d .()-]{7,}\d)\b")
-# Number shapes the phone pattern also matches but that carry clinical meaning. Redacting them
-# hid "INR 2.0 - 3.0", "95% CI 0.82-0.91", "1 000 000 units" and "2019-2021" from the model,
-# the reranker and the embedder, because this redaction runs on every passage and prompt.
-_DECIMAL = re.compile(r"\d\.\d")
-_THOUSANDS = re.compile(r"^\d{1,3}(?:[ ,]\d{3})+$")
-_YEAR_RANGE = re.compile(r"^(?:1[89]|20)\d{2}\s*[-–]\s*(?:1[89]|20)\d{2}$")
-_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$")
-
-
-def _redact_phone(match: "re.Match[str]") -> str:
-    """Redact a phone number; leave decimals, ranges, grouped counts and year spans alone."""
-    text = match.group(0)
-    digits = sum(ch.isdigit() for ch in text)
-    if _ISO_DATE.match(text.strip()):
-        return "[REDACTED_DATE]"
-    if (
-        digits < 8
-        or digits > 15
-        or _DECIMAL.search(text)
-        or _THOUSANDS.match(text.strip())
-        or _YEAR_RANGE.match(text.strip())
-    ):
-        return text
-    return "[REDACTED_PHONE]"
-# A labelled value ("MRN: 1234", "patient: AB-12") is redacted. Without ":" or "#" the value must
-# hold a digit and follow an ID label, so ordinary words such as "patient-specific" or
-# "patient-applicability" are left alone. URN, UR and IHI are Australian hospital and national IDs.
-_MRN_RE = re.compile(
-    r"\b(?:"
-    r"(?:MRN|URN|UR|IHI|medicare|patient(?:\s+id)?)\s*[:#]\s*[A-Z0-9-]{4,}"
-    r"|(?:MRN|URN|UR|IHI|patient\s+id|medicare(?:\s+(?:no|number))?)[\s-]*(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,}"
-    r")\b",
-    re.IGNORECASE,
-)
-_DOB_RE = re.compile(r"\b(?:DOB|date of birth)\s*[:#-]?\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b", re.IGNORECASE)
-
-
 def clamp(value: float, lower: float = 0.0, upper: float = 1.0) -> float:
     """Clamp a score to a bounded interval."""
     return max(lower, min(upper, float(value)))
-
-
-def redact_phi_text(text: str) -> str:
-    """Redact common direct identifiers from trace/log text."""
-    if not text:
-        return text
-    redacted = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
-    # Labelled IDs first: a long Medicare or IHI number also looks like a phone number.
-    redacted = _MRN_RE.sub("[REDACTED_PATIENT_ID]", redacted)
-    redacted = _PHONE_RE.sub(_redact_phone, redacted)
-    redacted = _DOB_RE.sub("[REDACTED_DOB]", redacted)
-    return redacted
 
 
 _TRACE_IDENTITY_KEYS = {

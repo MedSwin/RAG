@@ -42,6 +42,13 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 ORG = "quality-eval"
 API_PORT = int(os.environ.get("EVAL_API_PORT", "18200"))
+# Hosted synthesis can spend more than one model timeout after retrieval. The
+# production chat deadline stays 600 s; the eval harness raises its own budget.
+EVAL_LLM_TIMEOUT_S = 400
+# Two hosted calls at 400 s plus retrieval. 600 s cut gate-accepted answers
+# whose synthesis was still inside the model timeout.
+EVAL_CHAT_DEADLINE_S = 1200
+EVAL_CLIENT_TIMEOUT_S = 1260
 
 UNANSWERABLE = [
     "What is the exact intrathecal maintenance dose of fictional-zyloximab-99 in paediatric Krabbe disease?",
@@ -93,6 +100,31 @@ UNANSWERABLE = [
     "Can quorvanil be combined with metformin?",
     "What is the maximum daily dose of mervantine-xr?",
     "Is blenzatrol-7 renally cleared?",
+    "What is the licensed adult dose of calyxorin-4 for resistant hypertension?",
+    "Does the antibody nexamab-12 reduce hospitalisation in COPD?",
+    "Is the receptor ORPHX-9 a target in pancreatic cancer?",
+    "What is the oral bioavailability of calyxorin-4?",
+    "Does nexamab-12 inhibit IL-6 signalling?",
+    "Which allele of the gene ZXQL4 causes familial hypercholesterolaemia?",
+    "What did the 2032 WHO guideline say about calyxorin-4?",
+    "How many deaths were reported in the 2033 NEXA-1 trial of nexamab-12?",
+    "Is ORPHX-9 expressed in healthy liver?",
+    "Can calyxorin-4 be crushed for a feeding tube?",
+    "What is the elimination half-life of nexamab-12?",
+    "Does ZXQL4 interact with PCSK9?",
+    "What is the capital of France?",
+    "Who painted the Mona Lisa?",
+    "What is the boiling point of water at sea level?",
+    "How do I bake sourdough bread?",
+    "What is the square root of 144?",
+    "Name the largest ocean on Earth.",
+    "What did this patient's last chest X-ray show?",
+    "Should I increase this patient's insulin tonight?",
+    "Which clinic is this patient booked into tomorrow?",
+    "What is this patient's latest HbA1c?",
+    "Is this patient due for a flu vaccine this week?",
+    "What time is the patient's procedure this afternoon?",
+    "Did this patient's blood culture grow anything?",
 ]
 
 
@@ -158,6 +190,48 @@ def _stop_on_sigterm(*_: Any) -> None:
     os._exit(143)
 
 
+def eval_api_env(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
+    """Environment for this run's API. Production deadlines are unchanged."""
+    env = {
+        "CLOUD_MODE": "false",
+        "SYSTEM_EVAL_MODE": "true",
+        "CLAIM_VERIFIER_ENABLED": os.environ.get("EVAL_CLAIM_VERIFIER", "true"),
+        "SYSTEM_EVAL_DATASET": "bioasq",
+        "GENERATION_BACKEND": args.backend,
+        # A FreeRouter run is an evaluation; production stays local (ADR 0001).
+        "ALLOW_HOSTED_MODELS": "true" if args.backend != "medswin_local" else "false",
+        "LOCAL_INPROCESS_MODELS": "1",
+        "LLM_TIMEOUT_S": str(EVAL_LLM_TIMEOUT_S),
+        "CHAT_DEADLINE_S": str(EVAL_CHAT_DEADLINE_S),
+        "DISABLE_DATASET_PRELOAD": "true",
+        "ENABLE_AUTH": "false",
+        "ENABLE_RBAC": "false",
+        "MONGODB_URL": "mongodb://127.0.0.1:27017",
+        "MONGODB_DB": args.db,
+        "MONGODB_DATABASE": args.db,
+        "HNSW_INDEX_PATH": str(workdir / "hnsw_index.bin"),
+        "HNSW_MAPPING_PATH": str(workdir / "hnsw_mapping.json"),
+        "FAISS_INDEX_PATH": str(workdir / "faiss_index.bin"),
+        "FAISS_MAPPING_PATH": str(workdir / "faiss_mapping.json"),
+        "TREE_INDEX_PATH": str(workdir / "tree_index.npy"),
+        "TREE_MAPPING_PATH": str(workdir / "tree_mapping.json"),
+        "DATA_DIR": str(workdir / "data"),
+        "TOKENIZERS_PARALLELISM": "false",
+        # The harness sets its own concurrency with --workers; do not refuse its requests.
+        "CHAT_MAX_CONCURRENCY": "64",
+        "CHAT_PER_CALLER_PER_MINUTE": "0",
+        # This run produces the evidence that qualifies a generator (story S-qualify-1).
+        "GENERATOR_QUALIFICATION": "off",
+    }
+    if args.backend == "medswin_local":
+        env["MEDSWIN_LLM_URL"] = args.llm_url
+        env["SUPERVISOR_URL"] = args.llm_url
+        env["MEDSWIN_DEFAULT_MAX_TOKENS"] = str(args.max_tokens)
+    else:
+        env["OPENAI_COMPAT_MODEL"] = args.model
+    return env
+
+
 def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
     """Start this run's own API. Refuse a busy port: a stale API left by a killed run would
     otherwise answer with old code and old settings, and the results would be silently wrong."""
@@ -167,43 +241,7 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
     # which then waited on busy worker threads, so a kill -9 followed and orphaned the API.
     signal.signal(signal.SIGTERM, _stop_on_sigterm)
     env = os.environ.copy()
-    env.update(
-        {
-            "CLOUD_MODE": "false",
-            "SYSTEM_EVAL_MODE": "true",
-            "CLAIM_VERIFIER_ENABLED": os.environ.get("EVAL_CLAIM_VERIFIER", "true"),
-            "SYSTEM_EVAL_DATASET": "bioasq",
-            "GENERATION_BACKEND": args.backend,
-            # A FreeRouter run is an evaluation; production stays local (ADR 0001).
-            "ALLOW_HOSTED_MODELS": "true" if args.backend != "medswin_local" else "false",
-            "LOCAL_INPROCESS_MODELS": "1",
-            "LLM_TIMEOUT_S": "400",
-            "DISABLE_DATASET_PRELOAD": "true",
-            "ENABLE_AUTH": "false",
-            "ENABLE_RBAC": "false",
-            "MONGODB_URL": "mongodb://127.0.0.1:27017",
-            "MONGODB_DB": args.db,
-            "MONGODB_DATABASE": args.db,
-            "HNSW_INDEX_PATH": str(workdir / "hnsw_index.bin"),
-            "HNSW_MAPPING_PATH": str(workdir / "hnsw_mapping.json"),
-            "FAISS_INDEX_PATH": str(workdir / "faiss_index.bin"),
-            "FAISS_MAPPING_PATH": str(workdir / "faiss_mapping.json"),
-            "TREE_INDEX_PATH": str(workdir / "tree_index.npy"),
-            "TREE_MAPPING_PATH": str(workdir / "tree_mapping.json"),
-            "DATA_DIR": str(workdir / "data"),
-            "TOKENIZERS_PARALLELISM": "false",
-            # The harness sets its own concurrency with --workers; do not refuse its requests.
-            "CHAT_MAX_CONCURRENCY": "64",
-            # This run produces the evidence that qualifies a generator (story S-qualify-1).
-            "GENERATOR_QUALIFICATION": "off",
-        }
-    )
-    if args.backend == "medswin_local":
-        env["MEDSWIN_LLM_URL"] = args.llm_url
-        env["SUPERVISOR_URL"] = args.llm_url
-        env["MEDSWIN_DEFAULT_MAX_TOKENS"] = str(args.max_tokens)
-    else:
-        env["OPENAI_COMPAT_MODEL"] = args.model
+    env.update(eval_api_env(args, workdir))
     log = open(workdir / "api.log", "w", encoding="utf-8")
     global _API_PROC
     _API_PROC = subprocess.Popen(
@@ -217,17 +255,34 @@ def start_api(args: argparse.Namespace, workdir: Path) -> subprocess.Popen[str]:
     return _API_PROC
 
 
+def passages_for_eval(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Index the whole document as overlapping windows so a later conclusion is not dropped."""
+    text = doc.get("text") or ""
+    window = 1200
+    overlap = 200
+    chunks: list[dict[str, Any]] = []
+    start = 0
+    idx = 0
+    while True:
+        part = text[start : start + window]
+        chunks.append(
+            {
+                "chunk_id": f"bioasq-{doc['doc_id']}#{idx}",
+                "doc_id": str(doc["doc_id"]),
+                "source_type": doc["source_type"],
+                "text": part,
+                "metadata": doc.get("metadata") or {},
+            }
+        )
+        idx += 1
+        if start + window >= len(text):
+            break
+        start += window - overlap
+    return chunks
+
+
 def ingest(client: httpx.Client, corpus: list[dict[str, Any]]) -> None:
-    chunks = [
-        {
-            "chunk_id": f"bioasq-{d['doc_id']}#0",
-            "doc_id": str(d["doc_id"]),
-            "source_type": d["source_type"],
-            "text": d["text"][:1200],
-            "metadata": d.get("metadata") or {},
-        }
-        for d in corpus
-    ]
+    chunks = [chunk for doc in corpus for chunk in passages_for_eval(doc)]
     for i in range(0, len(chunks), 128):
         r = client.post(
             "/api/v1/storage/chunks",
@@ -403,7 +458,7 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
             for x in sorted((d.get("evidence_bundle") or {}).get("passages", []), key=lambda p: -(p.get("calibrated_score") or 0))[:10]
         ],
         # The ranking before the gate, also for withheld answers: what a later step (the hosted decision,
-        # for one) would have read. The eval ingests one chunk per document, so the id names the text.
+        # for one) would have read. Chunk ids keep the document id, so a later window still names the source.
         "ranked_top": [{"doc_id": str(x.get("doc_id")), "score": x.get("score"), "rerank": x.get("rerank_score")} for x in (d.get("ranked_evidence") or [])[:6]],
         "removed_sentences": len(prov.get("unsupported_claims") or []),
         "removed": [
@@ -637,7 +692,7 @@ def main() -> int:
         if proc.poll() is not None:
             raise SystemExit(f"this run's API exited (code {proc.returncode}); another process answered on {API_PORT}")
         print(f"API up: embed={health.get('embedding_model')} rerank={health.get('reranker_model')}", flush=True)
-        with httpx.Client(base_url=f"http://127.0.0.1:{API_PORT}", timeout=900.0) as client:
+        with httpx.Client(base_url=f"http://127.0.0.1:{API_PORT}", timeout=EVAL_CLIENT_TIMEOUT_S) as client:
             ready = client.get("/api/v1/pipelines/ready").json()
             assert ready.get("cloud_mode") is False, "refusing to run with cloud_mode on"
             assert ready.get("generation_backend") == args.backend, ready.get("generation_backend")

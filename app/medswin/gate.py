@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -16,10 +17,18 @@ from app.schemas.evidence import (
 )
 from app.schemas.facets import ClinicalFacet, FacetCoverage
 from app.schemas.traces import SufficiencyCheck
-from app.medswin.topical import TOPICAL_FACET, topical_coverage
+from app.medswin.topical import (
+    TOPICAL_FACET,
+    asks_for_chart_fact,
+    clinical_evidence_is_relevant,
+    facet_label,
+    names_missing_from,
+    question_in_scope,
+    topical_coverage,
+)
 from app.scoring.coverage import compute_facet_coverage
 from app.scoring.utility import estimate_marginal_utility_per_token
-from app.medswin.ledger import detect_contradictions
+from app.medswin.ledger import PATIENT_CHART_ID, detect_contradictions
 
 
 def _passage_confidence(passage: CandidatePassage) -> Optional[float]:
@@ -29,39 +38,56 @@ def _passage_confidence(passage: CandidatePassage) -> Optional[float]:
     return float(passage.calibrated_score)
 
 
-def _confidence_vote(passages: List[CandidatePassage]) -> tuple[bool, bool, float]:
-    """Return inclusion pass, mean-confidence pass, and the mean score."""
-    scores = [_passage_confidence(passage) for passage in passages]
-    known = [score for score in scores if score is not None]
-    mean_confidence = sum(known) / len(known) if known else 0.0
-    inclusion_ok = bool(passages) and all(
-        score is not None and score >= settings.SUFF_T_INCLUSION for score in scores
-    )
-    mean_ok = bool(passages) and mean_confidence >= settings.SUFF_T_MEAN_CONF
-    return inclusion_ok, mean_ok, mean_confidence
+STRONG, MODERATE, LIMITED, WITHHELD = "strong", "moderate", "limited", "withheld"
+
+_NOT_ENOUGH = "Evidence remains insufficient for clinician CDS after policy-bounded retrieval."
+_SOURCE_FACETS = {
+    "guideline_concordance": (SourceType.CPG, "guideline"),
+    "safety_contraindications": (SourceType.SAFETY, "drug-safety source"),
+    "patient_applicability": (SourceType.EMR, "patient record"),
+}
 
 
-def _confidence_gap(
-    passages: List[CandidatePassage],
-    inclusion_ok: bool,
-    mean_ok: bool,
-    mean_confidence: float,
-) -> Optional[str]:
-    """Name the confidence failure. An empty set stays on the provenance path."""
-    if not passages:
-        return None
-    if not inclusion_ok:
-        return f"A passage is below the inclusion threshold {settings.SUFF_T_INCLUSION:.2f}."
-    if not mean_ok:
-        return (
-            f"Mean passage confidence {mean_confidence:.2f} is below "
-            f"{settings.SUFF_T_MEAN_CONF:.2f}."
-        )
-    return None
+def _can_supply_name(passage: CandidatePassage) -> bool:
+    """A named passage may support a limited answer at 0.50. A 0.10 mention may not."""
+    score = _passage_confidence(passage)
+    if score is None:
+        return passage.fusion_score is not None or passage.dense_score is not None
+    return score >= 0.50
+
+
+def _usable(passages: List[CandidatePassage]) -> tuple[List[CandidatePassage], float]:
+    """Return the passages that clear inclusion, and their mean score.
+
+    A weak passage is left out. It does not veto a strong one (ADR 0008). When none clears
+    inclusion the mean is over every scored passage, so the audit still shows how weak they were.
+    """
+    known = [(p, score) for p in passages if (score := _passage_confidence(p)) is not None]
+    strong = [(p, score) for p, score in known if score >= settings.SUFF_T_INCLUSION]
+    scores = [score for _, score in strong or known]
+    return [p for p, _ in strong], sum(scores) / len(scores) if scores else 0.0
+
+
+def _missing_source_gaps(missing: List[str], needs_source: bool, sources: set) -> List[str]:
+    """Say in plain words which kinds of evidence were not found."""
+    gaps = []
+    covered = set()
+    if needs_source and not sources & {SourceType.CPG, SourceType.SAFETY}:
+        gaps.append("No guideline or drug-safety source was found for this question.")
+        covered = {"guideline_concordance", "safety_contraindications"}
+    for name in missing:
+        if name in covered:
+            continue
+        source, label = _SOURCE_FACETS.get(name, (None, ""))
+        if source is not None and source not in sources:
+            gaps.append(f"No {label} was found for this question.")
+        else:
+            gaps.append(f"The evidence found only partly covers {facet_label(name)}.")
+    return gaps
 
 
 class EvidenceGate:
-    """Paper sufficiency contract with bootstrap LCB + entropy + contradiction + ε_U."""
+    """Grade the evidence: strong, moderate, limited or withheld (ADR 0008)."""
 
     def __init__(self):
         self.max_loops = settings.MAX_RETRIEVE_LOOPS
@@ -127,11 +153,47 @@ class EvidenceGate:
         clinical_scope: ClinicalScope,
         contradictions: Optional[List[ContradictionPair]] = None,
         stop_retrieval: bool = False,
+        query: Optional[str] = None,
     ) -> PolicyDecision:
+        """Withhold for a blocker, otherwise answer with a grade and the gaps stated.
+
+        ``query`` lets a clinical question with a missing source type be answered as limited: the
+        evidence must first be shown to be about what the question names. Without it the gate cannot
+        tell incomplete evidence from irrelevant evidence, so a missing facet still withholds.
+        """
+        # Read before weak passages are left out: a weak passage may not support an answer, but a
+        # warning in it still counts.
+        contradictions = contradictions if contradictions is not None else detect_contradictions(ledger)
+        usable, mean_confidence = _usable(passages)
+        below_inclusion = False
+        # ADR 0008: withhold only when there is no relevant evidence. A named, on-topic
+        # passage below 0.55, or a rerank miss, is answered as limited rather than hidden.
+        # A stronger unnamed hit must not hide that named passage. A 0.10 mention still cannot
+        # supply the name.
+        if query and passages and names_missing_from(query, usable):
+            named = [
+                p
+                for p in passages
+                if _can_supply_name(p) and not names_missing_from(query, [p])
+            ]
+            if named and not names_missing_from(query, usable + named):
+                usable = list({p.chunk_id: p for p in [*usable, *named]}.values())
+                below_inclusion = True
+                scores = [
+                    score
+                    for p in usable
+                    if (score := (_passage_confidence(p) or p.fusion_score or p.dense_score)) is not None
+                ]
+                mean_confidence = sum(scores) / len(scores) if scores else 0.0
+        weak_ids = {p.chunk_id for p in passages} - {p.chunk_id for p in usable} if usable else set()
+        ledger = [entry for entry in ledger if entry.chunk_id not in weak_ids]
         ledger_facets = [f for f in facets if f.name != TOPICAL_FACET]
         coverage = compute_facet_coverage(ledger_facets, ledger) if ledger_facets else []
-        coverage += [topical_coverage(f, passages, settings.SUFF_T_INCLUSION) for f in facets if f.name == TOPICAL_FACET]
-        contradictions = contradictions if contradictions is not None else detect_contradictions(ledger)
+        coverage += [
+            topical_coverage(f, usable or passages, settings.SUFF_T_INCLUSION)
+            for f in facets
+            if f.name == TOPICAL_FACET
+        ]
         missing = [
             item.facet
             for item in coverage
@@ -145,31 +207,21 @@ class EvidenceGate:
         unresolved_critical = any(item.severity == "high" for item in unresolved)
         marginal = estimate_marginal_utility_per_token(passages, coverage)
         can_retrieve_more = iteration < self.max_loops - 1 and not stop_retrieval
-        contradiction_overflow = len(unresolved) > settings.SUFF_MAX_CONTRADICTIONS
-        provenance_ok = bool(passages) and all(
+        # A caution in this patient's own chart blocks whatever the grade of the source it opposes.
+        chart_conflict = any(
+            item.severity != "low" and PATIENT_CHART_ID in (item.chunk_id_a, item.chunk_id_b) for item in unresolved
+        )
+        inclusion_ok = bool(usable)
+        mean_ok = inclusion_ok and mean_confidence >= settings.SUFF_T_MEAN_CONF
+        # A weak unused hit may lack identity. Only passages that can support the answer must be sourced.
+        sourced = usable or passages
+        provenance_ok = all(
             bool(p.chunk_id)
             and bool(p.doc_id)
             and bool(p.source_type)
             and not (p.metadata or {}).get("weak_provenance")
-            for p in passages
+            for p in sourced
         )
-        inclusion_ok, mean_ok, mean_confidence = _confidence_vote(passages)
-        confidence_gap = _confidence_gap(passages, inclusion_ok, mean_ok, mean_confidence)
-        provenance_only = (
-            bool(passages)
-            and not provenance_ok
-            and not missing
-            and not unresolved_critical
-            and not contradiction_overflow
-        )
-        bundle_ok = (
-            not missing
-            and not unresolved_critical
-            and not contradiction_overflow
-            and provenance_ok
-        )
-
-        caution_blocks = contradiction_overflow and not unresolved_critical
         from app.medswin.cds import _caution_drug_name, _caution_summary, _conflict_summary
 
         medium_open = any(not item.resolved and item.severity == "medium" for item in unresolved)
@@ -187,11 +239,6 @@ class EvidenceGate:
                     _caution_drug_name(passages, None, contradictions or [], severity="qualifier")
                 )
             )
-        caution_reason = " ".join(reason_parts) if caution_blocks else ""
-        if caution_blocks and not caution_reason:
-            caution_reason = _caution_summary("")
-        if caution_blocks and missing:
-            caution_reason = f"{caution_reason} Required facets remain open."
         high_name = (
             _caution_drug_name(passages, None, contradictions or [], severity="high")
             if unresolved_critical
@@ -202,54 +249,93 @@ class EvidenceGate:
             if high_name
             else "Unresolved evidence conflicts need clinician review."
         )
-        if unresolved_critical and missing:
-            high_reason = f"{high_reason} Required facets remain open."
-        if unresolved_critical and reason_parts:
-            high_reason = f"{high_reason} {' '.join(reason_parts)}"
-        if bundle_ok and confidence_gap is None:
-            action = PolicyAction.ACCEPT
-            reason = (
-                "All required clinical facets passed LCB, entropy, contradiction, "
-                "inclusion, and mean-confidence gates."
-            )
-            passed = True
-        elif can_retrieve_more and (
+        # The only reasons to withhold (ADR 0008), most serious first.
+        blocker = None
+        if unresolved_critical:
+            blocker = " ".join([high_reason, *reason_parts])
+        elif chart_conflict:
+            blocker = " ".join(reason_parts)
+        elif query and not question_in_scope(query):
+            blocker = _NOT_ENOUGH
+        elif not passages:
+            blocker = _NOT_ENOUGH
+        elif not provenance_ok:
+            blocker = "A selected passage is missing a source identity."
+        elif not usable:
+            blocker = f"No passage reaches the inclusion threshold {settings.SUFF_T_INCLUSION:.2f}."
+        elif TOPICAL_FACET in missing or (
             missing
-            or unresolved_critical
-            or contradiction_overflow
-            or not provenance_ok
-            or marginal > settings.SUFF_MIN_MARGINAL_UTILITY
-            or confidence_gap is not None
+            and not clinical_evidence_is_relevant(
+                query or "", usable, settings.SUFF_TOPICAL_THRESHOLD, settings.SUFF_T_INCLUSION
+            )
         ):
-            action = PolicyAction.RETRIEVE_MORE
-            reason = (
-                confidence_gap
-                if bundle_ok and confidence_gap
-                else "A selected passage is missing a source identity."
-                if provenance_only
-                else caution_reason
-                if caution_blocks
-                else high_reason
-                if unresolved_critical
-                else "Required facets, contradiction adjudication, or marginal utility justify targeted retrieval."
+            # ADR 0008: a question whose names are already in usable passages is answered
+            # with the gap stated. This covers a factual topical miss, a clinical rerank miss,
+            # and a clinical question whose ordinary terms are only partly covered.
+            # Patient-specific lookups and missing-name cases still withhold.
+            names_present_gap_only = (
+                bool(query)
+                and bool(usable)
+                and not names_missing_from(query, usable)
+                and (
+                    set(missing) <= {TOPICAL_FACET}
+                    or bool(names_missing_from(query, []))
+                )
+                and not (
+                    asks_for_chart_fact(query or "")
+                    and not any(p.source_type == SourceType.EMR for p in usable)
+                )
             )
-            passed = False
+            if not names_present_gap_only:
+                blocker = _NOT_ENOUGH
+        elif query and names_missing_from(query, usable):
+            blocker = _NOT_ENOUGH
+
+        sources = {p.source_type for p in usable}
+        needs_source = any(
+            f.required and f.name in {"guideline_concordance", "safety_contraindications"} for f in facets
+        )
+        gaps = reason_parts + _missing_source_gaps(missing, needs_source, sources)
+        if inclusion_ok and not mean_ok:
+            gaps.append("The passages found match this question only modestly.")
+        if below_inclusion:
+            gaps.append("The passages found are below the usual inclusion score, so the answer is limited.")
+        topical = next((item for item in coverage if item.facet == TOPICAL_FACET), None)
+        partly_on_topic = bool(topical) and topical.coverage_probability < settings.SUFF_FACET_THRESHOLD
+        if partly_on_topic and not missing:
+            gaps.append("The evidence found only partly matches this question.")
+
+        if blocker:
+            grade = WITHHELD
+        elif missing or not mean_ok or below_inclusion or (needs_source and not sources & {SourceType.CPG, SourceType.SAFETY}):
+            grade = LIMITED
+        elif unresolved or partly_on_topic:
+            grade = MODERATE
         else:
+            grade = STRONG
+
+        passed = False
+        if can_retrieve_more and grade in (LIMITED, WITHHELD):
+            action = PolicyAction.RETRIEVE_MORE
+            grade = None
+            if blocker and blocker != _NOT_ENOUGH:
+                reason = blocker
+            elif not mean_ok and not missing:
+                reason = (
+                    f"Mean passage confidence {mean_confidence:.2f} is below {settings.SUFF_T_MEAN_CONF:.2f}."
+                )
+            else:
+                reason = "Required evidence is missing, so another targeted search is justified."
+        elif blocker:
             action = PolicyAction.INSUFFICIENT_EVIDENCE
-            reason = (
-                confidence_gap
-                if bundle_ok and confidence_gap
-                else "A selected passage is missing a source identity."
-                if provenance_only
-                else caution_reason
-                if caution_blocks
-                else high_reason
-                if unresolved_critical
-                else "Evidence remains insufficient for clinician CDS after policy-bounded retrieval."
-            )
-            passed = False
+            reason = blocker
+        else:
+            action = PolicyAction.ACCEPT
+            passed = True
+            reason = " ".join(gaps) or "The evidence found covers every part of this question."
 
         hints = self._retrieval_hints(missing, contradictions)
+        hints["weak_passage_ids"] = sorted(weak_ids)
         hints["mean_confidence"] = round(mean_confidence, 4)
         hints["inclusion_threshold"] = settings.SUFF_T_INCLUSION
         hints["mean_confidence_threshold"] = settings.SUFF_T_MEAN_CONF
@@ -268,6 +354,8 @@ class EvidenceGate:
             missing_facets=missing,
             retrieval_hints=hints,
             routed_agent=hints.get("routed_agent"),
+            grade=grade,
+            gaps=gaps,
         )
         self.last_decision = decision
         self.last_coverage = coverage
@@ -284,6 +372,7 @@ class EvidenceGate:
         query_spec: Optional[QuerySpec] = None,
         contradictions: Optional[List[ContradictionPair]] = None,
         stop_retrieval: bool = False,
+        query: Optional[str] = None,
     ) -> SufficiencyCheck:
         constraints = constraints or {}
         scope = self._clinical_scope(constraints)
@@ -297,6 +386,7 @@ class EvidenceGate:
             scope,
             contradictions=contradictions,
             stop_retrieval=stop_retrieval,
+            query=query,
         )
         cpg = [p for p in passages if p.source_type == SourceType.CPG]
         emr = [p for p in passages if p.source_type == SourceType.EMR]
@@ -334,6 +424,8 @@ class EvidenceGate:
             unresolved_critical_conflicts=decision.unresolved_critical_conflicts,
             marginal_utility_per_token=decision.marginal_utility_per_token,
             routed_agent=decision.routed_agent,
+            grade=decision.grade,
+            gaps=decision.gaps,
         )
 
     def should_retrieve_more(self, check: SufficiencyCheck) -> bool:
