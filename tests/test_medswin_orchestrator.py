@@ -1802,6 +1802,8 @@ def test_a_withheld_answer_still_leads_with_a_medication_alert():
     assert response.policy_decision.passed is False
     assert "Medication rule alert" in (response.answer or "")
     assert "clarithromycin" in (response.answer or "").lower()
+    # The alert panel and CDS cards read the structured field, not the answer text.
+    assert [sorted(alert["drugs"]) for alert in response.medication_safety["alerts"]] == [["clarithromycin", "simvastatin"]]
 
 
 def test_no_matching_passage_in_a_loaded_corpus_is_still_insufficient_evidence():
@@ -1902,3 +1904,19 @@ def test_the_corpus_count_reads_the_organisation_only():
     finally:
         database.get_database = original
     assert seen[0] == ({"org_id": "empty-org"}, 1)
+
+
+def test_a_failed_request_still_raises_the_alert_the_question_itself_names():
+    import asyncio
+
+    stored = []
+    orchestrator = _no_passage_orchestrator(stored, chunks_in_org=1)
+
+    async def broken(query, trace):
+        raise RuntimeError("normaliser down")
+
+    orchestrator.normalizer.normalize = broken
+    response = asyncio.run(orchestrator.chat(query="Can she take clarithromycin with simvastatin?", user_id="u1", org_id="org1"))
+    assert response.degraded_mode["error"]
+    assert response.answer.startswith("Medication rule alert: do not co-prescribe")
+    assert response.medication_safety["alerts"] and stored[-1].final_answer == response.answer

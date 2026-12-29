@@ -761,6 +761,7 @@ class MedSwinOrchestrator:
                         sufficiency_decision=sufficiency_decision,
                         facet_matrix=facet_matrix,
                         contradiction_ledger=contradiction_ledger,
+                        medication_safety=trace.medication_safety,
                         retrieval_traces=trace.retrieval_traces,
                         rerank_traces=trace.rerank_traces,
                         pipeline=self.pipeline,
@@ -913,7 +914,16 @@ class MedSwinOrchestrator:
                 missing_facets=[],
             )
             trace.policy_decisions.append(decision)
-            trace.final_answer = failure
+            # A dangerous pair the question names is still worth saying when nothing else can be.
+            answer = failure
+            try:
+                answer, _check = await self._apply_medication_rules(
+                    query, failure, patient_id, org_id, trace, degraded, check_text=query
+                )
+            except Exception as check_exc:  # noqa: BLE001
+                logger.warning("Medication rules failed after a failed request: %s", type(check_exc).__name__)
+                degraded["medication_rules"] = True
+            trace.final_answer = answer
             trace.error_type = type(exc).__name__
             trace.completed_at = datetime.utcnow()
             trace.degraded_mode = degraded
@@ -921,10 +931,11 @@ class MedSwinOrchestrator:
             await self._persist_trace(trace, org_id, degraded)
             return redact_public_chat(ChatResponse(
                 session_id=session_id,
-                answer=failure,
+                answer=answer,
+                medication_safety=trace.medication_safety,
                 answer_artifact=AnswerArtifact(
                     content="",
-                    rendered_text=failure,
+                    rendered_text=answer,
                     abstained=True,
                 ),
                 evidence_bundle=EvidenceBundle(

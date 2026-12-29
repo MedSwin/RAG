@@ -438,6 +438,16 @@ class NaiveRAGOrchestrator:
                 missing_facets=["retrieved_evidence"],
             )
             degraded = {"deadline": True, "error": True} if timed_out else {"error": True}
+            # A dangerous pair the question names is still worth saying when nothing else can be.
+            try:
+                from app.medswin.orchestrator import medication_alert_lines, run_medication_check
+
+                check = run_medication_check(query, query, [])
+                trace.medication_safety = check.as_dict()
+                failure = "\n\n".join(filter(None, ["\n".join(medication_alert_lines(check)), failure]))
+            except Exception as check_exc:  # noqa: BLE001
+                logger.warning("Medication rules failed after a failed request: %s", type(check_exc).__name__)
+                degraded["medication_rules"] = True
             return await self._respond(
                 trace,
                 org_id,
@@ -743,6 +753,7 @@ class NaiveRAGOrchestrator:
             policy_decision=decision,
             evidence_ledger=ledger,
             answer_provenance=provenance,
+            medication_safety=trace.medication_safety,
             retrieval_traces=trace.retrieval_traces,
             pipeline=PIPELINE_ID,
             generator_profile=("cloud" if getattr(self.llm, "backend", "") == "foundry" else "medswin" if getattr(self.llm, "backend", "") == "medswin_local" else getattr(self.llm, "backend", "test")),

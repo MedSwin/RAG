@@ -521,3 +521,22 @@ def test_naive_passage_text_drops_the_phone():
     assert "[REDACTED_PHONE]" in blob
     assert "Creatinine is 1.4." in blob
     assert "metformin" in blob
+
+
+def test_naive_returns_the_structured_medication_alerts():
+    orch, _, _ = _orchestrator()
+    response = asyncio.run(orch.chat(query="Can she take clarithromycin with simvastatin?", user_id="u1", org_id="org1"))
+    assert response.answer.count("Medication rule alert") == 1
+    assert response.medication_safety["alerts"]
+
+
+def test_naive_failed_request_still_raises_the_alert_the_question_names():
+    orch, _, _ = _orchestrator()
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("generator down")
+
+    orch._generate = broken
+    response = asyncio.run(orch.chat(query="Can she take clarithromycin with simvastatin?", user_id="u1", org_id="org1"))
+    assert response.degraded_mode["error"]
+    assert "Medication rule alert" in response.answer and response.medication_safety["alerts"]
