@@ -231,7 +231,7 @@ async def _stream_chat(pipeline: PipelineId, request: PipelineChatRequest) -> As
     before the first event is read. A numbered run keeps the worker after the caller leaves.
     """
     try:
-        run = start_run(request.run_id, request.user_id, request.org_id, pipeline.value) if request.run_id else None
+        run = start_run(request.run_id, request.user_id, request.org_id, pipeline.value, request.patient_id) if request.run_id else None
     except RunIdInUse as exc:
         raise HTTPException(status_code=409, detail="That run_id is already in use. Send a new one.") from exc
     if run and run.task:
@@ -351,6 +351,9 @@ async def pipeline_chat_resume(pipeline: PipelineId, run_id: str, user_id: str, 
     run = get_run(run_id)
     if not run or not run.owns(user_id, org_id) or run.pipeline != pipeline.value:
         raise HTTPException(status_code=404, detail="That answer is no longer available to resume.")
+    from app.api.tenant import require_care_team
+
+    await require_care_team(http_request, run.patient_id, org_id)
     return StreamingResponse(follow(run), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
 

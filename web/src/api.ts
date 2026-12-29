@@ -18,6 +18,8 @@ export type ChatPayload = {
 // UI audit F9: with authentication on, every request carries the clinician's bearer token. It is
 // kept for this browser tab only (sessionStorage) and its claims name the user and organisation.
 const TOKEN_KEY = "medswin-token";
+// Outlives the token, so a reload after expiry knows the saved conversation was read under a sign-in.
+export const SIGNED_IN_KEY = "medswin-signed-in";
 
 export type Identity = { userId: string; orgId: string; expires?: number };
 
@@ -48,8 +50,10 @@ export function savedToken(): string | null {
 }
 
 export function saveToken(token: string | null) {
-  if (token) sessionStorage.setItem(TOKEN_KEY, token);
-  else sessionStorage.removeItem(TOKEN_KEY);
+  if (token) {
+    sessionStorage.setItem(TOKEN_KEY, token);
+    sessionStorage.setItem(SIGNED_IN_KEY, "1");
+  } else sessionStorage.removeItem(TOKEN_KEY);
 }
 
 /** Read the claims to show who is signed in. The server verifies the signature; this does not. */

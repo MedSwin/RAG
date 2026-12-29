@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeTurn, emptyConversation, reduce, restoreConversation, saveConversation, settingsFromConversation, type Action, type Conversation } from "../src/conversation.ts";
+import { activeTurn, emptyConversation, reduce, restoreConversation, restoreForSignIn, saveConversation, settingsFromConversation, type Action, type Conversation } from "../src/conversation.ts";
 import type { ChatResponse } from "../src/types.ts";
 
 const ask = (id: number, question = `question ${id}`, replaces?: number): Action => ({
@@ -221,4 +221,14 @@ test("a stop the server did not confirm is marked on the stopped answer", () => 
   const state = run([ask(1), { type: "stop", id: 1 }, { type: "stopUnconfirmed", id: 1 }]);
   assert.equal(state.turns[0].status, "stopped");
   assert.equal(state.turns[0].stopUnconfirmed, true);
+});
+
+test("a signed-in conversation is not restored once the sign-in has gone", () => {
+  const kept = saveConversation(run([ask(1), { type: "final", id: 1, response: answer() }], emptyConversation("pt-1")));
+  const chen = { userId: "clinician-1", orgId: "demo-org" };
+  assert.deepEqual(restoreForSignIn(kept, true, null), emptyConversation());
+  assert.deepEqual(restoreForSignIn(kept, true, { ...chen, userId: "someone-else" }), emptyConversation());
+  assert.equal(restoreForSignIn(kept, true, chen).turns.length, 1);
+  // With authentication off nobody ever signed in, and reload keeps the conversation.
+  assert.equal(restoreForSignIn(kept, false, null).turns.length, 1);
 });

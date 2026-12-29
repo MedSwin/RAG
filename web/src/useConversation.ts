@@ -1,14 +1,16 @@
 import { useEffect, useReducer, useRef } from "react";
-import { ApiError, askPipeline, cancelRun, comparePipelines, resumeRun, saveToken, SignInRequired } from "./api.ts";
+import { ApiError, askPipeline, cancelRun, comparePipelines, currentSignIn, resumeRun, saveToken, SIGNED_IN_KEY, SignInRequired } from "./api.ts";
 import type { SinglePipeline } from "./types.ts";
-import { activeTurn, emptyConversation, reduce, restoreConversation, saveConversation } from "./conversation.ts";
+import { activeTurn, emptyConversation, reduce, restoreForSignIn, saveConversation } from "./conversation.ts";
 import type { Pipeline } from "./types.ts";
 
 const CONVERSATION_KEY = "medswin.conversation";
 
 export function loadConversation() {
   try {
-    return restoreConversation(sessionStorage.getItem(CONVERSATION_KEY) || "");
+    const signIn = currentSignIn();
+    const signedInBefore = sessionStorage.getItem(SIGNED_IN_KEY) !== null;
+    return restoreForSignIn(sessionStorage.getItem(CONVERSATION_KEY) || "", signedInBefore, signIn);
   } catch {
     return emptyConversation();
   }

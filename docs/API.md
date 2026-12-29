@@ -39,7 +39,7 @@ The verifier is on by default (`CLAIM_VERIFIER_ENABLED=true`, since 2026-12-11) 
 
 ## Differential
 
-`POST /api/v1/differential` takes `presentation`, `user_id` and `org_id`, and optionally `patient_id` and `session_id`. With authentication on, a named `patient_id` is allowed only when the clinician is on that patient's care team. The same care-team check applies to chat, streamed chat, and the CDS Hooks cards.
+`POST /api/v1/differential` takes `presentation`, `user_id` and `org_id`, and optionally `patient_id` and `session_id`. With authentication on, a named `patient_id` is allowed only when the clinician is on that patient's care team. The same care-team check applies to chat, streamed chat, and the CDS Hooks cards. It is made again when a numbered stream is reattached.
 
 1. The model writes a one-sentence problem representation, key findings and 3 to 5 candidate diagnoses.
 2. Evidence is retrieved for each candidate and finding, merged round-robin.

@@ -96,3 +96,39 @@ def test_a_clinician_outside_the_care_team_cannot_run_a_differential_on_the_pati
     )
     assert resp.status_code == 403
     assert "care team" in str(resp.json().get("detail", "")).lower()
+
+
+def test_resuming_a_run_checks_the_care_team_again(auth_on, monkeypatch):
+    from app.api import chat_runs
+
+    member = [True]
+
+    async def allow(org_id, user_id, patient_id):
+        return member[0]
+
+    monkeypatch.setattr("app.api.tenant.care_team_allows", allow)
+    chat_runs._runs.clear()
+    run = chat_runs.start_run("run-care-1", "dr-chen", "clinic-1", "full", "pt-1")
+    run.append('event: final\ndata: {"answer": "potassium 5.1"}\n\n')
+    run.finish()
+    url = "/api/v1/pipelines/full/chat/runs/run-care-1"
+    params = {"user_id": "dr-chen", "org_id": "clinic-1"}
+    client = TestClient(app)
+    assert client.get(url, params=params, headers=_headers()).status_code == 200
+
+    member[0] = False
+    refused = client.get(url, params=params, headers=_headers())
+    assert refused.status_code == 403
+    assert "potassium" not in refused.text
+    chat_runs._runs.clear()
+
+
+def test_a_run_id_cannot_be_reused_without_its_patient():
+    from app.api import chat_runs
+
+    chat_runs._runs.clear()
+    chat_runs.start_run("run-care-2", "u", "o", "full", "pt-1")
+    for patient in (None, "pt-2"):
+        with pytest.raises(chat_runs.RunIdInUse):
+            chat_runs.start_run("run-care-2", "u", "o", "full", patient)
+    chat_runs._runs.clear()

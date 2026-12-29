@@ -122,6 +122,14 @@ export function restoreConversation(raw: string): Conversation {
   }
 }
 
+/** A conversation read under a sign-in is only for that person while the sign-in lasts. */
+export function restoreForSignIn(raw: string, signedInBefore: boolean, signIn: { userId: string; orgId: string } | null): Conversation {
+  const restored = restoreConversation(raw);
+  if (!signedInBefore) return restored;
+  const theirs = signIn && restored.turns.every((turn) => turn.userId === signIn.userId && turn.orgId === signIn.orgId);
+  return theirs ? restored : emptyConversation();
+}
+
 const isActive = (turn: Turn) => turn.status === "waiting" || turn.status === "streaming";
 
 export const activeTurn = (state: Conversation) => state.turns.find(isActive);
