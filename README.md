@@ -345,7 +345,7 @@ A system benchmark covers TREC CDS 2016 and BioASQ 13b:
 cd web && npm test && npm run build
 ```
 
-Changes that affect answers (prompts, gates, retrieval, scoring, safety rules and model settings) should pass the change gate before they are pushed. Enable the repository hook with `git config core.hooksPath .githooks`. The hook runs the gate only when the pushed commits touch those files.
+Changes that affect answers (prompts, gates, retrieval, scoring, safety rules and model settings) must pass the change gate before they are pushed. The repository's pre-push hook runs it. It is set in this clone, and a new clone needs `git config core.hooksPath .githooks`. The hook runs the gate only when the pushed commits touch those files.
 
 ## More
 
