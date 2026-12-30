@@ -115,3 +115,27 @@ def test_a_drug_only_an_earlier_model_answer_named_is_not_treated_as_taken():
     orch.trace_repo.get_by_session_id = history
     response = asyncio.run(orch.chat(query="Can she take clarithromycin?", user_id="u1", org_id="org1", session_id="s1"))
     assert _pairs(response) == []
+
+
+def test_a_follow_up_that_names_no_drug_keeps_the_alert_for_the_pair_asked_about():
+    import asyncio
+
+    from tests.test_naive_rag import _orchestrator
+
+    asked = "Can she take clarithromycin with simvastatin?"
+    response = _answered("What dose of the antibiotic?", prior=[asked], answer="500 mg twice daily.")
+    assert _pairs(response) == [["clarithromycin", "simvastatin"]]
+
+    orch, _, _ = _orchestrator()
+
+    async def history(*_args, **_kwargs):
+        return [{"query": asked, "final_answer": "Noted."}]
+
+    orch.trace_repo.get_by_session_id = history
+    naive = asyncio.run(orch.chat(query="What dose of the antibiotic?", user_id="u1", org_id="org1", session_id="s1"))
+    assert _pairs(naive) == [["clarithromycin", "simvastatin"]]
+
+
+def test_a_drug_asked_about_earlier_is_still_under_consideration():
+    response = _answered("What statin should we start?", prior=["Can she take clarithromycin?"], answer="Start simvastatin 40 mg nightly.")
+    assert _pairs(response) == [["clarithromycin", "simvastatin"]]

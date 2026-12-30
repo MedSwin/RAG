@@ -707,7 +707,7 @@ class MedSwinOrchestrator:
                 # because a removed stop date would change what they find.
                 await patient_text.start(getattr(self.supervisor, "backend", ""), patient_id, org_id, self.chunk_repo)
                 query = await follow_up_for_model(self.trace_repo, query, session_id, org_id, user_id, earlier)
-                said = "\n".join([clinician_query, *earlier])  # what the medication rules read
+                said = "\n".join([clinician_query, *earlier])  # every drug the clinician has named is under consideration
                 normalize_started = time.perf_counter()
                 query_spec = await self.normalizer.normalize(query, trace)
                 trace.timing_ms["normalize"] = round((time.perf_counter() - normalize_started) * 1000.0, 2)
@@ -811,7 +811,7 @@ class MedSwinOrchestrator:
                         org_id,
                         trace,
                         degraded,
-                        check_text=f"{clinician_query}\n{answer}",
+                        check_text=f"{said}\n{answer}",
                     )
                     citations = self._citations(evidence_bundle)
                     trace.completed_at = datetime.utcnow()
@@ -910,7 +910,7 @@ class MedSwinOrchestrator:
                     org_id,
                     trace,
                     degraded,
-                    check_text=f"{clinician_query}\n{answer}",
+                    check_text=f"{said}\n{answer}",
                 )
                 if medication_check.alerts or degraded.get("medication_rules"):
                     answer_artifact.rendered_text = answer
@@ -994,7 +994,7 @@ class MedSwinOrchestrator:
             try:
                 answer, _check = await self._apply_medication_rules(
                     "\n".join([clinician_query, *earlier]), failure, patient_id, org_id, trace, degraded,
-                    check_text=clinician_query
+                    check_text="\n".join([clinician_query, *earlier])
                 )
             except Exception as check_exc:  # noqa: BLE001
                 logger.warning("Medication rules failed after a failed request: %s", type(check_exc).__name__)

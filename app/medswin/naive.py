@@ -269,7 +269,7 @@ class NaiveRAGOrchestrator:
         trace.degraded_mode.update(session_state)
         query = redact_phi_text(query)
         clinician_query = query
-        rules = {"query": query, "question": query, "patient_id": patient_id}
+        rules = {"query": query, "patient_id": patient_id}
         earlier: List[str] = []
         budget = float(settings.CHAT_DEADLINE_S or 0)
 
@@ -679,7 +679,7 @@ class NaiveRAGOrchestrator:
         try:
             answer, _check = await apply_medication_rules(
                 self.chunk_repo, rules["query"], answer or "", rules["patient_id"], org_id, trace,
-                degraded, check_text=f"{rules['question']}\n{answer}",
+                degraded, check_text=f"{rules['query']}\n{answer}",
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Medication rules failed: %s", type(exc).__name__)
