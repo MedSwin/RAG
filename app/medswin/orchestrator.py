@@ -168,7 +168,9 @@ def with_prior_turns(query: str, prior: List[tuple]) -> str:
     return "\n".join(lines)
 
 
-async def follow_up_for_model(trace_repo, query: str, session_id: str, org_id: str, user_id: str) -> str:
+async def follow_up_for_model(
+    trace_repo, query: str, session_id: str, org_id: str, user_id: str, asked: Optional[List[str]] = None
+) -> str:
     """The question with its earlier turns, every part de-identified as a hosted model may see it.
 
     Stored turns keep names and places, so they are patient text like the question itself (ADR 0007).
@@ -183,6 +185,10 @@ async def follow_up_for_model(trace_repo, query: str, session_id: str, org_id: s
         for item in reversed(traces or [])
         if isinstance(item, dict)
     ]
+    # The medication rules run on this machine and read what the clinician said earlier, never what a
+    # model answered: a drug an answer mentioned is not one the patient takes.
+    if asked is not None:
+        asked.extend(question for question, _ in prior if question.strip())
     patient_text.remember(query, *(part for turn in prior for part in turn))
     clean = patient_text.patient_text_for_model
     return with_prior_turns(clean(query), [(clean(asked), clean(answer)) for asked, answer in prior])
@@ -693,13 +699,15 @@ class MedSwinOrchestrator:
         # Every request ends within its budget (agentic audit M5, story S-budget-1). On expiry the
         # awaited model call is cancelled and the request ends in the typed abstention below.
         clinician_query = query
+        earlier: List[str] = []
         budget = float(settings.CHAT_DEADLINE_S or 0)
         try:
             async with asyncio.timeout(budget if budget > 0 else None):
                 # Before the first model call. The fixed medication rules keep the clinician's own wording,
                 # because a removed stop date would change what they find.
                 await patient_text.start(getattr(self.supervisor, "backend", ""), patient_id, org_id, self.chunk_repo)
-                query = await follow_up_for_model(self.trace_repo, query, session_id, org_id, user_id)
+                query = await follow_up_for_model(self.trace_repo, query, session_id, org_id, user_id, earlier)
+                said = "\n".join([clinician_query, *earlier])  # what the medication rules read
                 normalize_started = time.perf_counter()
                 query_spec = await self.normalizer.normalize(query, trace)
                 trace.timing_ms["normalize"] = round((time.perf_counter() - normalize_started) * 1000.0, 2)
@@ -797,7 +805,7 @@ class MedSwinOrchestrator:
                     # Alerts stay even when the evidence answer is withheld: the question may already
                     # name a dangerous pair.
                     answer, _medication_check = await self._apply_medication_rules(
-                        clinician_query,
+                        said,
                         answer,
                         patient_id,
                         org_id,
@@ -896,13 +904,13 @@ class MedSwinOrchestrator:
                     trace.sufficiency_decision = sufficiency_decision
                 medication_check = None
                 answer, medication_check = await self._apply_medication_rules(
-                    clinician_query,
+                    said,
                     answer,
                     patient_id,
                     org_id,
                     trace,
                     degraded,
-                    check_text=None if not answer_artifact.abstained else f"{clinician_query}\n{answer}",
+                    check_text=f"{clinician_query}\n{answer}",
                 )
                 if medication_check.alerts or degraded.get("medication_rules"):
                     answer_artifact.rendered_text = answer
@@ -985,7 +993,8 @@ class MedSwinOrchestrator:
             answer = failure
             try:
                 answer, _check = await self._apply_medication_rules(
-                    clinician_query, failure, patient_id, org_id, trace, degraded, check_text=clinician_query
+                    "\n".join([clinician_query, *earlier]), failure, patient_id, org_id, trace, degraded,
+                    check_text=clinician_query
                 )
             except Exception as check_exc:  # noqa: BLE001
                 logger.warning("Medication rules failed after a failed request: %s", type(check_exc).__name__)

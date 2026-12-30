@@ -2,6 +2,8 @@
 
 from app.medswin.cds import cards_from_chat
 from app.medswin.orchestrator import medication_alert_lines, run_medication_check
+from app.schemas.enums import PolicyAction, SourceType
+from app.schemas.evidence import AnswerArtifact, AnswerProvenance, CandidatePassage
 from tests.test_cds_hooks import _response
 
 
@@ -50,3 +52,66 @@ def test_the_patient_view_card_list_carries_the_rule_card():
     assert [card["indicator"] for card in cards] == ["info", "critical"]
     assert cards[1]["extension"]["rule_id"] == "onc12-11"
     assert cards[1]["extension"]["hookInstance"] == "h1"
+
+
+def _answered(query, prior=(), answer="Yes, a short course is commonly used."):
+    """A two-stage request whose evidence passes and whose answer repeats no drug name."""
+    import asyncio
+
+    from tests.test_medswin_orchestrator import _no_passage_orchestrator
+
+    orchestrator = _no_passage_orchestrator([], chunks_in_org=40)
+
+    async def history(*_args, **_kwargs):
+        return [{"query": asked, "final_answer": "Noted."} for asked in prior]
+
+    async def update(*_args, **_kwargs):
+        return 1
+
+    orchestrator.trace_repo.get_by_session_id = history
+    orchestrator.session_repo.update_last_active = update
+    retrieve = orchestrator._retrieve_with_sufficiency
+
+    async def accepted(*args, **kwargs):
+        bundle, check = await retrieve(*args, **kwargs)
+        bundle.policy_decision = bundle.policy_decision.model_copy(update={"passed": True, "action": PolicyAction.ACCEPT})
+        bundle.passages = [CandidatePassage(chunk_id="c1", doc_id="d1", source_type=SourceType.CPG, text="Guidance.")]
+        return bundle, check
+
+    async def synthesize(*_args, **_kwargs):
+        return answer, AnswerProvenance(), AnswerArtifact(content=answer, rendered_text=answer)
+
+    orchestrator._retrieve_with_sufficiency = accepted
+    orchestrator.synthesis_agent.synthesize_with_artifact = synthesize
+    return asyncio.run(orchestrator.chat(query=query, user_id="u1", org_id="org1", session_id="s1" if prior else None))
+
+
+def _pairs(response):
+    return [sorted(alert["drugs"]) for alert in (response.medication_safety or {}).get("alerts", [])]
+
+
+def test_an_answered_question_alerts_even_when_the_answer_repeats_no_drug():
+    response = _answered("Can she take clarithromycin with simvastatin?")
+    assert response.answer_artifact.abstained is not True
+    assert _pairs(response) == [["clarithromycin", "simvastatin"]]
+    assert "Medication rule alert" in response.answer
+
+
+def test_a_follow_up_still_checks_the_drugs_named_earlier():
+    response = _answered("Can she take clarithromycin?", prior=["She takes simvastatin 40 mg daily."])
+    assert _pairs(response) == [["clarithromycin", "simvastatin"]]
+
+
+def test_a_drug_only_an_earlier_model_answer_named_is_not_treated_as_taken():
+    import asyncio
+
+    from tests.test_naive_rag import _orchestrator
+
+    orch, _, _ = _orchestrator()
+
+    async def history(*_args, **_kwargs):
+        return [{"query": "What treats high cholesterol?", "final_answer": "Simvastatin is one option."}]
+
+    orch.trace_repo.get_by_session_id = history
+    response = asyncio.run(orch.chat(query="Can she take clarithromycin?", user_id="u1", org_id="org1", session_id="s1"))
+    assert _pairs(response) == []

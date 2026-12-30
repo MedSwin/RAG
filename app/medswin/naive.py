@@ -269,16 +269,15 @@ class NaiveRAGOrchestrator:
         trace.degraded_mode.update(session_state)
         query = redact_phi_text(query)
         clinician_query = query
-        rules = {"query": query, "patient_id": patient_id}
+        rules = {"query": query, "question": query, "patient_id": patient_id}
+        earlier: List[str] = []
         budget = float(settings.CHAT_DEADLINE_S or 0)
 
         try:
             async with asyncio.timeout(budget if budget > 0 else None):
                 await patient_text.start(getattr(self.llm, "backend", ""), patient_id, org_id, self.chunk_repo)
-                query = await follow_up_for_model(self.trace_repo, query, session_id, org_id, user_id)
-                if query != clinician_query:
-                    # The rules keep the clinician's own wording and still see drugs named earlier.
-                    rules["query"] = f"{clinician_query}\n{query}"
+                query = await follow_up_for_model(self.trace_repo, query, session_id, org_id, user_id, earlier)
+                rules["query"] = "\n".join([clinician_query, *earlier])  # what the medication rules read
                 progress.status("searching")
                 embed_started = time.perf_counter()
                 from app.safety.risk_numbers import without_state_instructions
@@ -680,7 +679,7 @@ class NaiveRAGOrchestrator:
         try:
             answer, _check = await apply_medication_rules(
                 self.chunk_repo, rules["query"], answer or "", rules["patient_id"], org_id, trace,
-                degraded, check_text=f"{rules['query']}\n{answer}",
+                degraded, check_text=f"{rules['question']}\n{answer}",
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Medication rules failed: %s", type(exc).__name__)
