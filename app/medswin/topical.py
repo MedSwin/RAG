@@ -481,11 +481,10 @@ def topical_probability(features: Dict[str, float]) -> float:
     floor. Linear coverage (exponent 1) gives 0.46 for one shared drug name in a two-term question,
     which fails the off-topic clinical tests. Exponent 1.5 gives 0.33 for that case (strength 0.92) and keeps it out.
 
-    A single supporting document is discounted only when it is also weak (strength under 0.8):
-    there is nothing to cross-check it against.
+    A single supporting document is discounted: there is nothing to cross-check it against.
     """
     p = features["strength"] * (features["coverage"] ** 1.5)
-    if features["corroboration"] < 2 and features["strength"] < 0.8:
+    if features["corroboration"] < 2:
         p *= 0.9
     return max(0.0, min(1.0, p))
 

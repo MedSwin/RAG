@@ -190,9 +190,12 @@ async def decide_yes_no(
 
 def applies(query: str, passages: Sequence[Any]) -> bool:
     """A general yes/no question with no patient chart in the prompt or the evidence."""
-    from app.agents.premise import is_yes_no_question
+    from app.agents.premise import is_yes_no_question, lead_in_may_name_someone
 
     if not decision_available() or not is_yes_no_question(query):
+        return False
+    # Redaction does not find every name, so a framing clause that may hold one stays local.
+    if lead_in_may_name_someone(query):
         return False
     if "\n\nPatient chart:" in query:
         return False

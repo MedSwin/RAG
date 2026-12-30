@@ -231,15 +231,14 @@ def test_probability_needs_strength_and_coverage():
 
 def test_one_absent_query_word_does_not_downgrade_a_strong_passage():
     # RIG-03 numbers: strength 0.92 with 2 of 3 query words covered. The old quadratic gave 0.368,
-    # below the 0.40 differential floor. Exponent 1.5 gives 0.50. The single-document discount no
-    # longer applies to a strong passage (strength >= 0.8).
+    # below the 0.40 differential floor. Exponent 1.5 gives 0.45 for a single document, 0.50 for two.
     one_missing = {"strength": 0.92, "corroboration": 1.0, "coverage": 2 / 3}
-    assert topical_probability(one_missing) == pytest.approx(0.92 * (2 / 3) ** 1.5)
+    assert topical_probability(one_missing) == pytest.approx(0.92 * (2 / 3) ** 1.5 * 0.9)
     assert topical_probability(one_missing) >= 0.40
 
 
-def test_the_single_document_discount_applies_only_to_a_weaker_passage():
-    assert topical_probability({"strength": 0.95, "corroboration": 1.0, "coverage": 1.0}) == pytest.approx(0.95)
+def test_a_single_document_is_discounted():
+    assert topical_probability({"strength": 0.95, "corroboration": 1.0, "coverage": 1.0}) == pytest.approx(0.855)
     assert topical_probability({"strength": 0.75, "corroboration": 1.0, "coverage": 1.0}) == pytest.approx(0.675)
 
 

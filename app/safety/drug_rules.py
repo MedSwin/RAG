@@ -463,7 +463,8 @@ _NEGATION_BREAK = re.compile(r"\b(?:but|however|although|whereas)\b")
 _PROPOSAL_AFTER = re.compile(
     r"\s*(?:(?:now|also|will|should|can|may|to)\s+)*(?:start|starting|begin|commence|initiate|give|prescribe|consider|add|use|switch)\b"
 )
-_FAMILY_HEAD = re.compile(r"\b(?:family history|fhx)\b[^.;,\n]*$", re.IGNORECASE)
+# Family history ends at "and", "on" or "taking": "FHx of stroke and taking aspirin" is the patient's aspirin.
+_FAMILY_HEAD = re.compile(r"\b(?:family history|fhx)\b(?:(?!\band\b|\bon\b|\btak\w*)[^.;,\n])*$", re.IGNORECASE)
 # "rash with X", "angioedema from X", "severe reaction to X", "adverse reaction: X": X is the reaction's drug.
 _REACTION_STEM = (
     r"\b(?:(?:severe|adverse|serious)\s+reaction\s+(?:to|with)|(?:severe|adverse|serious)\s+reaction\s*:"
@@ -598,7 +599,8 @@ def find_drugs(
             continue
         if skip_negated:
             clause_start = max(lowered.rfind(".", 0, start), lowered.rfind(";", 0, start), lowered.rfind("\n", 0, start))
-            clause = lowered[clause_start + 1: start]
+            # Bounded: a long list in one sentence would otherwise be rescanned for every drug in it.
+            clause = lowered[max(clause_start + 1, start - 300): start]
             cut = 0
             for brk in _NEGATION_BREAK.finditer(clause):
                 if not _PROPOSAL_AFTER.match(clause[brk.end():]):
@@ -769,8 +771,8 @@ _ALLERGEN_FIRST = re.compile(
 _KNOWN_ALLERGEN_LIST = rf"(?:{_ALLERGENS})\b(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?(?:{_ALLERGENS})\b)*"
 _REACTION_ALLERGY = re.compile(rf"{_REACTION_STEM}{_QUALIFIERS}({_KNOWN_ALLERGEN_LIST})", re.IGNORECASE)
 # PAR-16: an allergy phrase ends at a contrast or a tolerance: "penicillin but tolerated cefazolin".
-_ALLERGY_STOP = re.compile(r"\s*\b(?:but|however|although|tolerat\w*|except)\b", re.IGNORECASE)
-_TOLERANCE_STOP = re.compile(r"\s*\b(?:but|however|although|tolerat\w*)\b", re.IGNORECASE)
+_ALLERGY_STOP = re.compile(r"\b(?:but|however|although|tolerat\w*|except)\b", re.IGNORECASE)
+_TOLERANCE_STOP = re.compile(r"\b(?:but|however|although|tolerat\w*)\b", re.IGNORECASE)
 # "NKDA except penicillin", "Allergies: none apart from sulfa": the exception is an allergy.
 _ALLERGY_EXCEPT = re.compile(
     r"(?:\bnkda\b|\bno\s+known(?:\s+drug)?\s+allerg(?:y|ies)\b|\ballerg(?:y|ies)\s*[:\-]\s*(?:nil|none)\b)"

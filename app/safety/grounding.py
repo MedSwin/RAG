@@ -30,8 +30,8 @@ _LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _EXTRA_NOT_DRUGS = frozenset({"guideline", "routine", "medicine", "examine", "determine", "baseline", "online", "decline"})
 
 # Drug classes name a group, not a drug. "Avoid NSAIDs with warfarin" is supported when the evidence
-# names ibuprofen, so a class word is never a name the evidence must state. A specific drug in the same
-# sentence is still checked, and so is any number.
+# names ibuprofen, so a class word is supported by the word itself or by a member. "Start a statin" is
+# not supported by evidence that names no statin. A specific drug and any number are still checked.
 _CLASS_WORDS = frozenset({
     "nsaid", "statin", "azole", "sartan", "olol", "pril", "nib", "ssri", "snri", "anticoagulant",
     "antiplatelet", "antibiotic", "antifungal", "antiviral", "benzodiazepine", "opioid", "diuretic",
@@ -41,6 +41,16 @@ _CLASS_WORDS = frozenset({
 
 def _is_class_word(name: str) -> bool:
     return name in _CLASS_WORDS or (name.endswith("s") and name[:-1] in _CLASS_WORDS)
+
+
+# A member of these classes ends in the class word: atorvastatin, losartan, ramipril.
+_SUFFIX_CLASSES = frozenset({"statin", "azole", "sartan", "olol", "pril", "nib", "gliflozin", "gliptin", "glitazone", "triptan"})
+
+
+def _class_members(name: str) -> Set[str]:
+    from app.safety.drug_rules import ALLERGY_CLASSES, CLASSES
+
+    return set(CLASSES.get(name, ())) | set(ALLERGY_CLASSES.get(name, ()))
 
 
 def _numbers(text: str) -> Set[str]:
@@ -161,10 +171,23 @@ class GroundingChecker:
         numbers = sorted(n for n in _numbers(body) if n not in self.numbers)
         drugs = sorted(
             d for d in _drugs(body)
-            if not _is_class_word(d)
-            and d not in self.drugs and not re.search(rf"(?<![a-z]){re.escape(d)}", self._lower)
+            if d not in self.drugs and not self._evidence_names(d)
         )
         return numbers, drugs
+
+    def _evidence_names(self, drug: str) -> bool:
+        if re.search(rf"(?<![a-z]){re.escape(drug)}", self._lower):
+            return True
+        if not _is_class_word(drug):
+            return False
+        name = drug if drug in _CLASS_WORDS else drug[:-1]
+        if name in _SUFFIX_CLASSES and re.search(rf"{name}s?(?![a-z])", self._lower):
+            return True
+        members = _class_members(name)
+        if any(re.search(rf"(?<![a-z]){re.escape(member)}", self._lower) for member in members):
+            return True
+        # A class with no member list and no shared ending cannot be checked by name.
+        return not members and name not in _SUFFIX_CLASSES
 
     def filter_text(self, text: str, field_name: str, report: GroundingReport) -> str:
         sentences = split_sentences(text)

@@ -21,7 +21,7 @@ A score item counts only when the chart states it plainly. A negated mention cou
 ### Amendment, 31 December 2026 (approved by the owner)
 - A medium-severity chart conflict does not withhold. It is stated as a caution in the gaps of a graded answer. Only a high-severity conflict withholds. Medication and allergy alerts are unchanged.
 - A usable passage flagged `weak_provenance` is dropped from the usable set, not treated as a veto. A passage missing its chunk ID, document ID or source type still withholds.
-- Topical probability is `strength x coverage^1.5`. The single-document 0.9 discount applies only when strength is below 0.8. Coverage 0 still gives 0, so off-topic passages still fail. One absent query word out of three moves strength 0.92 from 0.37 to 0.50. The linear form was rejected because it let one shared drug name pass a two-term clinical question (0.46). The `max(coverage, 0.5)` floor was rejected because it let an off-topic passage pass (0.46 at coverage 0).
+- Topical probability is `strength x coverage^1.5`. The single-document 0.9 discount is unchanged. Coverage 0 still gives 0, so off-topic passages still fail. One absent query word out of three moves strength 0.92 (two documents) from 0.41 to 0.50, and a single document from 0.37 to 0.45. The linear form was rejected because it let one shared drug name pass a two-term clinical question (0.46). The `max(coverage, 0.5)` floor was rejected because it let an off-topic passage pass (0.46 at coverage 0).
 - The inclusion threshold of 0.55 is unchanged.
 
 ## Forecasting

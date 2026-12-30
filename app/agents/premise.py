@@ -54,6 +54,18 @@ def _without_lead_in(text: str) -> str:
     return text
 
 
+# Titlecase words that only open a framing clause. Any other one there may be a person's name.
+_LEAD_IN_OPENERS = frozenset("For Given In As With Regarding About If Assuming Suppose After Before Among When".split())
+
+
+def lead_in_may_name_someone(query: str) -> bool:
+    """True when the framing clause before a yes/no question holds a Titlecase word, as in
+    "For John Citizen, is ...?". All-capital terms such as COPD do not count."""
+    text = query or ""
+    lead = text[: len(text) - len(_without_lead_in(text))]
+    return any(word not in _LEAD_IN_OPENERS for word in re.findall(r"\b[A-Z][a-z]+", lead))
+
+
 def is_yes_no_question(query: str) -> bool:
     """A question that a yes or no answers. "Can you list..." is a request, not a yes/no question;
     "Are there any trials of X?" is one (BioASQ asks it that way). A framing clause before the

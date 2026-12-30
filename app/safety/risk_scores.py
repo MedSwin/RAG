@@ -480,7 +480,8 @@ def _altered_mentation_from_chart(text: str) -> Optional[bool]:
             r"\b(?:no|without|denies)\s+(?:altered mentation|altered mental status|new confusion|confusion)\b"
             r"|\balert and orient|\bnot confused\b"
             r"|\b(?:patient|pt|is|was|remains|remained|still|now|fully|she|he)\s+alert\b"
-            r"|(?:^|[.;\n])\s*alert\b(?!\s*:)",
+            r"|(?:^|[.;\n])\s*alert\b(?!\s*:)"
+            r"|,\s*alert\b(?=\s*(?:[,.;]|and\b|$))",
             re.I,
         ),
     )
@@ -780,7 +781,9 @@ def computed_score_context(chart: str) -> list[str]:
 
 
 # A withhold for a drug, allergy or contradiction reason is a safety decision. A computed score must not lift it.
-_SAFETY_WITHHOLD = re.compile(r"contradicted|drug interaction|contraindicat|allergy alert|safety withhold", re.I)
+_SAFETY_WITHHOLD = re.compile(
+    r"contradicted|drug interaction|contraindicat|allergy alert|safety withhold|evidence conflicts|source identity", re.I
+)
 
 
 def _is_safety_withhold(answer_data: dict) -> bool:
