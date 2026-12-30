@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Sequence, Set, Tuple
 
-from app.safety.grounding import LOST_REFERENT, split_sentences, without_orphans
+from app.safety.grounding import split_sentences, mark_orphans
 
 REASON = "patient_risk_number"
 STUDY_FIGURES_NOTE = (
@@ -290,9 +290,7 @@ class RiskNumbers:
             )
             if field != "answer":  # list items stand on their own
                 return " ".join(s for s, figures in zip(sentences, found) if not figures)
-            kept, orphans = without_orphans(sentences, [bool(figures) for figures in found])
-            removed.extend({"field": field, "sentence": s, "reason": LOST_REFERENT} for s in orphans)
-            return " ".join(s for _, s in kept)
+            return " ".join(s for _, s in mark_orphans(sentences, [bool(figures) for figures in found]))
 
         result = dict(answer_data)
         for field in ("answer", "uncertainty", "contraindications_risks", "next_steps"):
@@ -320,8 +318,8 @@ def filter_plain_answer(answer: str, risks: RiskNumbers) -> str:
     if not removed:
         return answer
     sentences = split_sentences(answer)
-    kept, orphans = without_orphans(sentences, [sentence in removed for sentence in sentences])
-    for sentence in [*removed, *orphans]:
+    kept = mark_orphans(sentences, [sentence in removed for sentence in sentences])
+    for sentence in removed:
         answer = answer.replace(sentence, "", 1)
     for position, shown in kept:  # a lost connective or a note on a warning
         if shown != sentences[position]:

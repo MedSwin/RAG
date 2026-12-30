@@ -108,7 +108,6 @@ const REMOVAL_TEXT: Record<string, string> = {
   claim_verifier: "the claim check found no support for it in the evidence",
   question_not_claim: "it repeated the question instead of answering it",
   patient_risk_number: "it gave a risk figure that no source supplies",
-  lost_referent: "it referred back to a sentence that was removed",
   contradicts_decision: "its verdict contradicted the independent check of the evidence",
 };
 const removalText = (reason?: string) => REMOVAL_TEXT[String(reason || "")] || "it named a number or drug that is not in the evidence";

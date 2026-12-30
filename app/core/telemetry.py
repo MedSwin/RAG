@@ -32,7 +32,7 @@ _SCORE_BUCKETS = (0.1, 0.3, 0.5, 0.7, 0.9)
 _SCORE_HIST: Dict[Tuple[str, float], int] = {}
 _SCORE_COUNT: Dict[str, int] = {}
 _SCORE_SUM: Dict[str, float] = {}
-_REMOVAL_REASONS = ("claim_verifier", "question_not_claim", "patient_risk_number", "lost_referent", "unsupported_number_or_drug")
+_REMOVAL_REASONS = ("claim_verifier", "question_not_claim", "patient_risk_number", "unsupported_number_or_drug")
 _REMOVED: Dict[Tuple[str, str], int] = {}
 # Label values come only from these sets. A client sends the outcome and override code, so any
 # other value is counted as "other" rather than becoming a new series.

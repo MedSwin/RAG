@@ -55,7 +55,6 @@ def split_sentences(text: str) -> List[str]:
 
 
 # A sentence that leaned on a removed one now opens on nothing, or worse, on an earlier drug or finding.
-LOST_REFERENT = "lost_referent"
 _CONNECTIVE = re.compile(
     r"^(?:however|additionally|furthermore|moreover|also|therefore|thus|consequently|hence|similarly|conversely|"
     r"nevertheless|nonetheless|for example|for instance|in addition|in contrast|as a result|on the other hand)\s*,\s*",
@@ -67,25 +66,17 @@ _POINTS_BACK = re.compile(
     r"not\s+(?:clear|known|established))\b)",
     re.I,
 )
-
-
-# A warning is never deleted for pointing back; it is kept and says that its context went.
-_WARNING = re.compile(
-    r"contraindicat|avoid|should not|must not|do not|not be (?:used|given|taken)|caution|warn|interact|toxic|fatal|"
-    r"danger|harm|adverse|bleed|risk|unsafe|discontinu|withh[eo]ld|\bstop",
-    re.I,
-)
 UNANCHORED = "Check what this refers to, as the sentence before it was removed: "
 
 
-def without_orphans(sentences: Sequence[str], gone: Sequence[bool]) -> Tuple[List[Tuple[int, str]], List[str]]:
-    """The surviving answer sentences as (position, text), and those removed for pointing at a removed one.
+def mark_orphans(sentences: Sequence[str], gone: Sequence[bool]) -> List[Tuple[int, str]]:
+    """The surviving answer sentences as (position, text).
 
     Right after a removal a leading connective is dropped, and a sentence that opens with a pronoun or
-    "these ..." goes too: what it referred to is no longer there.
+    "these ..." says that what it referred to is gone. Nothing is deleted for pointing back: it may be
+    a warning, and no list of warning words is complete.
     """
     kept: List[Tuple[int, str]] = []
-    orphans: List[str] = []
     after_removal = False
     for position, sentence in enumerate(sentences):
         if gone[position]:
@@ -95,14 +86,11 @@ def without_orphans(sentences: Sequence[str], gone: Sequence[bool]) -> Tuple[Lis
             marker = _LIST_MARKER.match(sentence)
             lead = marker.group(0) if marker else ""
             body = _CONNECTIVE.sub("", sentence[len(lead):])
-            points_back = bool(_POINTS_BACK.match(body))
-            if points_back and not _WARNING.search(body):
-                orphans.append(sentence)
-                continue
-            sentence = lead + (UNANCHORED if points_back else "") + body[:1].upper() + body[1:]
+            note = UNANCHORED if _POINTS_BACK.match(body) else ""
+            sentence = lead + note + body[:1].upper() + body[1:]
             after_removal = False
         kept.append((position, sentence))
-    return kept, orphans
+    return kept
 
 
 def drop_questions(answer_data: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -177,9 +165,7 @@ class GroundingChecker:
                 )
         if field_name != "answer":  # list items stand on their own
             return " ".join(s for s, dropped in zip(sentences, gone) if not dropped)
-        kept, orphans = without_orphans(sentences, gone)
-        report.removed.extend({"field": field_name, "sentence": s, "reason": LOST_REFERENT} for s in orphans)
-        return " ".join(s for _, s in kept)
+        return " ".join(s for _, s in mark_orphans(sentences, gone))
 
 
 def ground_answer(
@@ -284,8 +270,7 @@ def verify_answer(
             if dropped:
                 removed.append({"field": name, "sentence": sentence, "support": round(support[claim], 3), "reason": "claim_verifier"})
         if name == "answer":
-            survivors, orphans = without_orphans(sents, gone)
-            removed.extend({"field": name, "sentence": s, "reason": LOST_REFERENT} for s in orphans)
+            survivors = mark_orphans(sents, gone)
         else:
             survivors = [(position, s) for position, s in enumerate(sents) if not gone[position]]
         kept = []
