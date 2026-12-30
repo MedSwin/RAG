@@ -260,6 +260,56 @@ def _name_run(text: str, start: int, *, labelled: bool, lower_ok: bool = False, 
 
 _TITLE = r"(?:Dr|DR|Doctor|Prof|PROF|Professor|A/Prof|Assoc\.?[ \t]+Prof(?:essor)?|Associate[ \t]+Professor|Mr|Mrs|MRS|Ms|Miss|Mx|Master|Sister|Nurse|RN|Rev|Fr)"
 _TITLES_RE = re.compile(rf"(?:{_TITLE}\b\.?[ \t]+)+")
+# A title typed without its capital, or in all capitals: "mr smith", "CAN MRS NGUYEN". "ms" and "miss"
+# are left out: multiple sclerosis and the verb. "mr" and "dr" are also clinical abbreviations (mitral
+# regurgitation, modified release, diabetic retinopathy), so one counts as a title only at the start of
+# the text or after a word that can introduce a person.
+_UNCASED_TITLED = re.compile(r"(?<![\w/])(?i:mr|mrs|mx|dr)\b\.?[ \t]+(?=[^\W\d_])")
+_INTRODUCES_A_PERSON = frozenset(
+    "can could should would will is does did for of about to and with saw see tell ask from by when if my our patient".split()
+)
+_NOT_AFTER_UNCASED_TITLE = frozenset(
+    "severe moderate mild trivial primary secondary functional ischaemic ischemic degenerative repair grade jet "
+    "severity volume quantification patient patients imaging scan spectroscopy safe conditional due "
+    "tablet tablets dose formulation release antagonist antagonists progression screening "
+    "inr bp hr rr egfr copd ckd af hf ecg ct "
+    "take takes need needs have has start starts stop stops use uses continue receive get "
+    "ask asks say says said think thinks want wants recommend recommends recommended prescribed started "
+    "suggest suggests report reports reported gave give given".split()
+)
+
+
+def _uncased_titled_spans(text: str) -> List[Tuple[int, int, List[str]]]:
+    """Up to two words after a title that was typed without its capital."""
+    spans: List[Tuple[int, int, List[str]]] = []
+    for match in _UNCASED_TITLED.finditer(text):
+        title = match.group(0).split()[0].rstrip(".")
+        if not (title.islower() or title.isupper()):
+            continue  # "Mr", "Mrs" and "Dr" are read by the titled pattern
+        before = re.findall(_LETTER + "+", text[: match.start()])
+        if before and before[-1].lower() not in _INTRODUCES_A_PERSON:
+            continue
+        words: List[str] = []
+        begin = end = pos = match.end()
+        while len(words) < 2:
+            word = _WORD_RE.match(text, pos)
+            if not word:
+                break
+            bare = _bare(word.group(0))
+            if bare in _NOT_NAME or bare in _NOT_AFTER_UNCASED_TITLE or _is_clinical(word.group(0)):
+                break
+            # "DR Nguyen INR": an all-capital word after a mixed-case name is an abbreviation.
+            if words and word.group(0).isupper() and not words[0].isupper():
+                break
+            words.append(word.group(0))
+            end = word.end()
+            gap = re.match(r"[ \t]+", text[end:])
+            if not gap or word.group(0).endswith("."):
+                break
+            pos = end + gap.end()
+        if words:
+            spans.append((begin, end, words))
+    return spans
 # "Name:" and next of kin: whatever follows is a name, even in lower case.
 _STRONG_LABEL = re.compile(
     r"\b(?:(?:first|last|given|family|middle|preferred|full|maiden|patient(?:['’]s)?|client)[ \t]+names?|surname|names?|"
@@ -325,6 +375,7 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
         take(match.end(), labelled=True)
     for match in _TITLED.finditer(text):
         take(match.start(), labelled=True)
+    spans.extend(_uncased_titled_spans(text))
     for pattern in (_CUE, _RELATIVE):
         for match in pattern.finditer(text):
             take(match.end(), labelled=False)

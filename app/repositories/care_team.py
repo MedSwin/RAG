@@ -14,7 +14,9 @@ class CareTeamRepository(BaseRepository):
         )
 
     async def is_member(self, org_id: str, user_id: str, patient_id: str) -> bool:
+        # Rows written by hand may hold the FHIR reference; a practitioner's identity is the bare id.
+        ids = [user_id] if "/" in user_id else [user_id, f"Practitioner/{user_id}"]
         row = await self.collection.find_one(
-            {"org_id": org_id, "user_id": user_id, "patient_id": patient_id}
+            {"org_id": org_id, "user_id": {"$in": ids}, "patient_id": patient_id}
         )
         return row is not None

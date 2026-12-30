@@ -192,6 +192,6 @@ def test_outside_cloud_mode_a_clinician_is_not_refused(monkeypatch, router, pref
     async def no_model(*_args, **_kwargs):
         raise RuntimeError("no model in this test")
 
-    monkeypatch.setattr(embedding.asyncio, "to_thread", no_model)
+    monkeypatch.setattr(embedding, "_embed_off_loop", no_model)
     client = _client(router, prefix)
     assert client.post(prefix + path, headers=_headers("clinician"), **body).status_code != 403

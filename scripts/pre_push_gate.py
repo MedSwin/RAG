@@ -77,7 +77,8 @@ def changed_files(local_sha: str, remote_sha: str) -> list[str]:
     else:
         base = remote_sha
     try:
-        return git("diff", "--name-only", base, local_sha).splitlines()
+        # Without rename detection a file moved out of a gated folder still lists its old path.
+        return git("diff", "--name-only", "--no-renames", base, local_sha).splitlines()
     except subprocess.CalledProcessError:
         # The remote commit is not here (fetch first): treat every file as changed.
         return git("ls-tree", "-r", "--name-only", local_sha).splitlines()

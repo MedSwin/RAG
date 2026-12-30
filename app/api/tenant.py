@@ -47,9 +47,11 @@ def bind_tenant(request: Request, user_id: str, org_id: str) -> tuple[str, str]:
     supplied_user = (user_id or "").strip()
     supplied_org = org_id.strip()
     token_subject = str(getattr(request.state, "user_id", "") or "").strip()
+    if not token_subject:
+        return subject_identity(supplied_user), supplied_org
     token_user = subject_identity(token_subject)
     if not token_user:
-        return subject_identity(supplied_user), supplied_org
+        raise HTTPException(status_code=403, detail="The token subject has no user id")
     token_org = str(getattr(request.state, "org_id", "") or "").strip()
     if not token_org:
         raise HTTPException(status_code=403, detail="The token has no organisation")
@@ -125,9 +127,12 @@ async def require_care_team(request: Request, patient_id: str | None, org_id: st
     if not settings.ENABLE_AUTH:
         return
     # The same subject identity that ownership uses, so Practitioner/dr-1 and dr-1 are one clinician (API-07).
-    token_user = subject_identity(str(getattr(request.state, "user_id", "") or ""))
-    if not token_user:
+    subject = str(getattr(request.state, "user_id", "") or "").strip()
+    if not subject:
         return
+    token_user = subject_identity(subject)
+    if not token_user:
+        raise HTTPException(status_code=403, detail="The token subject has no user id")
     try:
         allowed = await care_team_allows(org_id, token_user, patient_id)
     except Exception:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, List, Literal
 
 import numpy as np
@@ -96,13 +96,13 @@ def _local_embed(texts: List[str], normalize: bool) -> tuple[List[List[float]], 
     return array.tolist(), int(embedding_dim)
 
 
-# One local forward pass at a time: the passes share the GPU with the 7B and the verifier.
-_LOCAL_EMBED_LOCK = threading.Lock()
+# One local forward pass at a time: the passes share the GPU with the 7B and the verifier. Its own
+# thread, so requests that are waiting hold no worker of the pool the claim verifier also uses.
+_EMBED_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="local-embed")
 
 
-def _local_embed_serial(texts: List[str], normalize: bool) -> tuple[List[List[float]], int]:
-    with _LOCAL_EMBED_LOCK:
-        return _local_embed(texts, normalize)
+async def _embed_off_loop(texts: List[str], normalize: bool) -> tuple[List[List[float]], int]:
+    return await asyncio.get_running_loop().run_in_executor(_EMBED_EXECUTOR, _local_embed, texts, normalize)
 
 
 _QUOTA = documented(
@@ -132,7 +132,7 @@ async def embed_text(request: EmbeddingRequest, http_request: Request):
             )
 
         # Off the event loop, so a forward pass does not stall every other stream.
-        vectors, dimension = await asyncio.to_thread(_local_embed_serial, [request.text], request.normalize)
+        vectors, dimension = await _embed_off_loop([request.text], request.normalize)
         return EmbeddingResponse(
             embedding=vectors[0],
             dimension=dimension,
@@ -164,7 +164,7 @@ async def embed_texts_batch(request: BatchEmbeddingRequest, http_request: Reques
                 if batch_embeddings:
                     dimension = len(batch_embeddings[0])
             else:
-                batch_embeddings, dimension = await asyncio.to_thread(_local_embed_serial, batch, request.normalize)
+                batch_embeddings, dimension = await _embed_off_loop(batch, request.normalize)
             all_embeddings.extend(batch_embeddings)
 
         if len(all_embeddings) != len(request.texts):

@@ -58,8 +58,13 @@ def _without_lead_in(text: str) -> str:
 _LEAD_IN_OPENERS = frozenset("For Given In As With Regarding About If Assuming Suppose After Before Among When".split())
 # Population names are not a person's name. Without these, one patient group would get a different check.
 _POPULATION_WORDS = frozenset(
-    "Aboriginal Torres Strait Islander Islanders Indigenous First Nations Pacific Asian African European "
-    "Caucasian Hispanic Latino Latina Jewish Muslim Australian".split()
+    "Aboriginal Torres Strait Islander Islanders Indigenous First Nations Pacific Pasifika Asian African "
+    "European Caucasian Hispanic Latino Latina Jewish Muslim Christian Hindu Sikh Buddhist Australian "
+    "Australians American Americans Canadian British Irish Chinese Japanese Korean Vietnamese Filipino Indian "
+    "Pakistani Bangladeshi Sri Lankan Thai Indonesian Malaysian Arab Arabic Lebanese Iraqi Iranian Afghan "
+    "Turkish Greek Italian German French Sudanese Somali Ethiopian Nigerian Samoan Tongan Fijian Melanesian "
+    "Polynesian Black White South North East West Middle Eastern Western Southern Northern "
+    "Pregnant Elderly Older Young Female Male Women Men Adults Children Patients People Type".split()
 ) | {"Māori", "Maori"}
 
 
@@ -68,7 +73,11 @@ def lead_in_may_name_someone(query: str) -> bool:
     "For John Citizen, is ...?". All-capital terms such as COPD do not count."""
     text = query or ""
     lead = text[: len(text) - len(_without_lead_in(text))]
-    return any(word not in _LEAD_IN_OPENERS | _POPULATION_WORDS for word in re.findall(r"\b[A-Z][a-zā]+", lead))
+    known = _LEAD_IN_OPENERS | _POPULATION_WORDS
+    return any(
+        word[0].isupper() and any(c.islower() for c in word[1:]) and word not in known
+        for word in re.findall(r"[^\W\d_]+", lead)
+    )
 
 
 def is_yes_no_question(query: str) -> bool:

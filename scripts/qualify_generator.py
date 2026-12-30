@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     stamps = [stamp_of(data, str(path), args.stamp_from_env) for path, data, _ in loaded]
     if len({(s.get("generator"), s.get("decision")) for s, _ in stamps}) > 1:
         raise SystemExit(f"the artefacts are of different configurations: {sorted({(s.get('generator'), s.get('decision')) for s, _ in stamps})}")
+    shas = sorted({str(r["git_sha"]) for _, data, _ in loaded for r in data.get("releases") or [] if r.get("git_sha")})
+    if len(shas) > 1:
+        raise SystemExit(f"the artefacts hold more than one git_sha {shas}; qualify runs from one commit together")
     stamp, source = stamps[0]
 
     names = args.pipelines.split(",") if args.pipelines else sorted({p for _, data, _ in loaded for p in data.get("pipelines", {})})
