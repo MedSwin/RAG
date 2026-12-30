@@ -1,6 +1,6 @@
 """A sentence that pointed back at a removed one must not be left pointing at nothing, or at the wrong thing."""
 
-from app.safety.grounding import LOST_REFERENT, ground_answer, verify_answer
+from app.safety.grounding import LOST_REFERENT, UNANCHORED, ground_answer, verify_answer
 from app.safety.risk_numbers import RiskNumbers
 
 
@@ -27,7 +27,7 @@ def test_it_is_not_left_to_point_at_an_earlier_drug():
         "Paracetamol is suitable for mild pain. Ibuprofen cures the underlying disease. It should be avoided in kidney failure.",
         ["cures"],
     )
-    assert answer == "Paracetamol is suitable for mild pain."
+    assert answer == f"Paracetamol is suitable for mild pain. {UNANCHORED}It should be avoided in kidney failure."
 
 
 def test_a_connective_after_a_removed_sentence_is_dropped_and_the_claim_kept():
@@ -73,3 +73,22 @@ def test_the_plain_text_path_drops_the_orphan_too():
     )
     assert "That makes" not in text and "Screening detects polyps." in text
     assert "1 sentence was removed" in text
+
+
+def test_a_warning_is_never_deleted_only_marked():
+    answer, reasons = _verify(
+        "Aspirin inhibits platelets. Heparin cures the underlying disease. This medicine is contraindicated in pregnancy.",
+        ["cures"],
+    )
+    assert answer == f"Aspirin inhibits platelets. {UNANCHORED}This medicine is contraindicated in pregnancy."
+    assert reasons == ["claim_verifier"]
+    text = filter_plain_answer_of(
+        "Colonoscopy finds polyps. Your patient has an 87% risk of cancer.\nThis procedure is contraindicated in suspected perforation."
+    )
+    assert f"{UNANCHORED}This procedure is contraindicated" in text
+
+
+def filter_plain_answer_of(answer):
+    from app.safety.risk_numbers import filter_plain_answer
+
+    return filter_plain_answer(answer, RiskNumbers("What is my patient's risk of cancer?", []))

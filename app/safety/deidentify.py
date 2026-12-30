@@ -526,7 +526,7 @@ def _redact_place_label(match: "re.Match[str]") -> str:
 
 _ADDRESS_NEXT = re.compile(r",?[ \t]+(?:of|from|at)[ \t]+\[REDACTED_ADDRESS\]")
 _ASKED_ABOUT = re.compile(r"\b(?:can|could|should|may|will|would|does|did)[ \t]+$", re.IGNORECASE)
-_PERSON_VERB = re.compile(r"[ \t]+(?:take|have|receive|start|drink)\b")
+_PERSON_VERB = re.compile(r"[ \t]+(?:take|receive|drink)\b")
 
 
 def _redact_unlabelled_given_names(text: str) -> str:

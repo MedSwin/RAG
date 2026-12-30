@@ -320,8 +320,11 @@ def filter_plain_answer(answer: str, risks: RiskNumbers) -> str:
     if not removed:
         return answer
     sentences = split_sentences(answer)
-    _, orphans = without_orphans(sentences, [sentence in removed for sentence in sentences])
+    kept, orphans = without_orphans(sentences, [sentence in removed for sentence in sentences])
     for sentence in [*removed, *orphans]:
         answer = answer.replace(sentence, "", 1)
+    for position, shown in kept:  # a lost connective or a note on a warning
+        if shown != sentences[position]:
+            answer = answer.replace(sentences[position], shown, 1)
     note = f"{len(removed)} sentence{'s were' if len(removed) > 1 else ' was'} removed for giving a risk figure that no source supplies."
     return "\n\n".join([answer.strip() or NO_ESTIMATE, note])

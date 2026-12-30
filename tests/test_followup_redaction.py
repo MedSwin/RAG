@@ -73,5 +73,6 @@ def test_a_brand_after_a_given_name_is_not_taken_for_a_surname():
     from app.safety.deidentify import deidentify_patient_text
 
     for brand in ("Clexane", "Ventolin", "Jardiance", "Ozempic", "Nexium"):
-        for text in (f"Give Thomas {brand} 40 mg.", f"Can Thomas {brand} be continued?", f"Is Thomas {brand} use still needed?"):
+        for text in (f"Give Thomas {brand} 40 mg.", f"Can Thomas {brand} be continued?", f"Is Thomas {brand} use still needed?",
+                     f"Can Thomas {brand} start tonight?", f"Does Thomas {brand} have a PBS listing?"):
             assert brand in deidentify_patient_text(text), text

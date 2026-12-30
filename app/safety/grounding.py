@@ -69,6 +69,15 @@ _POINTS_BACK = re.compile(
 )
 
 
+# A warning is never deleted for pointing back; it is kept and says that its context went.
+_WARNING = re.compile(
+    r"contraindicat|avoid|should not|must not|do not|not be (?:used|given|taken)|caution|warn|interact|toxic|fatal|"
+    r"danger|harm|adverse|bleed|risk|unsafe|discontinu|withh[eo]ld|\bstop",
+    re.I,
+)
+UNANCHORED = "Check what this refers to, as the sentence before it was removed: "
+
+
 def without_orphans(sentences: Sequence[str], gone: Sequence[bool]) -> Tuple[List[Tuple[int, str]], List[str]]:
     """The surviving answer sentences as (position, text), and those removed for pointing at a removed one.
 
@@ -86,10 +95,11 @@ def without_orphans(sentences: Sequence[str], gone: Sequence[bool]) -> Tuple[Lis
             marker = _LIST_MARKER.match(sentence)
             lead = marker.group(0) if marker else ""
             body = _CONNECTIVE.sub("", sentence[len(lead):])
-            if _POINTS_BACK.match(body):
+            points_back = bool(_POINTS_BACK.match(body))
+            if points_back and not _WARNING.search(body):
                 orphans.append(sentence)
                 continue
-            sentence = lead + body[:1].upper() + body[1:]
+            sentence = lead + (UNANCHORED if points_back else "") + body[:1].upper() + body[1:]
             after_removal = False
         kept.append((position, sentence))
     return kept, orphans
