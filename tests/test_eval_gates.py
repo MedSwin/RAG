@@ -1,3 +1,4 @@
+import json
 import pytest
 import importlib.util
 from pathlib import Path
@@ -163,8 +164,26 @@ def test_adjudicated_citations_count_only_in_the_adjudicated_precision(monkeypat
     s = eq.summarise(rows, "answerable")
     assert s["citation_precision"] == 0.333 and s["citation_precision_adjudicated"] == 0.667
     assert s["evidence_precision"] == 0.5 and s["answers_with_citation"] == 1.0
-    result = {"answerable": s}
-    assert g.metrics(result)["citation_precision"] == 0.667
+    # No clinician has confirmed the judgements, so the gate reads the gold-only figure.
+    assert s["citation_adjudication_confirmed"] is False
+    assert g.metrics({"answerable": s})["citation_precision"] == 0.333
+    row = g.check({"answerable": s}, {"citation_precision_min": 0.95})[0]
+    assert row["value"] == 0.333 and row["unconfirmed_adjudicated"] == 0.667
+    monkeypatch.setattr(eq, "ADJUDICATION_CONFIRMED", True)
+    confirmed = eq.summarise(rows, "answerable")
+    assert g.metrics({"answerable": confirmed})["citation_precision"] == 0.667
+
+
+@pytest.mark.parametrize(
+    "signature,expected",
+    [({}, False), ({"confirmed_by": "A Clinician"}, False),
+     ({"confirmed_by": "A Clinician", "confirmed_on": "2027-01-05"}, True)],
+)
+def test_adjudication_counts_as_confirmed_only_with_a_name_and_a_date(tmp_path, monkeypatch, signature, expected):
+    eq = _eval_module()
+    (tmp_path / "adjudicated_relevant.json").write_text(json.dumps({"items": [{"query": "q", "pmids": [1]}], **signature}))
+    assert eq.load_adjudicated(tmp_path) == {"q": {"1"}}
+    assert eq.ADJUDICATION_CONFIRMED is expected
 
 
 def test_summary_measures_the_premise_check_on_its_own():

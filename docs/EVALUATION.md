@@ -242,9 +242,13 @@ characters of each abstract):
 
 Counting only the directly relevant ones, precision is 0.966; counting background as well, 0.997.
 The seven are listed in `data/benchmarks/bioasq_yesno_balanced/adjudicated_relevant.json`. The eval
-now reports `citation_precision` (gold only) and `citation_precision_adjudicated`, and the gate uses
-the adjudicated figure when a dataset has one. The judgements need clinician confirmation before a
-release decision rests on them.
+now reports `citation_precision` (gold only) and `citation_precision_adjudicated`.
+
+Since 31 December 2026 the gate reads the gold-only figure until a clinician confirms the judgements.
+Confirmation is recorded in that file as `confirmed_by` (the clinician's name) and `confirmed_on`
+(the date). While they are absent the gate prints the adjudicated figure beside the result and does not
+use it. Gate results earlier in this document that are marked "adjudicated" used the unconfirmed
+figure. The corrected gold answer below is also unconfirmed and still applies to the accuracy score.
 
 The same file corrects one out-of-date gold answer. BioASQ says no anti-amyloid antibody is approved
 for Alzheimer's disease; aducanumab (2021), lecanemab (2023) and donanemab (2024) were. fr-fast

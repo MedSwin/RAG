@@ -385,11 +385,19 @@ ADJUDICATED: dict[str, set[str]] = {}
 CORRECTED: dict[str, str] = {}
 
 
+# True only when the dataset's judgements carry a clinician's name and date. Until then the release
+# gate reads the gold-only citation figure.
+ADJUDICATION_CONFIRMED = False
+
+
 def load_adjudicated(data_dir: Path) -> dict[str, set[str]]:
+    global ADJUDICATION_CONFIRMED
+    ADJUDICATION_CONFIRMED = False
     path = data_dir / "adjudicated_relevant.json"
     if not path.exists():
         return {}
     data = json.loads(path.read_text())
+    ADJUDICATION_CONFIRMED = bool(data.get("confirmed_by") and data.get("confirmed_on"))
     CORRECTED.update({item["query"]: item["answer"] for item in data.get("corrected_answers", [])})
     return {item["query"]: {str(x) for x in item["pmids"]} for item in data.get("items", [])}
 
@@ -549,6 +557,7 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
             # BioASQ gold lists are incomplete: a cited abstract the curators did not list counts
             # as wrong above. Adjudicated passages, judged directly relevant by a reviewer, also count here.
             s["citation_precision_adjudicated"] = round(sum(r.get("cited_relevant", r.get("cited_in_gold", 0)) for r in answered) / cited, 3)
+            s["citation_adjudication_confirmed"] = ADJUDICATION_CONFIRMED
         yn = [r for r in ok if "truth" in r]
         if yn:
             answered = [r for r in yn if not r["abstained"] and not r.get("verdict_withheld")]

@@ -57,8 +57,10 @@ def metrics(result: dict[str, Any]) -> dict[str, float | None]:
         # measures a different, smaller sample. This gate makes such a run fail visibly.
         "error_rate": round(errors / asked, 3) if asked else None,
         "unanswerable_withheld": un.get("correctly_withheld") if un.get("n") else None,
-        # Adjudicated precision when the dataset has reviewer judgements for unlisted abstracts.
-        "citation_precision": ans.get("citation_precision_adjudicated", ans.get("citation_precision")),
+        # Reviewer judgements for unlisted abstracts count only once a clinician has confirmed them.
+        "citation_precision": ans.get("citation_precision_adjudicated")
+        if ans.get("citation_adjudication_confirmed")
+        else ans.get("citation_precision"),
         "yesno_accuracy_when_answered": ans.get("yesno_accuracy_when_answered"),
         "decision_agreement": cons.get("decision_agreement"),
         "verdict_agreement": cons.get("verdict_agreement"),
@@ -103,6 +105,10 @@ def check(result: dict[str, Any], gates: dict[str, Any]) -> list[dict[str, Any]]
         row = {"metric": name, "bound": bound, "limit": limit, "value": value, "n": n, "status": status}
         if value is not None:
             row["settled"] = settled
+        ans = result.get("answerable") or {}
+        if name == "citation_precision" and not ans.get("citation_adjudication_confirmed"):
+            if ans.get("citation_precision_adjudicated") is not None:
+                row["unconfirmed_adjudicated"] = ans["citation_precision_adjudicated"]
         rows.append(row)
     return rows
 
@@ -119,7 +125,10 @@ def main() -> int:
         print(f"== {pipeline}")
         for r in check(result, gates):
             label = r["status"] + (" (unsettled)" if r["status"] == "fail" and not r.get("settled", True) else "")
-            print(f"  {label:20} {r['metric']} {r['bound']} {r['limit']} (got {r['value']}, n={r['n']})")
+            note = ""
+            if "unconfirmed_adjudicated" in r:
+                note = f"; {r['unconfirmed_adjudicated']} adjudicated, not clinician-confirmed, not gated"
+            print(f"  {label:20} {r['metric']} {r['bound']} {r['limit']} (got {r['value']}, n={r['n']}{note})")
             bad |= r["status"] not in ("pass",)
     return 1 if bad else 0
 
