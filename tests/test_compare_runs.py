@@ -70,3 +70,13 @@ def test_with_several_baseline_runs_a_wrong_verdict_the_baseline_already_showed_
     fixed = {**BASE, "q2": ("no", "no")}
     assert cr.compare(with_repeats(BASE, fixed), run(fixed), "two-stage", BANDS)["removed_wrong"] == []
     assert cr.compare(with_repeats(BASE, BASE), run(fixed), "two-stage", BANDS)["removed_wrong"] == ["q2"]
+
+
+def test_a_run_whose_requests_errored_cannot_pass():
+    """A model service that is down leaves almost nothing to compare, which is not the same as no change."""
+    broken = run(BASE)
+    for row in broken["pipelines"]["two-stage"]["rows"]["answerable"][1:]:
+        row["error"] = "pipeline error"
+    result = cr.compare(run(BASE), broken, "two-stage", BANDS)
+    assert result["failures"] == ["errored_requests"]
+    assert result["measures"]["errored_requests"] == "3 of 6"

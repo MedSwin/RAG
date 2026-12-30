@@ -21,7 +21,8 @@ and a wrong verdict is removed only when every baseline run showed it. With one 
 the plain comparison.
 
 Exit 2 (the change fails) when the candidate shows more wrong verdicts than the baseline on the
-same questions, or withholds fewer unanswerable ones: those reach clinicians. Movement in
+same questions, or withholds fewer unanswerable ones: those reach clinicians. It also fails when
+more than 2% of the candidate's requests errored, because what did not run was not checked. Movement in
 abstention or verdicts alone is printed for review, because a deliberate change is expected to move
 them. Exit 1 when the runs share no questions.
 """
@@ -57,6 +58,17 @@ def state(row: dict[str, Any]) -> str:
     if row.get("truth") not in ("yes", "no"):
         return "U"
     return "R" if shown == row["truth"] else "W"
+
+
+# The release gate's own limit (docs/eval_gates.json error_rate).
+MAX_ERROR_RATE = 0.02
+
+
+def errored(artefact: dict[str, Any], pipeline: str) -> tuple[int, int]:
+    """(errored, asked) over the candidate's first pass, answerable and unanswerable."""
+    rows = ((artefact.get("pipelines") or {}).get(pipeline) or {}).get("rows", {})
+    asked = [*(rows.get("answerable") or []), *(rows.get("unanswerable") or [])]
+    return sum(bool(r.get("error")) for r in asked), len(asked)
 
 
 def baseline_runs(baseline: dict[str, Any], pipeline: str) -> list[dict[str, dict[str, Any]]]:
@@ -95,7 +107,11 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, 
         "verdict_agreement": round(len(agree) / len(answered), 4) if answered else None,
         "unanswerable_withheld": f"{withheld_before} -> {withheld_after} of {len(un_both)}",
     }
+    broken, asked = errored(candidate, pipeline)
+    measures["errored_requests"] = f"{broken} of {asked}"
     failures = []
+    if asked and broken / asked > MAX_ERROR_RATE:
+        failures.append("errored_requests")
     if len(new_wrong) > len(removed_wrong):
         failures.append("wrong_verdicts")
     if withheld_after < withheld_before:
