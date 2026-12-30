@@ -195,6 +195,18 @@ const isCancel = (c) => c.method === 'POST' && c.url.includes('/chat/runs/') && 
   check('restored answer says chart text was removed', restored.includes('Chart text was removed from this saved answer. Ask again to see it in full.'));
   check('restored answer has no chart text', !restored.includes(SECRET));
 
+  nextFinal = {
+    ...finalFor('s2'),
+    medication_safety: { current: ['chartdrugone'], proposed: ['metformin'], allergies: ['chartallergy'], alerts: [], chart_passages: 1 },
+    answer_provenance: { unsupported_claims: [{ field: 'answer', sentence: 'Removed chart sentence.', reason: 'claim_verifier' }] },
+    policy_decision: { action: 'accept', grade: 'strong', gaps: [], premise_check: { chunk_id: 'c1', claim: 'chartclaim', quote: 'chartquote' } },
+  };
+  await page.submit('And the chart lists?');
+  await page.idle();
+  const lists = page.storage.get('medswin.fallback-conversation') || '';
+  check('browser store has no chart lists, removed sentences or chart quotes', !/chartdrugone|chartallergy|Removed chart sentence|chartclaim|chartquote/.test(lists));
+  check('browser store keeps why a sentence was removed', lists.includes('claim_verifier'));
+
   nextFinal = finalFor('s3', { answer: 'Medication rule alert: metformin with contrast\nMetformin can continue.' });
   await page.submit('Alert check?');
   await page.idle();

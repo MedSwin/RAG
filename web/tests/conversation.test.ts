@@ -232,3 +232,23 @@ test("a signed-in conversation is not restored once the sign-in has gone", () =>
   // With authentication off nobody ever signed in, and reload keeps the conversation.
   assert.equal(restoreForSignIn(kept, false, null).turns.length, 1);
 });
+
+test("chart lists, removed sentences and chart quotes are not written to the browser store", () => {
+  const response = {
+    answer: "Metformin can continue.",
+    trace_id: "t1",
+    session_id: "s1",
+    evidence_bundle: { passages: [{ chunk_id: "e1", source_type: "EMR", text: "Chart line." }] },
+    medication_safety: { current: ["chartdrugone"], proposed: ["metformin"], allergies: ["chartallergy"], alerts: [], chart_passages: 1 },
+    answer_provenance: { unsupported_claims: [{ field: "answer", sentence: "Removed chart sentence.", numbers: ["38"], reason: "claim_verifier" }] },
+    policy_decision: { premise_check: { chunk_id: "e1", claim: "chartclaim", quote: "chartquote" } },
+    ranked_evidence: [{ chunk_id: "e1", text: "Ranked chart text." }],
+  } as unknown as ChatResponse;
+  const stored = saveConversation(run([ask(1), { type: "final", id: 1, response }]));
+  for (const hidden of ["chartdrugone", "chartallergy", "Removed chart sentence.", "chartclaim", "chartquote", "Ranked chart text."]) {
+    assert.ok(!stored.includes(hidden), hidden);
+  }
+  // The restored page still says how many sentences were removed and why.
+  assert.ok(stored.includes("claim_verifier"));
+  assert.ok(stored.includes("Metformin can continue."));
+});

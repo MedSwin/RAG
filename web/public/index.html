@@ -662,12 +662,29 @@
       if (isChartSource(value)) for (const k of CHART_TEXT_KEYS) if (typeof copy[k] === 'string') copy[k] = CHART_NOT_KEPT;
       return copy;
     }
+    const CHART_QUOTE_KEYS = [...CHART_TEXT_KEYS, 'sentence', 'claim', 'quote'];
+    // Copies outside the passages: entries pointing at a chart passage, the chart's medication and
+    // allergy lists, and the wording of removed sentences (their reason stays).
+    function withoutChartCopies(value, chart) {
+      if (Array.isArray(value)) return value.map((item) => withoutChartCopies(item, chart));
+      if (!value || typeof value !== 'object') return value;
+      const fromChart = chart.has(String(value.chunk_id));
+      return Object.fromEntries(Object.entries(value).map(([key, held]) => {
+        if (fromChart && CHART_QUOTE_KEYS.includes(key) && typeof held === 'string') return [key, CHART_NOT_KEPT];
+        if (key === 'medication_safety' && held && typeof held === 'object') {
+          const { current, proposed, allergies, ...kept } = held;
+          return [key, kept];
+        }
+        if (key === 'unsupported_claims' && Array.isArray(held)) return [key, held.map((c) => ({ field: (c || {}).field, reason: (c || {}).reason }))];
+        return [key, withoutChartCopies(held, chart)];
+      }));
+    }
     function scrubChartText(response) {
       const chart = chartIds(response);
       const support = (response.answer_artifact || {}).sentence_support || [];
       const sentences = support.filter((s) => chart.has(s.chunk_id) && s.sentence).map((s) => s.sentence);
       const blank = (text) => sentences.reduce((rest, sentence) => rest.split(sentence).join(CHART_TEXT_REMOVED), String(text));
-      const copy = blankChart(response);
+      const copy = blankChart(withoutChartCopies(response, chart));
       if (copy.answer !== undefined) copy.answer = blank(copy.answer || '');
       if (copy.answer_artifact) {
         if (copy.answer_artifact.rendered_text !== undefined) copy.answer_artifact.rendered_text = blank(copy.answer_artifact.rendered_text);

@@ -112,15 +112,40 @@ function usedChart(response?: ChatResponse): boolean {
   return chart.size > 0 || support.some((s) => chart.has(s.chunk_id)) || (response.medication_safety?.chart_passages ?? 0) > 0;
 }
 
+const CHART_QUOTE_KEYS = [...CHART_TEXT_KEYS, "sentence", "claim", "quote"];
+
+/**
+ * Copies of chart text held outside the passages: entries that point at a chart passage, the chart's
+ * medication and allergy lists, and the wording of removed sentences (their reason stays).
+ */
+function withoutChartCopies(value: unknown, chart: Set<string>): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutChartCopies(item, chart));
+  if (!value || typeof value !== "object") return value;
+  const item = value as Record<string, unknown>;
+  const fromChart = chart.has(String(item.chunk_id));
+  return Object.fromEntries(
+    Object.entries(item).map(([key, held]) => {
+      if (fromChart && CHART_QUOTE_KEYS.includes(key) && typeof held === "string") return [key, CHART_NOT_KEPT];
+      if (key === "medication_safety" && held && typeof held === "object") {
+        const { current: _current, proposed: _proposed, allergies: _allergies, ...kept } = held as Record<string, unknown>;
+        return [key, kept];
+      }
+      if (key === "unsupported_claims" && Array.isArray(held)) return [key, held.map((c) => ({ field: c?.field, reason: c?.reason }))];
+      return [key, withoutChartCopies(held, chart)];
+    }),
+  );
+}
+
 /** The answer with every sentence tied to a chart passage replaced by a marker. Guideline sentences are untouched. */
 function scrubChartText(response: ChatResponse): ChatResponse {
   const chart = new Set(passagesOf(response).filter(isChart).map((p) => p.chunk_id));
   const support = response.answer_artifact?.sentence_support || [];
   const chartSentences = support.filter((s) => chart.has(s.chunk_id) && s.sentence).map((s) => s.sentence);
   const blank = (text: string) => chartSentences.reduce((rest, sentence) => rest.split(sentence).join(CHART_TEXT_REMOVED), text);
-  const artifact = response.answer_artifact;
+  const copy = withoutChartCopies(response, chart) as ChatResponse;
+  const artifact = copy.answer_artifact;
   return {
-    ...response,
+    ...copy,
     answer: blank(response.answer || ""),
     answer_artifact: artifact
       ? {
