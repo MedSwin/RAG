@@ -139,3 +139,55 @@ def test_a_follow_up_that_names_no_drug_keeps_the_alert_for_the_pair_asked_about
 def test_a_drug_asked_about_earlier_is_still_under_consideration():
     response = _answered("What statin should we start?", prior=["Can she take clarithromycin?"], answer="Start simvastatin 40 mg nightly.")
     assert _pairs(response) == [["clarithromycin", "simvastatin"]]
+
+
+def test_the_alert_survives_a_long_conversation():
+    """The model reads only the latest turns; the medication rules read every earlier question."""
+    import asyncio
+
+    from tests.test_naive_rag import _orchestrator
+
+    pair = "Can she take clarithromycin with simvastatin?"
+
+    async def latest(*_args, **_kwargs):
+        return [{"query": f"Question {n}?", "final_answer": "Noted."} for n in range(6)]
+
+    async def questions(*_args, **_kwargs):
+        return [f"Question {n}?" for n in range(20)] + [pair]
+
+    orch, _, _ = _orchestrator()
+    orch.trace_repo.get_by_session_id = latest
+    orch.trace_repo.get_session_questions = questions
+    response = asyncio.run(orch.chat(query="What dose of the antibiotic?", user_id="u1", org_id="org1", session_id="s1"))
+    assert _pairs(response) == [["clarithromycin", "simvastatin"]]
+
+
+def test_session_questions_read_only_the_question_text_of_the_owner():
+    import asyncio
+
+    from app.repositories.traces import TraceRepository
+
+    seen = {}
+
+    class Cursor:
+        def sort(self, *_):
+            return self
+
+        def limit(self, value):
+            seen["limit"] = value
+            return self
+
+        async def to_list(self, length=None):
+            return [{"query": "Q1?"}, {"query": ""}]
+
+    class Collection:
+        def find(self, query, projection=None):
+            seen.update(query=query, projection=projection)
+            return Cursor()
+
+    repo = TraceRepository.__new__(TraceRepository)
+    repo.__class__ = type("Repo", (TraceRepository,), {"collection": Collection()})
+    assert asyncio.run(repo.get_session_questions("s1", "org1", "u1")) == ["Q1?"]
+    assert seen["query"] == {"session_id": "s1", "org_id": "org1", "user_id": "u1"}
+    assert seen["projection"] == {"query": 1, "_id": 0}
+    assert asyncio.run(repo.get_session_questions("s1", "org1", "")) == []

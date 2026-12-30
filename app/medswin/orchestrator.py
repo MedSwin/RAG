@@ -188,7 +188,14 @@ async def follow_up_for_model(
     # The medication rules run on this machine and read what the clinician said earlier, never what a
     # model answered: a drug an answer mentioned is not one the patient takes.
     if asked is not None:
-        asked.extend(question for question, _ in prior if question.strip())
+        questions = [question for question, _ in prior]
+        everything = getattr(trace_repo, "get_session_questions", None)
+        if everything:
+            try:
+                questions = list(reversed(await everything(session_id, org_id, user_id)))
+            except Exception as exc:  # noqa: BLE001 - the latest turns are still checked
+                logger.warning("Full conversation history unavailable: %s", type(exc).__name__)
+        asked.extend(question for question in questions if question.strip())
     patient_text.remember(query, *(part for turn in prior for part in turn))
     clean = patient_text.patient_text_for_model
     return with_prior_turns(clean(query), [(clean(asked), clean(answer)) for asked, answer in prior])

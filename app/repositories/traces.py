@@ -71,6 +71,16 @@ class TraceRepository(BaseRepository):
             cursor = cursor.limit(limit)
         return await cursor.to_list(length=None)
     
+    async def get_session_questions(self, session_id: str, org_id: str, user_id: str) -> List[str]:
+        """Every question this clinician asked in the session, newest first. Text only: the rest of a
+        trace is large and the medication rules do not read it."""
+        if not user_id:
+            return []
+        cursor = self.collection.find(
+            {"session_id": session_id, "org_id": org_id, "user_id": user_id}, {"query": 1, "_id": 0}
+        ).sort("created_at", -1).limit(500)
+        return [str(item["query"]) for item in await cursor.to_list(length=None) if item.get("query")]
+
     async def get_by_user_id(self, user_id: str, org_id: str,
                             limit: Optional[int] = None) -> List[Dict[str, Any]]:
         """Get traces by user ID."""
