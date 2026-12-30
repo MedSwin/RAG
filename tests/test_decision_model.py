@@ -65,7 +65,7 @@ def test_a_confident_refutation_is_a_no_and_only_redacted_text_leaves(decision_o
     assert result["resolved_model"] == "google/gemini-3.5-flash-lite"
     sent = seen[0]["input"]
     assert "0412 345 678" not in sent and "Lithium did not slow" in sent
-    assert seen[0]["model"] == "fr-decider"
+    assert seen[0]["model"] == "jev/jev-latest"  # one pinned model, not a routing alias
 
 
 def test_a_low_probability_call_or_no_stance_withholds_the_verdict(decision_on):

@@ -210,7 +210,9 @@ class Settings(BaseSettings):
     # A patient-specific yes/no question is sent without its chart: age band, sex, current medicines
     # and allergies read locally (ADR 0006 amendment, 13 December 2026). False keeps them local.
     DECISION_PATIENT_FACTS_ENABLED: bool = True
-    DECISION_MODEL: str = "fr-decider"
+    # Pinned to one model: the `fr-decider` alias moved between models from call to call and verdicts
+    # swung with it (ADR 0006 amendment, 30 December 2026). Do not point this at a Gemini model.
+    DECISION_MODEL: str = "jev/jev-latest"
     DECISION_MIN_PROBABILITY: float = 0.8
     DECISION_TIMEOUT_S: float = 60.0
     SUFF_TOPICAL_THRESHOLD: float = 0.40

@@ -18,6 +18,8 @@ FreeRouter's Decisions API (`POST /v1/decisions`, model `fr-decider`) returns a 
 
 This is the one exception to ADR 0001: the decision model returns probabilities over fixed options, not clinical text, and the product owner accepted the cross-border disclosure of redacted, non-patient question text and literature passages (Australian Privacy Principle 8) on 12 December 2026.
 
+- Amendment, 30 December 2026 (decided by the product owner): the decider is pinned to `jev/jev-latest` instead of the `fr-decider` alias, and is never a Gemini model. The alias moved between models from call to call; on nearly unchanged code the change gate's right verdicts fell from 27 to 15 as routing shifted to a model that rarely settles. On 80 balanced yes/no questions with the evidence MedSwin had retrieved, `jev/jev-latest` was right on 45 of the 46 it settled with no failed call; two NIM deciders were rate-limited on most calls. The payload is unchanged, but the recipient is now TypeSafe and each call spends its account credits. `jev-latest` can itself change version.
+
 ## Consequences
 - Yes/no accuracy should rise from near chance to about 0.9 on general questions, measured end to end on the balanced 200 before release (`decision_accuracy`, `decision_text_agreement` and `verdicts_withheld` in `scripts/eval_quality.py`).
 - Answers depend on FreeRouter's availability and on which model `fr-decider` routes to (Gemini 3.5 Flash-Lite and gpt-oss-120b in the probe). The resolved model is in the trace; a routing change can change behaviour without a code change.
