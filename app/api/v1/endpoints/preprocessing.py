@@ -8,15 +8,19 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 
+from app.api.tenant import require_operator_in_cloud
 from app.core.config import settings
 from app.core.state import get_model_manager
 from app.services.preprocessing import PreprocessingService
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Parsing large files has no quota of its own, so cloud mode keeps it for operators (API-19).
+_OPERATOR_IN_CLOUD = [Depends(require_operator_in_cloud)]
 
 
 class _TiktokenAdapter:
@@ -117,7 +121,7 @@ def _stats(chunks: List[Dict[str, Any]], **extra) -> Dict[str, Any]:
     return stats
 
 
-@router.post("/chunk", response_model=ChunkingResponse)
+@router.post("/chunk", response_model=ChunkingResponse, dependencies=_OPERATOR_IN_CLOUD)
 async def chunk_data(request: ChunkingRequest):
     try:
         service = get_preprocessing_service()
@@ -136,7 +140,7 @@ async def chunk_data(request: ChunkingRequest):
         raise HTTPException(status_code=500, detail="Chunking failed")
 
 
-@router.post("/upload-and-chunk", response_model=ChunkingResponse)
+@router.post("/upload-and-chunk", response_model=ChunkingResponse, dependencies=_OPERATOR_IN_CLOUD)
 async def upload_and_chunk_file(
     file: UploadFile = File(...),
     chunking_strategy: str = Form("auto"),
@@ -224,7 +228,7 @@ async def get_preprocessing_info():
     }
 
 
-@router.post("/validate-chunks")
+@router.post("/validate-chunks", dependencies=_OPERATOR_IN_CLOUD)
 async def validate_chunks(chunks: List[Dict[str, Any]]):
     try:
         service = get_preprocessing_service()

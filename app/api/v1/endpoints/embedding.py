@@ -9,10 +9,11 @@ from typing import Annotated, List, Literal
 
 import numpy as np
 import torch
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.admission import caller_quota
 from app.api.errors import documented
+from app.api.tenant import require_operator_in_cloud
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
@@ -22,6 +23,9 @@ from app.services.adapters.embedding import EmbeddingClient
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Free text sent here reaches the hosted embedder outside the governed chat path (API-18).
+_OPERATOR_IN_CLOUD = [Depends(require_operator_in_cloud)]
 
 EmbeddingIntent = Literal["query", "document"]
 
@@ -108,7 +112,7 @@ _QUOTA = documented(
 )
 
 
-@router.post("/embed", response_model=EmbeddingResponse, responses=_QUOTA)
+@router.post("/embed", response_model=EmbeddingResponse, responses=_QUOTA, dependencies=_OPERATOR_IN_CLOUD)
 async def embed_text(request: EmbeddingRequest, http_request: Request):
     caller = str(getattr(http_request.state, "user_id", "") or (http_request.client.host if http_request.client else "anonymous"))
     caller_quota.check(caller, "embedding-embed")
@@ -142,7 +146,7 @@ async def embed_text(request: EmbeddingRequest, http_request: Request):
         raise HTTPException(status_code=500, detail="Embedding failed")
 
 
-@router.post("/embed/batch", response_model=BatchEmbeddingResponse, responses=_QUOTA)
+@router.post("/embed/batch", response_model=BatchEmbeddingResponse, responses=_QUOTA, dependencies=_OPERATOR_IN_CLOUD)
 async def embed_texts_batch(request: BatchEmbeddingRequest, http_request: Request):
     caller = str(getattr(http_request.state, "user_id", "") or (http_request.client.host if http_request.client else "anonymous"))
     caller_quota.check(caller, "embedding-batch")

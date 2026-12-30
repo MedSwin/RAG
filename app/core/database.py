@@ -122,6 +122,9 @@ async def create_collections_and_indexes():
     from app.repositories.care_team import CareTeamRepository
 
     await CareTeamRepository().create_indexes()
+    from app.repositories.access_overrides import AccessOverrideRepository
+
+    await AccessOverrideRepository().create_indexes()
 
     relationships_collection = db.chunk_relationships
     await relationships_collection.create_index("parent_chunk_id")

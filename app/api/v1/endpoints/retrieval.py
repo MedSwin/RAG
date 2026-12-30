@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from app.safety.patient_text import PublicText, is_patient_linked
 from app.api.admission import caller_quota
 from app.api.errors import documented
-from app.api.tenant import bind_body_org, bind_org, require_operator
+from app.api.tenant import bind_body_org, bind_org, require_care_team, require_operator
 from app.core.config import settings
 from app.core.indexing.hnsw import HNSWIndexBuilder
 from app.retrieval.dense import DenseRetriever
@@ -223,6 +223,8 @@ async def search_documents(request: QueryRequest, http_request: Request):
     """Search one organization's active ANN corpus and optionally rerank it."""
     request = bind_body_org(http_request, request)
     request = _without_chart_for_clinicians(request, http_request)
+    # A patient id survives only for operators, and brings that patient's chart rows with it.
+    await require_care_team(http_request, request.patient_id, request.org_id)
     caller = str(getattr(http_request.state, "user_id", "") or request.org_id)
     caller_quota.check(caller, "retrieval-search")
     try:

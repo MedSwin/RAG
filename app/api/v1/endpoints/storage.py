@@ -8,7 +8,15 @@ import asyncio
 
 from app.safety.patient_text import chart_names_for_batch, document_texts_for_embedding
 from app.api.errors import documented
-from app.api.tenant import bind_body_org, bind_org, require_operator
+from app.api.tenant import (
+    bind_body_org,
+    bind_org,
+    given_reason,
+    require_access_reason,
+    require_care_team,
+    require_operator,
+    subject_identity,
+)
 from app.core.config import settings
 from app.core.database import get_database
 from app.schemas.enums import SourceType
@@ -589,6 +597,17 @@ async def clear_chunks(
         raise HTTPException(status_code=500, detail="Failed to clear chunks")
 
 
+async def _may_list_charts(http_request: Request, org_id: str) -> bool:
+    """A listing spans patients, so a signed operator sees chart rows only with a recorded reason."""
+    user = subject_identity(str(getattr(http_request.state, "user_id", "") or ""))
+    if not settings.ENABLE_AUTH or not user:
+        return True
+    if not given_reason(http_request):
+        return False
+    await require_access_reason(http_request, org_id, user, "*")
+    return True
+
+
 @router.get("/chunks/{chunk_id}")
 async def get_chunk(
     chunk_id: str,
@@ -601,6 +620,9 @@ async def get_chunk(
         chunk = await storage_service.get_chunk(chunk_id, org_id=org_id)
         if not chunk or (_is_chart(chunk) and not _is_operator(http_request)):
             raise HTTPException(status_code=404, detail="Chunk not found")
+        if _is_chart(chunk):
+            patient = chunk.get("patient_id") or (chunk.get("metadata") or {}).get("patient_id")
+            await require_care_team(http_request, str(patient or "") or None, org_id)
         return _public_chunk(chunk)
     except HTTPException:
         raise
@@ -622,7 +644,7 @@ async def list_chunks(
     org_id = bind_org(http_request, org_id)
     try:
         filters: Dict[str, Any] = {"org_id": org_id}
-        if not _is_operator(http_request):
+        if not _is_operator(http_request) or not await _may_list_charts(http_request, org_id):
             filters["source_type"] = {"$ne": "EMR"}
         if source:
             filters["metadata.source"] = source
@@ -633,6 +655,8 @@ async def list_chunks(
         has_more = len(chunks) > limit
         public = [_public_chunk(chunk) for chunk in chunks[:limit]]
         return {"chunks": public, "count": len(public), "has_more": has_more, "skip": skip, "limit": limit, "org_id": org_id}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("Error listing chunks: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to list chunks")
