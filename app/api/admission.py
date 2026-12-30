@@ -80,7 +80,8 @@ class CallerQuota:
     def reset(self) -> None:
         self._hits.clear()
 
-    def check(self, caller: str, route: str) -> None:
+    def check(self, caller: str, route: str, cost: int = 1) -> None:
+        """Admit a call that costs `cost` ticks, all or nothing, so a refused call is not charged."""
         from app.core.config import settings
 
         limit = int(settings.CHAT_PER_CALLER_PER_MINUTE or 0)
@@ -90,15 +91,16 @@ class CallerQuota:
         hits = self._hits[caller or "anonymous"]
         while hits and now - hits[0] >= 60:
             hits.popleft()
-        if len(hits) >= limit:
-            retry_after = max(1, int(60 - (now - hits[0])))
+        if len(hits) + cost > limit:
+            wait = 60 - (now - hits[0]) if hits else 60
+            retry_after = max(1, int(wait))
             telemetry.record(route, "refused", "quota", 0.0)
             raise HTTPException(
                 status_code=429,
                 detail="This caller has asked too many questions. Retry shortly.",
                 headers={"Retry-After": str(retry_after)},
             )
-        hits.append(now)
+        hits.extend([now] * cost)
 
 
 caller_quota = CallerQuota()

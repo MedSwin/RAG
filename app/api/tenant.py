@@ -80,7 +80,8 @@ async def require_care_team(request: Request, patient_id: str | None, org_id: st
 
     if not settings.ENABLE_AUTH:
         return
-    token_user = str(getattr(request.state, "user_id", "") or "").strip()
+    # The same subject identity that ownership uses, so Practitioner/dr-1 and dr-1 are one clinician (API-07).
+    token_user = subject_identity(str(getattr(request.state, "user_id", "") or ""))
     if not token_user:
         return
     roles = {str(role).strip().lower() for role in (getattr(request.state, "roles", []) or [])}

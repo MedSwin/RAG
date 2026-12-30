@@ -14,6 +14,34 @@
 
 Responses include `pipeline`, `generator_profile`, `answer_artifact`, `ranked_evidence`, evidence, policy, degradations, timing, and trace ID. Benchmark metadata is accepted only with `SYSTEM_EVAL_MODE=true`. Ingestion uses `/api/v1/storage/chunks`.
 
+## Other routes
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/dashboard/` | Dashboard page (HTML) |
+| GET | `/api/v1/dashboard/stats` | Dataset and corpus statistics |
+| POST | `/api/v1/dashboard/ingest/{dataset_name}` | Start a dataset ingest (operator) |
+| GET | `/api/v1/dashboard/dataset/{dataset_name}` | One dataset's details |
+| GET | `/api/v1/dashboard/status` | Ingest job status for every dataset |
+| GET | `/api/v1/dashboard/models` | Model names, repo ids and whether each is present; no server paths |
+| POST | `/api/v1/dashboard/download-models` | Download the required models (operator) |
+| POST | `/api/v1/embedding/embed` | Embed one text (per-caller quota) |
+| POST | `/api/v1/embedding/embed/batch` | Embed a batch of texts (per-caller quota) |
+| GET | `/api/v1/embedding/info` | Active embedding identity |
+| POST | `/api/v1/preprocessing/chunk` | Chunk supplied text |
+| POST | `/api/v1/preprocessing/upload-and-chunk` | Upload a file and chunk it |
+| POST | `/api/v1/preprocessing/validate-chunks` | Validate chunk records |
+| POST | `/api/v1/retrieval/search` | Search one organisation's corpus, optionally reranked |
+| GET | `/api/v1/retrieval/search` | Same search with query parameters (per-caller quota) |
+| GET | `/api/v1/retrieval/index/info` | Active ANN index details (operator) |
+| POST | `/api/v1/storage/index/build` | Build the ANN index (operator) |
+| POST | `/api/v1/storage/benchmark/reset` | Clear one organisation's benchmark data (operator, evaluation mode only) |
+| GET | `/api/v1/storage/stats` | Storage statistics; operator-only fields hidden from other callers |
+| GET | `/api/v1/storage/chunks/{chunk_id}` | One stored chunk (EMR chunks need operator) |
+| POST | `/api/v1/storage/validate` | Validate stored data for one organisation |
+| POST | `/cds-services/{service_id}` | CDS Hooks call for a service (see below) |
+| POST | `/cds-services/{service_id}/feedback` | Feedback on a CDS card |
+
 ## CDS Hooks
 
 | Method | Route | Hook | Purpose |

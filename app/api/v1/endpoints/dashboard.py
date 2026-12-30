@@ -971,7 +971,13 @@ async def get_models_info(model_service = Depends(get_model_service)):
     """Get information about downloaded models."""
     try:
         models_info = await model_service.get_all_models_info()
-        return {"models": models_info}
+        # local_path is a server filesystem path, so it stays out of the reply (API-08).
+        return {
+            "models": {
+                name: {key: value for key, value in info.items() if key != "local_path"}
+                for name, info in models_info.items()
+            }
+        }
         
     except Exception as e:
         logger.error(f"Error getting models info: {e}")

@@ -440,8 +440,11 @@ async def pipeline_chat_resume(pipeline: PipelineId, run_id: str, user_id: str, 
 async def pipeline_chat_cancel(pipeline: PipelineId, run_id: str, request: RunCaller, http_request: Request):
     user_id, org_id = bind_tenant(http_request, request.user_id, request.org_id)
     run = get_run(run_id)
-    if not run or run.pipeline != pipeline.value:
+    if not run or run.pipeline != pipeline.value or not run.owns(user_id, org_id):
         raise HTTPException(status_code=404, detail="That answer is no longer available to resume.")
+    from app.api.tenant import require_care_team
+
+    await require_care_team(http_request, run.patient_id, org_id)
     if not cancel_run(run_id, user_id, org_id):
         raise HTTPException(status_code=404, detail="That answer is no longer available to resume.")
     return {"cancelled": True, "run_id": run_id}
@@ -532,10 +535,11 @@ async def _compare_arms(ordered: List[PipelineId], request: Any) -> Dict[str, Ch
 @router.post("/compare", response_model=CompareResponse, responses=_BUSY)
 async def pipeline_compare(request: CompareRequest, http_request: Request):
     request = await _bound_patient_chat(http_request, request)
-    caller_quota.check(request.user_id, "compare")
     requested = list(dict.fromkeys(request.pipelines))
     if not requested:
         raise HTTPException(status_code=400, detail="At least one pipeline is required")
+    # Each model run is a call against the caller's quota, so three pipelines cost three ticks (API-09).
+    caller_quota.check(request.user_id, "compare", cost=len(requested))
     # Stable rotation makes long-lived compare clients fairer without changing
     # response ordering. The request still returns canonical pipeline keys.
     ordered = sorted(

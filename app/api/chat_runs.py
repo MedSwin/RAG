@@ -50,6 +50,8 @@ _runs: Dict[str, ChatRun] = {}
 
 
 def get_run(run_id: str) -> Optional[ChatRun]:
+    # Retention is enforced on read too, so an expired run cannot be reattached between sweeps (API-05).
+    _drop_expired()
     return _runs.get(run_id)
 
 
