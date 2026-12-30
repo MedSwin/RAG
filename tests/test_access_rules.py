@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.admission import caller_quota
-from app.api.v1.endpoints import embedding, preprocessing, retrieval, storage
+from app.api.v1.endpoints import embedding, pipelines, preprocessing, retrieval, storage
 from app.api.auth import AuthMiddleware
 from app.core.config import settings
 from app.schemas.enums import SourceType
@@ -115,6 +115,7 @@ class _Chunks:
     rows = [
         {"chunk_id": "c-lit", "text": "Guidance text.", "source_type": "LIT", "org_id": "org-a"},
         {"chunk_id": "c-emr", "text": "Creatinine 120.", "source_type": "EMR", "org_id": "org-a", "patient_id": "pt-1"},
+        {"chunk_id": "c-orphan", "text": "Sodium 130.", "source_type": "EMR", "org_id": "org-a"},
     ]
 
     async def get_chunk(self, chunk_id, org_id=None):
@@ -142,8 +143,30 @@ def test_listing_chunks_shows_an_operator_chart_rows_only_with_a_reason(chunks, 
     assert [c["chunk_id"] for c in plain["chunks"]] == ["c-lit"]
     assert records == []
     full = chunks.get("/api/v1/storage/chunks", params={"org_id": "org-a"}, headers=_headers("operator", REASON)).json()
-    assert [c["chunk_id"] for c in full["chunks"]] == ["c-lit", "c-emr"]
+    assert [c["chunk_id"] for c in full["chunks"]] == ["c-lit", "c-emr", "c-orphan"]
     assert [r["patient_id"] for r in records] == ["*"]
+
+
+def test_a_chart_chunk_with_no_patient_still_needs_a_reason(chunks, members, records):
+    url = "/api/v1/storage/chunks/c-orphan"
+    assert chunks.get(url, params={"org_id": "org-a"}, headers=_headers("operator")).status_code == 403
+    assert chunks.get(url, params={"org_id": "org-a"}, headers=_headers("operator", REASON)).status_code == 200
+    assert [r["patient_id"] for r in records] == ["*"]
+
+
+def test_exporting_a_patient_trace_needs_the_care_team_or_a_reason(members, records, monkeypatch):
+    class Traces:
+        async def get_by_id(self, trace_id, org_id):
+            return {"trace_id": trace_id, "org_id": org_id, "user_id": "dr-1", "patient_id": "pt-9", "query": "creatinine"}
+
+    monkeypatch.setattr(pipelines, "TraceRepository", Traces)
+    monkeypatch.setattr(pipelines, "export_trace", lambda trace, **kwargs: {"trace_id": trace["trace_id"]})
+    client = _client(pipelines.router, "/api/v1/pipelines")
+    url = "/api/v1/pipelines/traces/t-1/export"
+    refused = client.get(url, params={"org_id": "org-a"}, headers=_headers("operator"))
+    assert refused.status_code == 403 and "X-Access-Reason" in refused.json()["detail"]
+    assert client.get(url, params={"org_id": "org-a"}, headers=_headers("operator", REASON)).status_code == 200
+    assert [r["patient_id"] for r in records] == ["pt-9"]
 
 
 ROUTES = [

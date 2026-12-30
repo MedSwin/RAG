@@ -177,6 +177,7 @@ def test_adjudicated_citations_count_only_in_the_adjudicated_precision(monkeypat
 @pytest.mark.parametrize(
     "signature,expected",
     [({}, False), ({"confirmed_by": "A Clinician"}, False),
+     ({"confirmed_by": "A Clinician", "confirmed_on": "soon"}, False),
      ({"confirmed_by": "A Clinician", "confirmed_on": "2027-01-05"}, True)],
 )
 def test_adjudication_counts_as_confirmed_only_with_a_name_and_a_date(tmp_path, monkeypatch, signature, expected):

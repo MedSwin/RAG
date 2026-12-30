@@ -12,7 +12,7 @@ def _passage(text):
 
 
 @pytest.mark.parametrize(
-    "name", ["aspirin", "insulin", "lithium", "heparin", "morphine", "codeine", "colchicine", "potassium"]
+    "name", ["aspirin", "insulin", "lithium", "heparin", "morphine", "codeine", "colchicine"]
 )
 def test_a_dictionary_word_drug_name_is_required(name):
     assert _must_appear(name) is True
@@ -37,8 +37,10 @@ def test_evidence_about_another_drug_does_not_satisfy_the_name(question, passage
         ("Does aspirin reduce recurrent stroke?", "Acetylsalicylic acid reduces recurrent stroke."),
         ("Is insulin safe in pregnancy?", "Insulin glargine is safe in pregnancy."),
         ("Is heparin safe in pregnancy?", "Enoxaparin is safe in pregnancy."),
-        ("Does potassium rise with trimethoprim?", "Trimethoprim can cause hyperkalaemia."),
-        ("Does iron help fatigue?", "Intravenous ferric carboxymaltose helps fatigue."),
+        ("Does aspirin cause bleeding?", "Low-dose ASA increases bleeding risk."),
+        ("Is codeine effective for acute pain?", "Co-codamol is effective for acute pain."),
+        ("Does sulfadiazine treat toxoplasmosis?", "Sulphadiazine with pyrimethamine treats toxoplasmosis."),
+        ("Does caffeine raise blood pressure?", "Coffee raises blood pressure."),
         ("Does penicillin treat pharyngitis?", "Amoxicillin treats pharyngitis."),
         ("Does thyroxine affect heart rate?", "Levothyroxine affects heart rate."),
         ("Are insulins safe in pregnancy?", "Insulin is safe in pregnancy."),
@@ -57,3 +59,21 @@ def test_clinical_relevance_fails_when_the_named_drug_is_absent():
 
 def test_an_anaesthetic_grade_is_not_aspirin():
     assert _must_appear("asa") is False
+
+
+@pytest.mark.parametrize(
+    "question,passage",
+    [
+        ("Does calcium channel blocker therapy cause ankle oedema?", "Amlodipine causes ankle oedema."),
+        ("Does dietary calcium intake affect fracture risk?", "Dairy intake is associated with lower fracture risk."),
+        ("Does iron deficiency cause fatigue?", "A low ferritin is associated with fatigue."),
+        ("Does trimethoprim raise potassium?", "Trimethoprim can cause hyperkalaemia."),
+    ],
+)
+def test_a_mineral_is_not_forced_as_a_drug_name(question, passage):
+    assert names_missing_from(question, [_passage(passage)]) == []
+
+
+def test_an_anaesthetic_grade_in_a_passage_does_not_count_as_aspirin():
+    passage = _passage("Patients of ASA class III had more bleeding.")
+    assert names_missing_from("Does aspirin cause bleeding?", [passage]) == ["aspirin"]

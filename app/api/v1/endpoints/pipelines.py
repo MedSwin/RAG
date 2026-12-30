@@ -604,6 +604,10 @@ async def pipeline_trace_export(trace_id: str, org_id: str, http_request: Reques
     trace = await TraceRepository().get_by_id(trace_id, org_id)
     if not trace:
         raise HTTPException(status_code=404, detail="Trace not found")
+    # The file carries the patient's chart passages, so it is a chart read like any other.
+    from app.api.tenant import require_care_team
+
+    await require_care_team(http_request, trace.get("patient_id"), org_id)
     exported_by = str(getattr(http_request.state, "user_id", "") or "local operator")
     chain_entry = None
     try:

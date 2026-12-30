@@ -622,7 +622,10 @@ async def get_chunk(
             raise HTTPException(status_code=404, detail="Chunk not found")
         if _is_chart(chunk):
             patient = chunk.get("patient_id") or (chunk.get("metadata") or {}).get("patient_id")
-            await require_care_team(http_request, str(patient or "") or None, org_id)
+            if patient:
+                await require_care_team(http_request, str(patient), org_id)
+            elif not await _may_list_charts(http_request, org_id):
+                raise HTTPException(status_code=403, detail="Reading this chart row needs a reason in the X-Access-Reason header")
         return _public_chunk(chunk)
     except HTTPException:
         raise

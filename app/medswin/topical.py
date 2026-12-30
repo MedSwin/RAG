@@ -645,9 +645,11 @@ def _ordinary_english(term: str) -> bool:
 _DRUG_FORMS = {
     "adrenaline": r"\bepinephrine\b",
     "amphetamine": r"amfetamine",
-    "aspirin": r"\bacetylsalicylic\b",
+    "caffeine": r"\bcoffee\b",
+    "codeine": r"\bco-?codamol\b",
+    # "ASA" is also an anaesthetic grade, and "5-ASA" is mesalazine.
+    "aspirin": r"\bacetylsalicylic\b|(?<![\w-])asa\b(?!\s*(?:class|grade|physical|score|status|[1-5]\b|i{1,3}\b|iv\b))",
     "benzylpenicillin": r"\bpenicillin g\b",
-    "calcium": r"calca?emi",
     "coumadin": r"\bwarfarin\b",
     "digitalis": r"\bdig(?:oxin|itoxin)\b",
     "ergometrine": r"ergonovine",
@@ -655,12 +657,10 @@ _DRUG_FORMS = {
     "heparin": r"\b(?:lmwh|enoxaparin|dalteparin|tinzaparin|nadroparin)\b",
     "hypericum": r"\bst\.? john",
     "insulin": r"\binsulins?\b|\b(?:glargine|detemir|degludec|lispro)\b",
-    "iron": r"\bferr(?:ous|ic|itin|umoxytol)\b",
-    "magnesium": r"magnesa?emi",
     "niacin": r"\bnicotinic\b",
     "opium": r"\bopiates?\b",
-    "potassium": r"kala?emi",
     "staphylex": r"\bflucloxacillin\b",
+    "sulfadiazine": r"\bsulphadiazine\b",
     "tocopherol": r"\bvitamin e\b",
     "tramal": r"\btramadol\b",
 }
@@ -673,6 +673,11 @@ _OTHER_DRUGS = frozenset(
 )
 
 
+# Also foods, ions and laboratory values: "calcium channel blocker" and "iron deficiency" are not
+# questions about a drug the evidence must name.
+_MINERALS = frozenset("calcium iron magnesium potassium zinc".split())
+
+
 @lru_cache(maxsize=1)
 def _drug_names() -> frozenset:
     """One-word drug names that evidence must contain. "asa" is also an anaesthetic grade."""
@@ -681,7 +686,7 @@ def _drug_names() -> frozenset:
     names = set(ALIASES) | _OTHER_DRUGS
     for members in (*CLASSES.values(), *ALLERGY_CLASSES.values()):
         names.update(members)
-    return frozenset(name for name in names if " " not in name and name != "asa")
+    return frozenset(name for name in names if " " not in name and name != "asa") - _MINERALS
 
 
 def _drug_name(term: str) -> str | None:

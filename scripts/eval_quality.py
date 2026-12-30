@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -390,6 +391,14 @@ CORRECTED: dict[str, str] = {}
 ADJUDICATION_CONFIRMED = False
 
 
+def _is_date(value: Any) -> bool:
+    try:
+        date.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return True
+
+
 def load_adjudicated(data_dir: Path) -> dict[str, set[str]]:
     global ADJUDICATION_CONFIRMED
     ADJUDICATION_CONFIRMED = False
@@ -397,7 +406,7 @@ def load_adjudicated(data_dir: Path) -> dict[str, set[str]]:
     if not path.exists():
         return {}
     data = json.loads(path.read_text())
-    ADJUDICATION_CONFIRMED = bool(data.get("confirmed_by") and data.get("confirmed_on"))
+    ADJUDICATION_CONFIRMED = bool(data.get("confirmed_by")) and _is_date(data.get("confirmed_on"))
     CORRECTED.update({item["query"]: item["answer"] for item in data.get("corrected_answers", [])})
     return {item["query"]: {str(x) for x in item["pmids"]} for item in data.get("items", [])}
 
