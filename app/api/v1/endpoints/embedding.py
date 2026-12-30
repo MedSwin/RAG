@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from typing import Annotated, List, Literal
 
 import numpy as np
@@ -90,6 +92,15 @@ def _local_embed(texts: List[str], normalize: bool) -> tuple[List[List[float]], 
     return array.tolist(), int(embedding_dim)
 
 
+# One local forward pass at a time: the passes share the GPU with the 7B and the verifier.
+_LOCAL_EMBED_LOCK = threading.Lock()
+
+
+def _local_embed_serial(texts: List[str], normalize: bool) -> tuple[List[List[float]], int]:
+    with _LOCAL_EMBED_LOCK:
+        return _local_embed(texts, normalize)
+
+
 _QUOTA = documented(
     429,
     "This caller has used the per-minute quota; retry after the Retry-After seconds.",
@@ -116,7 +127,8 @@ async def embed_text(request: EmbeddingRequest, http_request: Request):
                 input_type=request.input_type,
             )
 
-        vectors, dimension = _local_embed([request.text], request.normalize)
+        # Off the event loop, so a forward pass does not stall every other stream.
+        vectors, dimension = await asyncio.to_thread(_local_embed_serial, [request.text], request.normalize)
         return EmbeddingResponse(
             embedding=vectors[0],
             dimension=dimension,
@@ -148,7 +160,7 @@ async def embed_texts_batch(request: BatchEmbeddingRequest, http_request: Reques
                 if batch_embeddings:
                     dimension = len(batch_embeddings[0])
             else:
-                batch_embeddings, dimension = _local_embed(batch, request.normalize)
+                batch_embeddings, dimension = await asyncio.to_thread(_local_embed_serial, batch, request.normalize)
             all_embeddings.extend(batch_embeddings)
 
         if len(all_embeddings) != len(request.texts):

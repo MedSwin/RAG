@@ -244,7 +244,7 @@ class HybridRetriever:
             return candidates, trace
         except Exception as exc:  # noqa: BLE001
             logger.warning("Reranking failed: %s", exc)
-            return candidates, RerankTrace(calibration_version="identity:rerank-error")
+            return candidates, RerankTrace(calibration_version="identity:rerank-error", error=str(exc))
 
     def compute_fusion_scores(self, candidates: List[CandidatePassage]) -> List[CandidatePassage]:
         """Legacy-compatible fusion entrypoint."""

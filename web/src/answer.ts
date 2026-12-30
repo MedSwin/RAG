@@ -137,6 +137,7 @@ const CHECK_MISSING_TEXT: Record<string, string> = {
   medication_rules: "The patient chart could not be read, so the drug rules ran without it.",
   calibration: "Search scores are not calibrated, so they are not a measure of confidence.",
   retrieval: "Part of the evidence search failed, so some evidence may not have been read.",
+  rerank: "The reranker did not run, so the evidence was not scored for relevance.",
   synthesis: "The model's structured answer could not be used.",
   premise: "The check of the question's claim failed, so the answer was written without it.",
   generation: "The model's reply was cut off or did not follow the answer format.",

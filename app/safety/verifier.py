@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple
 
@@ -31,6 +32,8 @@ logger = logging.getLogger(__name__)
 _LABEL_IDS = (3, 209)
 _CHUNK_WORDS = 400
 _MAX_INPUT_TOKENS = 1024
+# A failed load is tried again after this many seconds, so one transient failure is not permanent.
+_RETRY_COOLDOWN_S = 300.0
 
 
 def chunk_passages(texts: Sequence[str], words_per_chunk: int = _CHUNK_WORDS) -> List[str]:
@@ -70,11 +73,15 @@ class ClaimVerifier:
         self._model: Any = None
         self._tokenizer: Any = None
         self._device: Any = None
-        self._failed = False
+        self._retry_at = 0.0  # monotonic time before which a failed load is not retried
 
     @property
     def available(self) -> bool:
-        return bool(settings.CLAIM_VERIFIER_ENABLED) and not self._failed and self.path.exists()
+        return (
+            bool(settings.CLAIM_VERIFIER_ENABLED)
+            and time.monotonic() >= self._retry_at
+            and self.path.exists()
+        )
 
     def _load(self) -> bool:
         if self._model is not None:
@@ -95,10 +102,37 @@ class ClaimVerifier:
                 self._device = device
                 return True
             except Exception as exc:  # noqa: BLE001 - verifier must never block an answer
-                logger.warning("Claim verifier unavailable: %s", exc)
-                self._failed = True
+                logger.warning("Claim verifier unavailable, retrying after %ss: %s", _RETRY_COOLDOWN_S, exc)
+                self._retry_at = time.monotonic() + _RETRY_COOLDOWN_S
                 self._model = None
                 return False
+
+    def _fit_input(self, passage: str, claim: str) -> Optional[str]:
+        """The model input for one passage and claim, or None when the claim alone is too long.
+
+        A passage over the budget loses words from its end; the claim is what is checked, so it is
+        never cut. An input that fits is returned exactly as before."""
+        eos = self._tokenizer.eos_token
+
+        def build(doc: str) -> str:
+            return "predict: " + eos.join([doc, claim])
+
+        def fits(doc: str) -> bool:
+            return len(self._tokenizer(build(doc))["input_ids"]) <= _MAX_INPUT_TOKENS
+
+        if fits(passage):
+            return build(passage)
+        if not fits(""):
+            return None
+        words = passage.split()
+        lo, hi = 0, len(words)  # the most leading words that still fit
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if fits(" ".join(words[:mid])):
+                lo = mid
+            else:
+                hi = mid - 1
+        return build(" ".join(words[:lo]))
 
     def support(self, evidence_texts: Sequence[str], claims: Sequence[str]) -> Optional[List[float]]:
         """Best-chunk support probability for each claim, or None when the model is unavailable."""
@@ -132,15 +166,16 @@ class ClaimVerifier:
             return None
         import torch
 
-        pairs = [(chunk, claim_for_check(claim)) for claim in claims for chunk in chunks]
-        eos = self._tokenizer.eos_token
-        scores: List[float] = []
+        # Claim-major, matching the rows read back below. A claim too long to fit stays at 0.0.
+        inputs = [self._fit_input(chunk, claim_for_check(claim)) for claim in claims for chunk in chunks]
+        scores: List[float] = [0.0] * len(inputs)
+        todo = [i for i, text in enumerate(inputs) if text is not None]
         batch = 8
         with self._infer_lock, torch.inference_mode():
-            for i in range(0, len(pairs), batch):
-                part = pairs[i : i + batch]
+            for i in range(0, len(todo), batch):
+                part = todo[i : i + batch]
                 enc = self._tokenizer(
-                    ["predict: " + eos.join([doc, claim]) for doc, claim in part],
+                    [inputs[j] for j in part],
                     max_length=_MAX_INPUT_TOKENS,
                     truncation=True,
                     padding=True,
@@ -149,7 +184,8 @@ class ClaimVerifier:
                 start = torch.zeros((enc["input_ids"].size(0), 1), dtype=torch.long, device=self._device)
                 logits = self._model(**enc, decoder_input_ids=start).logits.squeeze(1)
                 probs = torch.softmax(logits[:, list(_LABEL_IDS)].float(), dim=-1)[:, 1]
-                scores.extend(probs.cpu().tolist())
+                for j, p in zip(part, probs.cpu().tolist()):
+                    scores[j] = p
             # Inputs differ in length every time, so the MPS allocator seldom reuses a block: its
             # reserve grew from 7.6 to 17.3 GB in nine checks and macOS killed the API at about 60 GB.
             # Releasing it after each check holds 3.3 GB. Scores are unchanged.

@@ -181,8 +181,9 @@ class Settings(BaseSettings):
     TOPICAL_GATE_ENABLED: bool = True
     DIFFERENTIAL_MAX_CONCURRENCY: int = 4
     # Chat, compare and CDS Hooks evidence calls running at once; more answer 429 (API audit F-08).
-    # Assumption: 4 two-stage answers at about 40 s each on the local 7B finish well inside
-    # CHAT_DEADLINE_S. The evaluation harness raises it and sets its own --workers.
+    # Each answer alone takes about 40 s on the local 7B, but the 7B generates one request at a
+    # time (scripts/serve-medswin-llm.py), so concurrent answers queue behind each other. The
+    # evaluation harness raises it and sets its own --workers.
     CHAT_MAX_CONCURRENCY: int = 4
     # One caller may start this many chat, stream, compare, differential or CDS evidence
     # requests in a minute. 0 turns the quota off. The evaluation harness raises it.

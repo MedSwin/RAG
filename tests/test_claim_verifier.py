@@ -24,6 +24,8 @@ def test_each_passage_is_also_scored_on_its_own(monkeypatch):
         eos_token = "</s>"
 
         def __call__(self, texts, **_k):
+            if isinstance(texts, str):  # the length check on one input: short enough to fit
+                return {"input_ids": [0]}
             seen.extend(texts)
             raise StopIteration  # stop before the model runs
 

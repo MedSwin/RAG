@@ -80,6 +80,8 @@ class RerankTrace(BaseModel):
     calibration_version: Optional[str] = None
     selected_chunk_ids: List[str] = Field(default_factory=list)
     rejected_chunk_ids: List[str] = Field(default_factory=list)
+    # Set when the reranker failed and the candidates kept their first-stage order.
+    error: Optional[str] = None
 
 
 class ChatResponse(BaseModel):

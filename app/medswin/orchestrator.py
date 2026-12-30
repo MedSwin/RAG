@@ -795,6 +795,9 @@ class MedSwinOrchestrator:
                 trace.evidence_ledger = evidence_bundle.evidence_ledger
                 if any(item.error for item in trace.retrieval_traces):
                     degraded["retrieval"] = True
+                if any(item.error for item in trace.rerank_traces):
+                    # Candidates kept their first-stage order, so the relevance check did not run.
+                    degraded["rerank"] = True
                 if corpus_empty:
                     degraded["empty_corpus"] = True
                 if search_failed or corpus_empty:
@@ -878,7 +881,11 @@ class MedSwinOrchestrator:
                 generation = answer_artifact.generation
                 if generation:
                     trace.tool_calls.append(ToolCall(tool_name="model.answer", parameters={}, result=generation))
-                    if generation.get("finish_reason") in ("length", "time") or generation.get("schema_constrained") is False:
+                    if (
+                        generation.get("finish_reason") in ("length", "time")
+                        or generation.get("schema_constrained") is False
+                        or generation.get("response_format_dropped")
+                    ):
                         degraded["generation"] = True
                 premise = answer_artifact.premise_check
                 if premise:
