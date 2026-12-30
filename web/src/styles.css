@@ -197,7 +197,7 @@ details[open].fold > summary::after, .evidence details[open] > summary::after { 
   .answer-side .sources { margin-top: 0; }
 }
 .headline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 1.125rem; font-weight: 700; color: var(--sea-deep); }
-.headline.withheld, .headline.ungated, .headline.partial, .headline.limited { color: var(--warn); }
+.headline.withheld, .headline.ungated, .headline.partial, .headline.limited, .headline.checks { color: var(--warn); }
 .headline.failed { color: var(--bad); }
 .headline .meta { font-weight: 400; }
 .meter { display: inline-flex; gap: 3px; }

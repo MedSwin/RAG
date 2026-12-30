@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { PIPELINE_NAMES } from "../answer.ts";
 import type { Pipeline } from "../types.ts";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -25,13 +26,25 @@ type Props = {
 export function Settings({ value, onChange, busy, signedIn, started }: Props) {
   const locked = signedIn || started;
   const icon = CHOICES.find(([id]) => id === value.pipeline)?.[1] || "layers";
+  const panel = useRef<HTMLDivElement>(null);
   return (
     <>
       <button type="button" className="secondary mode" popoverTarget="settings-panel" aria-label={`Settings: ${PIPELINE_NAMES[value.pipeline]}`}>
         <Icon name={icon} />
         <span>{PIPELINE_NAMES[value.pipeline]}</span>
       </button>
-      <div id="settings-panel" className="panel" popover="auto" role="dialog" aria-label="Settings">
+      <div
+        id="settings-panel"
+        ref={panel}
+        className="panel"
+        popover="auto"
+        role="dialog"
+        aria-label="Settings"
+        // A panel that opens takes the focus to its first choice, so a keyboard user does not have to Tab to it.
+        onToggle={(e) => {
+          if ((e as unknown as { newState?: string }).newState === "open") panel.current?.querySelector<HTMLInputElement>("input:checked, input")?.focus();
+        }}
+      >
         <fieldset disabled={busy}>
           <legend>Pipeline</legend>
           {CHOICES.map(([id, choiceIcon, about]) => (

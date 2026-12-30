@@ -5,7 +5,7 @@
 // late answer can never appear under a newer question or another patient.
 
 import { answerText, describeAnswer, partialView } from "./answer.ts";
-import type { ChatResponse, CompareResponse, ErrorKind, Pipeline } from "./types.ts";
+import type { ChatResponse, CompareResponse, ErrorKind, Passage, Pipeline } from "./types.ts";
 
 export type TurnError = { kind: ErrorKind; message: string; retryable: boolean; retryAt?: number };
 
@@ -27,6 +27,10 @@ export type Turn = {
   stageMessage?: string;
   /** Stop was asked for and the server did not say the run had ended. */
   stopUnconfirmed?: boolean;
+  /** The page reloaded while this answer was running, so it stopped without anyone pressing Stop. */
+  interrupted?: boolean;
+  /** Chart-derived text was left out of the browser store, so this answer must be asked again to be seen. */
+  chartNotKept?: boolean;
   /** Checked answer text received before the final record. */
   partial: string[];
   response?: ChatResponse;
@@ -81,14 +85,15 @@ function keptTurn(turn: Turn): Turn | null {
   if (turn.status === "waiting" || turn.status === "streaming") {
     // A numbered run is still on the server, so reload can reattach. Without one, reload cancelled the work.
     if (turn.runId) return turn;
-    return { ...turn, status: "stopped", stage: undefined, stageMessage: undefined };
+    return { ...turn, status: "stopped", stage: undefined, stageMessage: undefined, interrupted: true };
   }
   return null;
 }
 
-const CHART_NOT_KEPT = "Chart text is not kept in the browser. Ask again to see it.";
-
 /** Chart text stays in memory only; the browser store gets everything else needed after a reload. */
+export const CHART_NOT_KEPT = "Chart text was removed from this saved answer. Ask again to see it in full.";
+/** Put where a chart-derived sentence was, so the saved answer shows that something was removed. */
+export const CHART_TEXT_REMOVED = "[Chart text removed: not kept in this browser]";
 const CHART_TEXT_KEYS = ["text", "snippet", "content"];
 const withoutChartText = (_key: string, value: unknown) => {
   const item = value as Record<string, unknown> | null;
@@ -96,12 +101,68 @@ const withoutChartText = (_key: string, value: unknown) => {
   return Object.fromEntries(Object.entries(item).map(([key, held]) => [key, CHART_TEXT_KEYS.includes(key) && typeof held === "string" ? CHART_NOT_KEPT : held]));
 };
 
+const passagesOf = (response?: ChatResponse): Passage[] => response?.evidence_bundle?.passages || [];
+const isChart = (p: Passage) => String(p.source_type).toUpperCase() === "EMR";
+
+/** Whether this answer carries chart text: chart passages, or sentences the claim check tied to them. */
+function usedChart(response?: ChatResponse): boolean {
+  if (!response) return false;
+  const chart = new Set(passagesOf(response).filter(isChart).map((p) => p.chunk_id));
+  const support = response.answer_artifact?.sentence_support || [];
+  return chart.size > 0 || support.some((s) => chart.has(s.chunk_id)) || (response.medication_safety?.chart_passages ?? 0) > 0;
+}
+
+/** The answer with every sentence tied to a chart passage replaced by a marker. Guideline sentences are untouched. */
+function scrubChartText(response: ChatResponse): ChatResponse {
+  const chart = new Set(passagesOf(response).filter(isChart).map((p) => p.chunk_id));
+  const support = response.answer_artifact?.sentence_support || [];
+  const chartSentences = support.filter((s) => chart.has(s.chunk_id) && s.sentence).map((s) => s.sentence);
+  const blank = (text: string) => chartSentences.reduce((rest, sentence) => rest.split(sentence).join(CHART_TEXT_REMOVED), text);
+  const artifact = response.answer_artifact;
+  return {
+    ...response,
+    answer: blank(response.answer || ""),
+    answer_artifact: artifact
+      ? {
+          ...artifact,
+          rendered_text: artifact.rendered_text === undefined ? undefined : blank(artifact.rendered_text),
+          sentence_support: support.filter((s) => !chart.has(s.chunk_id)),
+        }
+      : artifact,
+  };
+}
+
+/**
+ * Before the browser store is written, chart-derived text is blanked. Guideline text stays, so a reload
+ * still shows the answer. Streamed sentences cannot be matched to chart passages before the final record,
+ * so an unfinished chart turn keeps none of them.
+ */
+function withoutChartAnswers(turn: Turn): Turn {
+  const results = Object.values(turn.compare?.results || {});
+  const responses = [turn.response, ...results].filter((r): r is ChatResponse => Boolean(r));
+  if (!responses.some(usedChart)) {
+    return turn.patientId && !responses.length && turn.partial.length ? { ...turn, partial: [], chartNotKept: true } : turn;
+  }
+  const compare = turn.compare && {
+    ...turn.compare,
+    results: Object.fromEntries(Object.entries(turn.compare.results || {}).map(([key, r]) => [key, scrubChartText(r)])),
+  };
+  return {
+    ...turn,
+    response: turn.response && scrubChartText(turn.response),
+    compare,
+    partial: [],
+    revised: false,
+    chartNotKept: true,
+  };
+}
+
 export function saveConversation(state: Conversation): string {
   return JSON.stringify(
     {
       patientId: state.patientId,
       sessionId: state.sessionId,
-      turns: state.turns.map(keptTurn).filter((turn): turn is Turn => turn !== null),
+      turns: state.turns.map(keptTurn).filter((turn): turn is Turn => turn !== null).map(withoutChartAnswers),
     },
     withoutChartText,
   );
@@ -199,6 +260,7 @@ function onTurn(state: Conversation, action: TurnAction): Conversation {
         {
           status: "done",
           response: action.response,
+          chartNotKept: false,
           revised: turn.partial.some((sentence) => !final.includes(squash(sentence))),
           contextLost: Boolean(turn.sentSessionId && session && session !== turn.sentSessionId),
         },

@@ -116,13 +116,56 @@ const removalText = (reason?: string) => REMOVAL_TEXT[String(reason || "")] || "
 function unlistedAlerts(response: ChatResponse, listed: string[]): string[] {
   return (response.medication_safety?.alerts || [])
     .filter((alert) => alert.indicator === "critical" || alert.indicator === "warning")
-    .filter(({ drugs = [] }) => !drugs.length || !listed.some((line) => drugs.every((drug) => line.toLowerCase().includes(drug.toLowerCase()))))
+    .filter(({ drugs = [], label }) => {
+      if (!drugs.length) return !(label && listed.some((line) => line.toLowerCase().includes(label.toLowerCase())));
+      return !listed.some((line) => drugs.every((drug) => line.toLowerCase().includes(drug.toLowerCase())));
+    })
     .map((alert) => {
       const [first, second] = alert.drugs || [];
       if (!first || !second) return `Medication rule alert: ${alert.label || "see the audit trace"}`;
       const pair = alert.kind === "allergy" ? `${second}, with a recorded ${first} allergy` : `${first} with ${second}`;
       return `Medication rule alert: ${pair}. ${alert.label || ""}`.trim();
     });
+}
+
+/** Plain words for each degraded flag, so a reader knows which check did not run. `error` is shown as a failure instead. */
+const CHECK_MISSING_TEXT: Record<string, string> = {
+  unverified: "The claim check could not run, so sentences were not checked against the evidence.",
+  decision: "The yes/no check could not run, so the local model decided alone.",
+  grounding: "Some sentences were removed because the shown evidence did not support them.",
+  patient_context: "The patient chart could not be read, so the answer is general, not specific to this patient.",
+  medication_rules: "The patient chart could not be read, so the drug rules ran without it.",
+  calibration: "Search scores are not calibrated, so they are not a measure of confidence.",
+  retrieval: "Part of the evidence search failed, so some evidence may not have been read.",
+  synthesis: "The model's structured answer could not be used.",
+  premise: "The check of the question's claim failed, so the answer was written without it.",
+  generation: "The model's reply was cut off or did not follow the answer format.",
+  deadline: "The request ran out of time before the evidence check finished.",
+  local_model_low_reliability: "The local model is less reliable on this task.",
+};
+
+/** Each degraded flag the server set, in plain words. An unknown flag is still named, so it is never hidden. */
+export function checksMissingText(degraded: Record<string, unknown> | null | undefined): string[] {
+  const lines = Object.entries(degraded || {})
+    .filter(([name, on]) => on === true && name !== "error")
+    .map(([name]) => CHECK_MISSING_TEXT[name] || `Part of the checks did not run (${facetName(name)}).`);
+  return [...new Set(lines)];
+}
+
+/** A list with a key for each item that stays unique, even when two lines read the same. */
+export function keyed(lines: string[]): { key: string; text: string }[] {
+  return lines.map((text, i) => ({ key: `${i}:${text}`, text }));
+}
+
+export type VerdictMark = "alert" | "shieldOff" | "shieldQuestion" | "question" | "shieldCheck";
+
+/** How the answer stands, as a mark beside the words that say it. Missing checks always show as a warning. */
+export function verdictIcon(view: Pick<AnswerView, "kind" | "headline" | "checksMissing">): VerdictMark {
+  if (view.kind === "failed") return "alert";
+  if (view.checksMissing.length && (view.kind === "answered" || view.kind === "withheld")) return "alert";
+  if (view.kind === "withheld") return "shieldOff";
+  if (view.kind === "ungated") return "shieldQuestion";
+  return view.headline === "More detail is needed" ? "question" : "shieldCheck";
 }
 
 export type Piece = { text: string } | { cite: number; chunkId: string };
@@ -178,6 +221,8 @@ export type AnswerView = {
   limitations: string[];
   removed: string | null;
   verdict: { text: string; warn: boolean } | null;
+  /** Plain words for each degraded check that did not run. Empty when every check ran. */
+  checksMissing: string[];
   contradictions: Contradiction[];
   disputed: Contradiction[];
   /** Passages the answer cites, in citation-number order, then the rest of what was retrieved. */
@@ -207,17 +252,22 @@ export function describeAnswer(response: ChatResponse): AnswerView {
   const reasons = [...new Set(claims.map((c) => removalText(c.reason)))];
   const contradictions = response.contradictions || response.contradiction_ledger?.pairs || [];
   const grade = kind === "answered" || kind === "withheld" ? (naive ? null : gradeText(decision.grade)) : null;
+  const checksMissing = kind === "failed" ? [] : checksMissingText(response.degraded_mode);
 
   const headline =
     kind === "failed"
       ? "System error: no answer was produced"
       : kind === "withheld"
-        ? "No answer given"
+        ? checksMissing.length
+          ? "No answer given. Checks are missing."
+          : "No answer given"
         : kind === "ungated"
           ? "Evidence not checked"
-          : decision.action === "require_clarification"
-            ? "More detail is needed"
-            : grade || "Answer from the evidence found";
+          : checksMissing.length
+            ? "Answer with checks missing"
+            : decision.action === "require_clarification"
+              ? "More detail is needed"
+              : grade || "Answer from the evidence found";
 
   return {
     kind,
@@ -232,6 +282,7 @@ export function describeAnswer(response: ChatResponse): AnswerView {
       ? `${claims.length} sentence${claims.length === 1 ? " was" : "s were"} withheld from this answer: ${reasons.join("; ")}. The withheld text is in the audit trace.`
       : null,
     verdict: withheld ? null : verdictCheck(artifact.decision_check),
+    checksMissing,
     contradictions,
     disputed: contradictions.filter((c) => !c.resolved && String(c.severity).toLowerCase() === "high"),
     cited,
@@ -284,16 +335,17 @@ export function copyText(response: ChatResponse): string {
 }
 
 /** Spoken once per change of state. Failures are announced by their own alert, so they are silent here. */
-export function announcement(turn?: Pick<Turn, "status" | "stageMessage" | "response">): string {
+export function announcement(turn?: Pick<Turn, "status" | "stageMessage" | "response" | "interrupted">): string {
   if (turn?.status === "waiting") {
     const stage = turn.stageMessage?.replace(/[.\s]+$/, "");
     return stage ? `MedSwin is working on your question. ${stage}.` : "MedSwin is working on your question.";
   }
   if (turn?.status === "streaming") return "The answer is being written.";
-  if (turn?.status === "stopped") return "Stop requested. The answer is incomplete.";
+  if (turn?.status === "stopped") return turn.interrupted ? "The answer was interrupted by a reload. It is incomplete." : "Stop requested. The answer is incomplete.";
   if (turn?.status !== "done") return "";
-  const kind = turn.response && describeAnswer(turn.response).kind;
-  if (kind === "failed") return "";
-  if (kind === "withheld") return "MedSwin did not give an answer. The reason is shown.";
+  const view = turn.response && describeAnswer(turn.response);
+  if (view?.kind === "failed") return "";
+  if (view?.kind === "withheld") return view.checksMissing.length ? "MedSwin did not give an answer, and some checks are missing. The reason is shown." : "MedSwin did not give an answer. The reason is shown.";
+  if (view?.checksMissing.length) return "The answer is ready, but some checks are missing.";
   return "The answer is ready.";
 }

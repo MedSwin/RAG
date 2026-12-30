@@ -59,6 +59,8 @@
     input[readonly] { background:transparent; color:#555; }
     .feedback-form { display:grid; gap:6px; margin-top:8px; }
     .feedback-form textarea { min-height:60px; }
+    .chip.checks_missing { background:rgba(154,107,18,.14); color:var(--warn); }
+    .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
   </style>
 </head>
 <body>
@@ -79,7 +81,7 @@
         </select>
         <label for="query">Question</label>
         <textarea id="query" required maxlength="6000" aria-describedby="query-hint" placeholder="Can this patient continue metformin after the latest renal-function result?"></textarea>
-        <p id="query-hint" class="meta">Ctrl or Cmd + Enter to run.</p>
+        <p id="query-hint" class="meta">Ctrl or Cmd + Enter to run. Escape cancels a running question. Follow-up questions continue this conversation; New conversation starts over.</p>
         <label for="patient">Patient ID</label>
         <input id="patient" placeholder="optional EMR scope" />
         <p class="meta signed-in" id="signed-in" hidden></p>
@@ -99,11 +101,13 @@
         <input id="topk" type="number" min="1" max="20" value="5" />
         <button id="btn" type="submit">Ask full MedSwin</button>
         <button id="cancel" type="button" class="secondary" hidden>Cancel</button>
+        <button id="new-conversation" type="button" class="secondary">New conversation</button>
         <div class="error" id="error" role="alert"></div>
       </form>
       <section class="panel">
         <h2>Decision support</h2>
-        <div id="out" aria-live="polite"><p class="meta">Submit a clinical question to see the answer, the evidence it rests on and whether the evidence was sufficient.</p></div>
+        <p id="status" class="sr-only" role="status" aria-live="polite"></p>
+        <div id="out"><p class="meta">Submit a clinical question to see the answer, the evidence it rests on and whether the evidence was sufficient.</p></div>
       </section>
     </div>
     <footer class="meta operator-links">For operators: <a href="/api/v1/dashboard/">Ops dashboard</a> · <a href="/docs">API reference</a></footer>
@@ -112,6 +116,8 @@
     const form = document.getElementById('form');
     const out = document.getElementById('out');
     const err = document.getElementById('error');
+    // UI-23: the only polite live region. Status words go here; the answer and the trace stay outside it.
+    const liveStatus = document.getElementById('status');
     const btn = document.getElementById('btn');
     const pipelineEl = document.getElementById('pipeline');
     function pathFor(pipeline) {
@@ -144,7 +150,27 @@
     }
     const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it', patient_risk_number: 'it gave a risk figure that no source supplies', contradicts_decision: 'its verdict contradicted the independent check of the evidence'};
     const removalText = (reason) => REMOVAL_TEXT[String(reason || '')] || 'it named a number or drug that is not in the evidence';
-    const MEDICATION_CHECK_NOTE = 'Medication and allergy checks read free text and can miss items. No alert does not mean a drug is safe: check the chart and medication record.';
+    // Plain words for each degraded_mode flag; the same sentences as app/medswin/basis.py (_DEGRADED_TEXT).
+    const DEGRADED_TEXT = {
+      calibration: "Retrieval scores are uncalibrated.",
+      retrieval: "Part of the evidence search failed, so some evidence may not have been read.",
+      empty_corpus: "No evidence has been loaded for this organisation.",
+      empty_index: "The search index is empty or missing, so stored passages could not be searched.",
+      no_embeddings: "Stored passages have no embeddings, so they could not be searched.",
+      empty_retrieval: "The search returned no passages.",
+      session: "The conversation could not be saved.",
+      synthesis: "The model's structured answer was unusable.",
+      grounding: "Sentences were removed because they were not supported by the shown evidence.",
+      unverified: "The claim verifier could not run, so sentences were not checked against the evidence.",
+      local_model_low_reliability: "Produced by the local model, which is less reliable on this task.",
+      medication_rules: "The patient chart could not be read, so the drug-allergy and interaction rules ran without it.",
+      patient_context: "The patient chart could not be read, so the answer is general, not specific to this patient.",
+      premise: "The check of the question's claim against the evidence failed, so the answer was written without it.",
+      decision: "The yes/no decision model was unavailable, so the local model decided alone.",
+      generation: "The model's reply was cut off or was not held to the answer format.",
+      deadline: "The request ran out of time before the evidence check finished.",
+    };
+    const MEDICATION_CHECK_NOTE ='Medication and allergy checks read free text and can miss items. No alert does not mean a drug is safe: check the chart and medication record.';
     // The medication rules lead the answer text with these lines; they are drawn as an alert.
     const ALERT_LINE = /^(Medication rule alert:|MEDICATION CHECK INCOMPLETE:)/;
     function splitAlerts(text) {
@@ -159,8 +185,7 @@
     let inFlight = null;
     const cancelBtn = document.getElementById('cancel');
     // Aborting closes the connection; the server then cancels the request's model work.
-    cancelBtn.onclick = () => { if (inFlight) inFlight.abort(); };
-    let lastAsked = null;
+    cancelBtn.onclick = () => cancelActive();
 
     function askedLine(asked, pipeline, chartUsed) {
       if (!asked) return '';
@@ -177,9 +202,15 @@
       const failed = Boolean((data.degraded_mode || {}).error);
       const ungated = data.pipeline === 'naive';
       const action = failed ? 'failed' : ungated ? 'ungated' : (decision.action || 'pending');
-      const chip = failed ? 'system error' : String(action).replaceAll('_', ' ');
       const basis = data.basis || {};
-      const head = `${title ? `<h2>${escapeHtml(title)}</h2>` : ''}<div class="chip ${escapeHtml(action)}">${escapeHtml(chip)}</div>${askedLine(asked, data.pipeline, ((data.basis || {}).inputs || {}).patient_chart_used)}`;
+      // UI-07: any degraded flag other than the pipeline error is a check that did not run. The headline says so.
+      const flags = failed ? [] : Object.keys(data.degraded_mode || {}).filter(k => k !== 'error' && (data.degraded_mode || {})[k]);
+      const answered = !ungated && action !== 'insufficient_evidence' && basis.decision !== 'withheld';
+      const checksMissing = flags.length > 0 && answered;
+      const chip = failed ? 'system error' : checksMissing ? 'answer with checks missing' : String(action).replaceAll('_', ' ');
+      const chipClass = checksMissing ? 'checks_missing' : escapeHtml(action);
+      const flagNotice = flags.length ? `<div class="notice"><strong>Checks that did not run</strong><ul>${flags.map(k => `<li>${escapeHtml(DEGRADED_TEXT[k] || 'Part of the checks did not run.')}</li>`).join('')}</ul></div>` : '';
+      const head = `${title ? `<h2>${escapeHtml(title)}</h2>` : ''}<div class="chip ${chipClass}">${escapeHtml(chip)}</div>${flagNotice}${askedLine(asked, data.pipeline, ((data.basis || {}).inputs || {}).patient_chart_used)}`;
       const intended = `<p class="meta">${escapeHtml(basis.intended_use || INTENDED_USE)}</p>`;
       if (failed) {
         const cause = decision.reason ? `<p class="meta">${escapeHtml(decision.reason)}</p>` : '';
@@ -218,8 +249,9 @@
         return `<div class="row card" id="passage-${escapeHtml(p.chunk_id)}"><strong>${escapeHtml(p.source_type)} · ${escapeHtml(p.chunk_id)}</strong><div class="meta">Document ${escapeHtml(p.doc_id||'')}${c.section ? ` · ${escapeHtml(c.section)}` : ''}${c.guideline_version ? ` · v${escapeHtml(c.guideline_version)}` : ''}${c.effective_date ? ` · effective ${escapeHtml(c.effective_date)}` : ''} · Relevance ${score}</div><p>${escapeHtml(text)}</p></div>`;
       };
       return head + `
+        ${shown.alerts.length ? `<div class="alert" role="alert"><strong>Medication alerts</strong><ul>${shown.alerts.map(l => `<li>${escapeHtml(l)}</li>`).join('')}</ul></div>` : ''}
         ${ungated ? '<p class="meta">Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.</p>' : ''}
-        ${reason ? `<p class="notice"><strong>Why the answer was withheld:</strong> ${escapeHtml(reason)}</p>` : ''}
+        ${reason ?`<p class="notice"><strong>Why the answer was withheld:</strong> ${escapeHtml(reason)}</p>` : ''}
         ${grade ? `<p><strong>${escapeHtml(grade)}</strong></p>` : ''}
         ${gaps.length ? `<div class="notice"><strong>Gaps in the evidence</strong><ul>${gaps.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>Anything not covered here was not assessed; this does not mean it is absent.</div>` : ''}
         ${limitations.length ? `<ul class="notice">${limitations.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : ''}
@@ -227,7 +259,6 @@
         ${removed.length ? `<p class="notice">${removed.length} sentence${removed.length === 1 ? ' was' : 's were'} withheld from this answer: ${escapeHtml(reasons.join('; '))}. The withheld text is in the audit trace.</p>` : ''}
         ${disputed.length ? `<div class="notice"><strong>Sources disagree:</strong><ul>${disputed.map(c => `<li>${escapeHtml(facetName(c.facet))}: ${escapeHtml(c.reason || '')}</li>`).join('')}</ul></div>` : ''}
         <p class="meta">Uncertainty ${escapeHtml(data.uncertainty_level || 'not stated')} · Trace ${escapeHtml(data.trace_id || '')}</p>
-        ${shown.alerts.length ? `<div class="alert" role="alert"><strong>Medication alerts</strong><ul>${shown.alerts.map(l => `<li>${escapeHtml(l)}</li>`).join('')}</ul></div>` : ''}
         <p class="meta">${MEDICATION_CHECK_NOTE}</p>
         <p class="answer">${escapeHtml(shown.body)}</p>
         ${support.length ? `<div class="support"><h3>Which passage backs each statement</h3><ul>${support.map(x => `<li>“${escapeHtml(x.sentence)}” <a href="#passage-${escapeHtml(x.chunk_id)}">${escapeHtml(x.chunk_id)}</a><span class="meta"> · claim check ${Number(x.support).toFixed(2)}</span></li>`).join('')}</ul></div>` : ''}
@@ -244,100 +275,484 @@
       `;
     }
 
+    const ANSWER_FAILED = 'MedSwin could not answer (HTTP {status}). Your question is kept; try again.';
+    const UNFINISHED = 'The connection ended before the answer was finished. Your question is kept; try again.';
+    const STAGE_NAMES = [
+      ['understanding', 'Reading the question'],
+      ['searching', 'Searching the evidence'],
+      ['checking_evidence', 'Checking the evidence'],
+      ['writing', 'Writing the answer'],
+      ['checking_answer', 'Checking the answer'],
+    ];
+    // The conversation, as the React app keeps it. Answers, passages, traces and chart text stay in memory only.
+    const CONVERSATION_KEY = 'medswin.fallback-conversation';
+    let conv = emptyConv();
+    let nextId = 0;
+
+    // Errors, in plain words. Every place that reports a failure uses these.
     async function errorMessage(res, failed) {
-      const text = await plainError(res, failed || 'MedSwin could not answer (HTTP {status}). Your question is kept; try again.');
+      const text = await plainError(res, failed || ANSWER_FAILED);
       // Errors carry a request ID (x-request-id) so a reported problem can be found in the server log.
       const id = res.headers.get('x-request-id');
       return id ? `${text} Reference: ${id.slice(0, 12)}.` : text;
     }
 
     async function plainError(res, failed) {
-      let detail = '';
+      let detail;
       try {
         const body = await res.clone().json();
-        const raw = body.detail ?? (body.error || {}).message ?? body.message;
-        if (typeof raw === 'string') detail = raw;
-        else if (Array.isArray(raw)) detail = 'The request was not valid. Check the question and patient ID.';
+        detail = body.detail ?? (body.error || {}).message ?? body.message;
       } catch (_) {}
-      if (res.status === 401) return 'You need to sign in: no access token was sent, or it has expired or been revoked.';
-      if (res.status === 403) return detail || 'You are not allowed to make this request.';
-      if (res.status >= 500 || !detail) return failed.replace('{status}', String(res.status));
+      return messageFor(res.status, detail, failed);
+    }
+
+    function messageFor(status, raw, failed) {
+      const detail = typeof raw === 'string' ? raw : Array.isArray(raw) ? 'The request was not valid. Check the question and patient ID.' : '';
+      if (status === 401) return 'You need to sign in: no access token was sent, or it has expired or been revoked.';
+      if (status === 403) return detail || 'You are not allowed to make this request.';
+      if (status >= 500 || !detail) return failed.replace('{status}', String(status));
       return detail.slice(0, 300);
     }
 
     function setBusy(busy) {
-      for (const el of form.querySelectorAll('input, select, textarea')) el.disabled = busy;
+      const queryEl = document.getElementById('query');
+      // Read focus before anything is disabled or hidden: a disabled or hidden control drops focus to the page body.
+      const hadFocus = document.activeElement;
+      // UI-02: the question stays focusable (read-only while it runs), so keyboard users keep their place.
+      // The other text fields are read-only too, so a clinician who is typing keeps focus. Org and user stay locked when signed in.
+      for (const el of form.querySelectorAll('input, select, textarea')) {
+        if (el.tagName === 'SELECT') el.disabled = busy;
+        else el.readOnly = busy || (['org', 'user'].includes(el.id) && !document.getElementById('signed-in').hidden);
+      }
       btn.disabled = busy;
       btn.textContent = busy ? 'Running…' : buttonLabel(pipelineEl.value);
       cancelBtn.hidden = !busy;
+      if (busy && hadFocus === btn) cancelBtn.focus();
+      if (!busy && hadFocus === cancelBtn) queryEl.focus();
       out.setAttribute('aria-busy', String(busy));
     }
 
-    async function run(asked) {
-      // Each submit gets a ticket; a response for an older ticket is dropped, never shown under a newer question.
-      const mine = ++ticket;
-      if (inFlight) inFlight.abort();
-      const controller = new AbortController();
-      inFlight = controller;
-      lastAsked = asked;
-      err.textContent = '';
-      setBusy(true);
-      out.innerHTML = `<p class="meta">Working on: ${escapeHtml(asked.query)}. The local model can take a few minutes.</p>`;
+    // Server-sent events from a fetch response; EventSource cannot POST or send the bearer token.
+    async function readSse(body, onEvent) {
+      const reader = body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let held = '';
       try {
-        const payload = {
-          query: asked.query,
-          patient_id: asked.patient || undefined,
-          org_id: document.getElementById('org').value,
-          user_id: document.getElementById('user').value,
-        };
-        if (asked.pipeline === 'naive') payload.constraints = {top_k: Number(document.getElementById('topk').value) || 5};
-        let res;
-        try {
-          res = await fetch(pathFor(asked.pipeline), {method: 'POST', headers: authHeaders({'Content-Type':'application/json'}), body: JSON.stringify(payload), signal: controller.signal});
-        } catch (_) {
-          if (controller.signal.aborted) throw new Error('Cancelled. Nothing was answered; the server stopped the request.');
-          throw new Error('Could not reach MedSwin. Your question is kept; try again.');
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          let text = held + decoder.decode(value, { stream: true });
+          // A CR at the end may be half of a CRLF: hold it until the next chunk says which it is.
+          held = text.endsWith('\r') ? '\r' : '';
+          if (held) text = text.slice(0, -1);
+          buffer += text.replace(/\r\n?/g, '\n');
+          let cut;
+          while ((cut = buffer.indexOf('\n\n')) >= 0) {
+            const block = buffer.slice(0, cut);
+            buffer = buffer.slice(cut + 2);
+            let name = '';
+            const data = [];
+            for (const line of block.split('\n')) {
+              if (!line || line.startsWith(':')) continue;
+              const colon = line.indexOf(':');
+              const field = colon < 0 ? line : line.slice(0, colon);
+              const content = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
+              if (field === 'event') name = content;
+              else if (field === 'data') data.push(content);
+            }
+            if (data.length && onEvent({ event: name || 'message', data: data.join('\n') })) return;
+          }
         }
-        if (res.status === 401) {
-          const message = await errorMessage(res);
-          signOut();
-          document.getElementById('sign-in').open = true;
-          throw new Error(`${message} Sign in, then ask again; your question is kept.`);
-        }
-        if (!res.ok) throw new Error(await errorMessage(res));
-        const data = await res.json();
-        if (mine !== ticket) return;
-        if (asked.pipeline === 'all') {
-          out.innerHTML = `
-            <div class="compare">
-              <div>${renderOne((data.results||{}).full || {}, 'Full MedSwin', asked)}</div>
-              <div>${renderOne((data.results||{})['two-stage'] || {}, 'Two-stage', asked)}</div>
-              <div>${renderOne((data.results||{}).naive || {}, 'Naive RAG (ungated)', asked)}</div>
-            </div>
-            <h2 style="margin-top:22px">Diff</h2>
-            <pre>${escapeHtml(JSON.stringify(data.adjacent_diffs || {}, null, 2))}</pre>
-          `;
-        } else {
-          let trace = null;
+      } finally {
+        reader.cancel().catch(() => {});
+      }
+    }
+
+    // A request that cannot be sent gives the same words wherever it is reported.
+    async function request(url, options) {
+      try {
+        return await fetch(url, options);
+      } catch (ex) {
+        if (options.signal && options.signal.aborted) throw ex;
+        throw Object.assign(new Error('Could not reach MedSwin. Your question is kept; try again.'), { status: 0 });
+      }
+    }
+
+    async function httpError(res) {
+      return Object.assign(new Error(await errorMessage(res)), { status: res.status });
+    }
+
+    async function postJson(url, body, signal) {
+      const res = await request(url, { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), signal });
+      if (!res.ok) throw await httpError(res);
+      return res.json();
+    }
+
+    // Reads one run's events into its turn: stage, checked answer text, then the final answer or an error.
+    async function readStream(body, t, resumed, signal) {
+      let final;
+      let failure;
+      let firstDelta = true;
+      if (!body) throw new Error(UNFINISHED);
+      try {
+        await readSse(body, ({ event, data }) => {
+          let value;
           try {
-            const tr = await fetch(`/api/v1/pipelines/traces/${encodeURIComponent(data.trace_id)}?org_id=${encodeURIComponent(payload.org_id)}&include_details=true`, {headers: authHeaders()});
-            if (tr.ok) trace = await tr.json();
-          } catch (_) {}
-          if (mine !== ticket) return;
-          const answered = data.trace_id && (data.basis || {}).decision !== 'withheld' && !(data.answer_artifact || {}).abstained && !(data.degraded_mode || {}).error;
-          out.innerHTML = renderOne(data, '', asked) + (answered ? feedbackBlock(data.trace_id, payload.user_id, payload.org_id) : '') + `
-            <h2 style="margin-top:22px">Audit trace</h2>
-            <p class="meta">Pipeline ${escapeHtml(data.pipeline || '-')} · generator ${escapeHtml(data.generator_profile || '-')} · retrieval ${escapeHtml(data.retrieval_backend || 'n/a')} · ${(data.answer_artifact||{}).abstained ? 0 : ((data.answer_artifact||{}).cited_chunk_ids||[]).length} cited of ${((data.evidence_bundle||{}).passages||[]).length} retrieved · ranked ${(data.ranked_evidence||[]).length}</p>
-            <pre>${escapeHtml(JSON.stringify(trace || data, null, 2))}</pre>
-          `;
+            value = JSON.parse(data);
+          } catch (_) {
+            if (event === 'final' || event === 'error') failure = new Error(UNFINISHED);
+            return Boolean(failure);
+          }
+          if (event === 'status') {
+            t.stage = String(value.stage || '');
+            t.stageMessage = String(value.message || '');
+            renderConversation();
+          } else if (event === 'delta') {
+            const text = String(value.text || '');
+            if (text) {
+              // A resumed stream replays from the start, so its first sentence replaces what was restored.
+              t.partial = resumed && firstDelta ? [text] : [...t.partial, text];
+              firstDelta = false;
+              t.status = 'streaming';
+              renderConversation();
+            }
+          } else if (event === 'final') {
+            final = value;
+          } else if (event === 'error') {
+            const status = Number(value.status) || 500;
+            failure = Object.assign(new Error(messageFor(status, value.detail, ANSWER_FAILED)), { status });
+          }
+          return Boolean(final || failure);
+        });
+      } catch (ex) {
+        if (signal && signal.aborted) throw ex;
+        throw new Error(UNFINISHED);
+      }
+      if (failure) throw failure;
+      if (!final) throw new Error(UNFINISHED);
+      return final;
+    }
+
+    // The streaming route first; a server without it answers in one piece on the ordinary route.
+    async function askPipeline(t, body, signal) {
+      const extra = body.run_id ? { 'X-Medswin-Run': body.run_id } : {};
+      const res = await request(`/api/v1/pipelines/${t.pipeline}/chat/stream`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json', ...extra }),
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (res.status === 404 || res.status === 405) return postJson(pathFor(t.pipeline), body, signal);
+      if (!res.ok) throw await httpError(res);
+      return readStream(res.body, t, false, signal);
+    }
+
+    async function readRun(t, signal) {
+      const query = new URLSearchParams({ user_id: t.userId, org_id: t.orgId });
+      const res = await request(`/api/v1/pipelines/${t.pipeline}/chat/runs/${encodeURIComponent(t.runId)}?${query}`, { headers: authHeaders(), signal });
+      if (!res.ok) throw await httpError(res);
+      return readStream(res.body, t, true, signal);
+    }
+
+    async function fetchTrace(data, orgId) {
+      if (!data.trace_id) return null;
+      try {
+        const query = new URLSearchParams({ org_id: orgId, include_details: 'true' });
+        const res = await request(`/api/v1/pipelines/traces/${encodeURIComponent(data.trace_id)}?${query}`, { headers: authHeaders() });
+        return res.ok ? await res.json() : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // Runs one turn, or resumes it. Each result is applied only if the turn is still the live one.
+    async function settle(t, work) {
+      const controller = new AbortController();
+      const gen = ticket;
+      inFlight = controller;
+      setBusy(true);
+      liveStatus.textContent = 'Working on your question. The local model can take a few minutes.';
+      renderConversation();
+      const live = () => gen === ticket && inFlight === controller && conv.turns.includes(t) && (t.status === 'waiting' || t.status === 'streaming');
+      try {
+        const data = await work(controller.signal);
+        if (!live()) return;
+        if (t.pipeline === 'all') {
+          t.compare = data;
+          t.status = 'done';
+          liveStatus.textContent = 'Comparison ready.';
+        } else {
+          const trace = await fetchTrace(data, t.orgId);
+          if (!live()) return;
+          const session = data.session_id || undefined;
+          t.response = data;
+          t.trace = trace;
+          t.runId = undefined;
+          // Same rule as the React app: the server answered in a different session than the one this question sent.
+          t.contextLost = Boolean(t.sentSessionId && session && session !== t.sentSessionId);
+          conv.sessionId = session || conv.sessionId;
+          t.status = 'done';
+          liveStatus.textContent = 'Answer ready.';
         }
       } catch (ex) {
-        if (mine !== ticket) return;
-        out.innerHTML = '';
-        err.innerHTML = `${escapeHtml(ex.message || String(ex))} <button type="button" class="secondary" data-retry>Try again</button>`;
+        if (!live()) return;
+        if (ex.status === 401) return expired(t, ex.message);
+        t.status = 'failed';
+        t.error = ex.message;
+        err.textContent = ex.message;
+        liveStatus.textContent = 'The question did not finish.';
       } finally {
-        if (mine === ticket) setBusy(false);
+        if (inFlight === controller) {
+          inFlight = null;
+          setBusy(false);
+        }
+        renderConversation();
       }
+    }
+
+    // A 401 ends the session: the question goes back in the box, and no answer is kept.
+    function expired(t, message) {
+      const question = t.question;
+      const patientId = t.patient;
+      signOut();
+      document.getElementById('query').value = question;
+      document.getElementById('patient').value = patientId;
+      document.getElementById('sign-in').open = true;
+      err.textContent = `${message} Sign in, then ask again; your question is kept.`;
+      liveStatus.textContent = 'The question did not finish. Sign in to ask again.';
+    }
+
+    // Asks a new question in the conversation. A different patient starts a new conversation.
+    function start(question, pipeline, patient, topK) {
+      if (inFlight || activeTurn()) return;
+      if (patient !== conv.patientId) conv = emptyConv(patient);
+      const t = {
+        id: ++nextId,
+        question,
+        patient,
+        pipeline,
+        topK,
+        userId: document.getElementById('user').value,
+        orgId: document.getElementById('org').value,
+        startedAt: Date.now(),
+        runId: pipeline === 'all' ? undefined : crypto.randomUUID(),
+        sentSessionId: pipeline === 'all' ? undefined : conv.sessionId,
+        status: 'waiting',
+        stage: '',
+        stageMessage: '',
+        partial: [],
+        contextLost: false,
+        restored: false,
+      };
+      conv.turns.push(t);
+      err.textContent = '';
+      const common = { query: question, user_id: t.userId, org_id: t.orgId, patient_id: patient || undefined };
+      void settle(t, (signal) =>
+        pipeline === 'all'
+          ? postJson('/api/v1/pipelines/compare', common, signal)
+          : askPipeline(t, {
+              ...common,
+              session_id: t.sentSessionId,
+              run_id: t.runId,
+              constraints: pipeline === 'naive' ? { top_k: topK } : undefined,
+            }, signal),
+      );
+    }
+
+    // A numbered run outlives its connection, so a page reload reattaches to it.
+    function resumeActive() {
+      const t = activeTurn();
+      if (t && t.runId && t.pipeline !== 'all') void settle(t, (signal) => readRun(t, signal));
+    }
+
+    // Cancel and Escape: the server is asked to stop the run by name, then the connection is closed.
+    function cancelActive() {
+      const t = activeTurn();
+      if (!t || !inFlight) return;
+      const controller = inFlight;
+      t.status = 'stopped';
+      inFlight = null;
+      if (t.runId) {
+        request(`/api/v1/pipelines/${t.pipeline}/chat/runs/${encodeURIComponent(t.runId)}/cancel`, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ user_id: t.userId, org_id: t.orgId }),
+        })
+          .then((res) => {
+            if (!res.ok) t.stopUnconfirmed = true;
+          })
+          .catch(() => {
+            t.stopUnconfirmed = true;
+          })
+          .finally(() => renderConversation());
+      }
+      controller.abort();
+      setBusy(false);
+      err.textContent = 'Cancelled. The server was asked to stop.';
+      liveStatus.textContent = 'Cancelled.';
+      renderConversation();
+    }
+
+    function emptyConv(patientId = '') {
+      return { patientId, sessionId: undefined, turns: [] };
+    }
+
+    const activeTurn = () => conv.turns.find((t) => t.status === 'waiting' || t.status === 'streaming');
+
+    function restoreTurn(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const live = (raw.status === 'waiting' || raw.status === 'streaming') && raw.runId;
+      const status = live ? (raw.status === 'streaming' ? 'streaming' : 'waiting') : raw.status === 'done' ? 'done' : raw.status === 'failed' ? 'failed' : 'stopped';
+      return {
+        id: Number(raw.id) || 0,
+        question: String(raw.question || ''),
+        patient: String(raw.patient || ''),
+        pipeline: ['full', 'two-stage', 'naive', 'all'].includes(raw.pipeline) ? raw.pipeline : 'full',
+        topK: Number(raw.topK) > 0 ? Number(raw.topK) : 5,
+        userId: String(raw.userId || ''),
+        orgId: String(raw.orgId || ''),
+        startedAt: Number(raw.startedAt) || Date.now(),
+        runId: live ? String(raw.runId) : undefined,
+        sentSessionId: raw.sentSessionId ? String(raw.sentSessionId) : undefined,
+        contextLost: Boolean(raw.contextLost),
+        status,
+        response: raw.response && typeof raw.response === 'object' ? raw.response : undefined,
+        compare: raw.compare && typeof raw.compare === 'object' ? raw.compare : undefined,
+        chartNotKept: Boolean(raw.chartNotKept),
+        stage: '',
+        stageMessage: '',
+        partial: [],
+        restored: true,
+      };
+    }
+
+    function loadConversation() {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(CONVERSATION_KEY) || 'null');
+        if (!saved || typeof saved !== 'object' || !Array.isArray(saved.turns)) return emptyConv();
+        const turns = saved.turns.map(restoreTurn).filter(Boolean);
+        // A restored conversation is only shown to the person who asked it; anyone else starts afresh.
+        const user = document.getElementById('user').value;
+        const org = document.getElementById('org').value;
+        if (turns.some((t) => t.userId !== user || t.orgId !== org)) return emptyConv();
+        return { patientId: String(saved.patientId || ''), sessionId: saved.sessionId ? String(saved.sessionId) : undefined, turns };
+      } catch (_) {
+        return emptyConv();
+      }
+    }
+
+    // Chart text stays in memory only. Mirrors web/src/conversation.ts (CHART_NOT_KEPT, CHART_TEXT_REMOVED, withoutChartText, scrubChartText).
+    const CHART_NOT_KEPT = 'Chart text was removed from this saved answer. Ask again to see it in full.';
+    const CHART_TEXT_REMOVED = '[Chart text removed: not kept in this browser]';
+    const CHART_TEXT_KEYS = ['text', 'snippet', 'content'];
+    const isChartSource = (item) => Boolean(item) && typeof item === 'object' && String(item.source_type || '').toUpperCase() === 'EMR';
+    const chartIds = (response) => new Set((((response || {}).evidence_bundle || {}).passages || []).filter(isChartSource).map((p) => p.chunk_id));
+    function usedChart(response) {
+      if (!response) return false;
+      const chart = chartIds(response);
+      const support = (response.answer_artifact || {}).sentence_support || [];
+      return chart.size > 0 || support.some((s) => chart.has(s.chunk_id)) || ((response.medication_safety || {}).chart_passages || 0) > 0;
+    }
+    // Every EMR object loses its text, snippet and content; guideline objects are copied unchanged.
+    function blankChart(value) {
+      if (Array.isArray(value)) return value.map(blankChart);
+      if (!value || typeof value !== 'object') return value;
+      const copy = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, blankChart(v)]));
+      if (isChartSource(value)) for (const k of CHART_TEXT_KEYS) if (typeof copy[k] === 'string') copy[k] = CHART_NOT_KEPT;
+      return copy;
+    }
+    function scrubChartText(response) {
+      const chart = chartIds(response);
+      const support = (response.answer_artifact || {}).sentence_support || [];
+      const sentences = support.filter((s) => chart.has(s.chunk_id) && s.sentence).map((s) => s.sentence);
+      const blank = (text) => sentences.reduce((rest, sentence) => rest.split(sentence).join(CHART_TEXT_REMOVED), String(text));
+      const copy = blankChart(response);
+      if (copy.answer !== undefined) copy.answer = blank(copy.answer || '');
+      if (copy.answer_artifact) {
+        if (copy.answer_artifact.rendered_text !== undefined) copy.answer_artifact.rendered_text = blank(copy.answer_artifact.rendered_text);
+        copy.answer_artifact.sentence_support = support.filter((s) => !chart.has(s.chunk_id));
+      }
+      return copy;
+    }
+    // What the browser keeps of a finished turn: the answer, with chart text removed when the answer used the chart.
+    function keptAnswer(t) {
+      if (t.status !== 'done' || !t.response) return {};
+      const results = Object.values((t.compare || {}).results || {});
+      if (![t.response, ...results].some(usedChart)) return { response: t.response, compare: t.compare };
+      const compare = t.compare && { ...t.compare, results: Object.fromEntries(Object.entries(t.compare.results || {}).map(([k, r]) => [k, scrubChartText(r)])) };
+      return { response: scrubChartText(t.response), compare, chartNotKept: true };
+    }
+
+    function saveConversation() {
+      // What the conversation needs after a reload: the questions, the session and the finished answers, chart text removed.
+      const turns = conv.turns.map((t) => ({
+        ...keptAnswer(t),
+        id: t.id,
+        question: t.question,
+        patient: t.patient,
+        pipeline: t.pipeline,
+        topK: t.topK,
+        userId: t.userId,
+        orgId: t.orgId,
+        startedAt: t.startedAt,
+        runId: t.runId,
+        sentSessionId: t.sentSessionId,
+        contextLost: t.contextLost,
+        status: t.status,
+      }));
+      try {
+        sessionStorage.setItem(CONVERSATION_KEY, JSON.stringify({ patientId: conv.patientId, sessionId: conv.sessionId, turns }));
+      } catch (_) {
+        // A full or blocked store must not stop the clinician asking the next question.
+      }
+    }
+
+    function alertBlock(alerts) {
+      return alerts.length ? `<div class="alert" role="alert"><strong>Medication alerts</strong><ul>${alerts.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul></div>` : '';
+    }
+
+    function turnHtml(t, last) {
+      const asked = { query: t.question, patient: t.patient, pipeline: t.pipeline };
+      if (t.pipeline === 'all' && t.compare) {
+        const arm = (key, title) => {
+          const result = (t.compare.results || {})[key];
+          return result ? renderOne(result, title, asked) : `<h2>${escapeHtml(title)}</h2><p class="meta">No result came back for this pipeline.</p>`;
+        };
+        return `<section class="turn"><div class="compare">
+            <div>${arm('full', 'Full MedSwin')}</div><div>${arm('two-stage', 'Two-stage')}</div><div>${arm('naive', 'Naive RAG (ungated)')}</div>
+          </div><h2 style="margin-top:22px">Diff</h2><pre>${escapeHtml(JSON.stringify(t.compare.adjacent_diffs || {}, null, 2))}</pre></section>`;
+      }
+      if (t.status === 'waiting' || t.status === 'streaming') {
+        const at = STAGE_NAMES.findIndex(([id]) => id === t.stage);
+        const steps = t.pipeline === 'all' ? '' : `<ol class="stages" aria-hidden="true">${STAGE_NAMES.map(([, name], i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}">${escapeHtml(name)}</li>`).join('')}</ol>`;
+        const label = t.stageMessage || (at >= 0 ? STAGE_NAMES[at][1] : t.pipeline === 'all' ? 'Running three pipelines' : 'Working on your question');
+        // Medication alerts first, as in the finished answer.
+        const shown = splitAlerts(t.partial.join('\n'));
+        return `<section class="turn">${askedLine(asked, t.pipeline)}<div class="progress">${steps}<p class="meta">${escapeHtml(label)}</p></div>${alertBlock(shown.alerts)}${shown.body ? `<p class="answer">${escapeHtml(shown.body)}</p>` : ''}</section>`;
+      }
+      if (t.status === 'done') {
+        if (!t.response) return `<section class="turn">${askedLine(asked, t.pipeline)}<p class="notice">This answer was not kept in the browser after the page reloaded. Ask again to see it.</p></section>`;
+        const r = t.response;
+        const answered = r.trace_id && (r.basis || {}).decision !== 'withheld' && !(r.answer_artifact || {}).abstained && !(r.degraded_mode || {}).error;
+        const context = t.contextLost ? '<p class="notice">The server started a new session, so this answer did not take your earlier questions into account.</p>' : '';
+        const removed = t.chartNotKept ? `<p class="notice">${escapeHtml(CHART_NOT_KEPT)}</p>` : '';
+        const feedback = answered ? feedbackBlock(r.trace_id, t.userId, t.orgId) : '';
+        return `<section class="turn">${renderOne(r, '', asked)}${removed}${context}${feedback}<h2 style="margin-top:22px">Audit trace</h2><pre>${escapeHtml(JSON.stringify(t.trace || r, null, 2))}</pre></section>`;
+      }
+      if (t.status === 'stopped') {
+        const note = t.stopUnconfirmed ? 'Stop requested, but the server did not confirm it ended. The answer is incomplete.' : t.restored ? 'Interrupted by reload. Ask again to see the full answer.' : 'Stopped. The answer is incomplete.';
+        return `<section class="turn">${askedLine(asked, t.pipeline)}<p class="notice">${escapeHtml(note)}</p></section>`;
+      }
+      const retry = last ? '<button type="button" class="secondary" data-retry>Try again</button>' : '';
+      return `<section class="turn">${askedLine(asked, t.pipeline)}<p class="meta">${escapeHtml(t.error || 'The question did not finish.')}</p>${retry}</section>`;
+    }
+
+    function renderConversation() {
+      out.innerHTML = conv.turns.length
+        ? conv.turns.map((t, i) => turnHtml(t, i === conv.turns.length - 1)).join('')
+        : '<p class="meta">Submit a clinical question to see the answer, the evidence it rests on and whether the evidence was sufficient.</p>';
+      saveConversation();
     }
 
     // UI audit F10. Codes match OVERRIDE_REASONS in app/api/v1/endpoints/feedback.py.
@@ -437,15 +852,20 @@
       }
     }
     function signOut() {
+      // Ends the run on the server too, so nothing keeps working for a session that has gone.
+      cancelActive();
       sessionStorage.removeItem(TOKEN_KEY);
       // The next person at this screen must not see the last answer, its chart passages or the question.
       ticket++;
       if (inFlight) inFlight.abort();
+      inFlight = null;
+      conv = emptyConv();
       setBusy(false);
       err.textContent = '';
       out.innerHTML = '<p class="meta">Signed out. The last answer was cleared from this screen.</p>';
       document.getElementById('query').value = '';
       document.getElementById('patient').value = '';
+      saveConversation();
       showIdentity();
     }
     document.getElementById('sign-in-btn').onclick = () => {
@@ -460,16 +880,43 @@
       showIdentity();
     };
     showIdentity();
+    conv = loadConversation();
+    if (conv.patientId) document.getElementById('patient').value = conv.patientId;
+    renderConversation();
+    resumeActive();
 
     document.getElementById('query').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); }
     });
+    // UI-03: Escape cancels a running question. Only from the question box or Cancel, so a run is never stopped from elsewhere.
+    for (const el of [document.getElementById('query'), cancelBtn]) {
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && inFlight && !cancelBtn.hidden) { e.preventDefault(); cancelBtn.click(); }
+      });
+    }
     form.onsubmit = (e) => {
       e.preventDefault();
-      run({query: document.getElementById('query').value.trim(), patient: document.getElementById('patient').value.trim(), pipeline: pipelineEl.value});
+      if (inFlight || activeTurn()) return;
+      const question = document.getElementById('query').value.trim();
+      if (!question) return;
+      start(question, pipelineEl.value, document.getElementById('patient').value.trim(), Number(document.getElementById('topk').value) || 5);
+      document.getElementById('query').value = '';
+    };
+    // Starts a new conversation: the running question is cancelled, and the next question sends no session.
+    document.getElementById('new-conversation').onclick = () => {
+      cancelActive();
+      ticket++;
+      conv = emptyConv(conv.patientId);
+      err.textContent = '';
+      liveStatus.textContent = 'Started a new conversation.';
+      renderConversation();
     };
     document.addEventListener('click', (e) => {
-      if (e.target.closest && e.target.closest('[data-retry]') && lastAsked) run(lastAsked);
+      if (!(e.target.closest && e.target.closest('[data-retry]'))) return;
+      const failed = conv.turns.filter((t) => t.status === 'failed').at(-1);
+      if (!failed || inFlight || activeTurn()) return;
+      conv.turns = conv.turns.filter((t) => t !== failed);
+      start(failed.question, failed.pipeline, failed.patient, failed.topK);
     });
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

@@ -7,6 +7,7 @@ export function SignIn({ identity, onChange, prompt }: { identity: Identity | nu
   const [token, setToken] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
 
   // The server asked for a sign-in: open the form without waiting to be asked again.
   useEffect(() => {
@@ -52,7 +53,18 @@ export function SignIn({ identity, onChange, prompt }: { identity: Identity | nu
       <button type="button" className="icon-button quiet" popoverTarget="sign-in-panel" aria-label="Sign in with an access token" data-tip="Sign in">
         <Icon name="key" />
       </button>
-      <div id="sign-in-panel" ref={panel} className="panel" popover="auto" role="dialog" aria-label="Sign in with an access token">
+      <div
+        id="sign-in-panel"
+        ref={panel}
+        className="panel"
+        popover="auto"
+        role="dialog"
+        aria-label="Sign in with an access token"
+        // A panel that opens takes the focus to its first field, so a keyboard user does not have to Tab to it.
+        onToggle={(e) => {
+          if ((e as unknown as { newState?: string }).newState === "open") field.current?.focus();
+        }}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -60,7 +72,7 @@ export function SignIn({ identity, onChange, prompt }: { identity: Identity | nu
           }}
         >
           <label htmlFor="token">Access token</label>
-          <input id="token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+          <input ref={field} id="token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
           <div className="actions">
             <button type="submit" className="secondary" disabled={!token.trim()}>
               <Icon name="key" />

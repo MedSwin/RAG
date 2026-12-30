@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
+import { composerHint } from "../composer.ts";
 import { Icon } from "./Icon.tsx";
 
 type Props = {
@@ -13,12 +14,16 @@ type Props = {
 };
 
 export function Composer({ draft, onDraft, onSend, onStop, running, followUp, compare, input }: Props) {
-  // Stop disappears when the answer ends. If it had the focus, give that back to the question box.
+  // Stop disappears when the answer ends. If it had the focus, or nothing has it, give the focus back to the question box.
   const stopHadFocus = useRef(false);
+  const wasRunning = useRef(false);
   useLayoutEffect(() => {
-    if (running || !stopHadFocus.current) return;
+    const ended = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!ended) return;
+    const focusLost = !document.activeElement || document.activeElement === document.body;
+    if (focusLost || stopHadFocus.current) input.current?.focus();
     stopHadFocus.current = false;
-    input.current?.focus();
   }, [running, input]);
 
   const sendName = compare ? "Compare" : "Ask";
@@ -28,6 +33,8 @@ export function Composer({ draft, onDraft, onSend, onStop, running, followUp, co
       className="composer"
       onSubmit={(e) => {
         e.preventDefault();
+        // The Ask button turns into Stop below. Keep the focus in the question box, not on a button that is removed.
+        input.current?.focus();
         onSend();
       }}
     >
@@ -71,7 +78,7 @@ export function Composer({ draft, onDraft, onSend, onStop, running, followUp, co
         )}
       </div>
       <p id="query-hint" className="meta">
-        {running ? "Esc stops the answer. You can type your next question now." : "Enter sends. Shift + Enter adds a line."}
+        {composerHint(running)}
       </p>
     </form>
   );

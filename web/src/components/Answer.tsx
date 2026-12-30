@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { copyText, describeAnswer, facetName, GAPS_NOTE, sourceName, type AnswerView } from "../answer.ts";
+import { copyText, describeAnswer, facetName, GAPS_NOTE, keyed, sourceName, verdictIcon, type AnswerView } from "../answer.ts";
 import type { Turn } from "../conversation.ts";
 import type { ChatResponse } from "../types.ts";
 import { EvidenceAndChecks, openSource, sourceId, Sources } from "./Evidence.tsx";
 import { FeedbackBar } from "./FeedbackBar.tsx";
-import { Icon, type IconName } from "./Icon.tsx";
+import { Icon } from "./Icon.tsx";
 
 export function MedicationAlerts({ alerts, id }: { alerts: string[]; id?: string }) {
   if (!alerts.length) return null;
@@ -15,8 +15,8 @@ export function MedicationAlerts({ alerts, id }: { alerts: string[]; id?: string
         Medication alerts
       </strong>
       <ul>
-        {alerts.map((line) => (
-          <li key={line}>{line}</li>
+        {keyed(alerts).map(({ key, text }) => (
+          <li key={key}>{text}</li>
         ))}
       </ul>
     </div>
@@ -68,15 +68,15 @@ function Limits({ view }: { view: AnswerView }) {
           <li>
             <Icon name="gap" size={16} /> <strong>Gaps in the evidence</strong>
             <ul>
-              {view.gaps.map((gap) => (
-                <li key={gap}>{gap}</li>
+              {keyed(view.gaps).map(({ key, text }) => (
+                <li key={key}>{text}</li>
               ))}
             </ul>
             {GAPS_NOTE}
           </li>
         ) : null}
-        {warnings.map((text) => (
-          <li key={text}>{text}</li>
+        {keyed(warnings).map(({ key, text }) => (
+          <li key={key}>{text}</li>
         ))}
       </ul>
     </section>
@@ -112,14 +112,6 @@ function CopyButton({ response }: { response: ChatResponse }) {
 }
 
 const COVERAGE = ["limited", "moderate", "strong"];
-
-/** How the answer stands, as a mark beside the words that say it. */
-function verdictIcon(view: AnswerView): IconName {
-  if (view.kind === "failed") return "alert";
-  if (view.kind === "withheld") return "shieldOff";
-  if (view.kind === "ungated") return "shieldQuestion";
-  return view.headline === "More detail is needed" ? "question" : "shieldCheck";
-}
 
 /** Three steps for the gate's grade. Coverage of the question, not the quality of the studies. */
 function CoverageMeter({ response, view }: { response: ChatResponse; view: AnswerView }) {
@@ -162,7 +154,11 @@ export function Answer({ response, turn, scope, feedback = true }: Props) {
   return (
     <div className="answer-grid">
       <div className="answer-main">
-      <p className={`headline ${view.kind}${view.grade && view.headline.startsWith("Limited") ? " limited" : ""}`}>
+      <p
+        className={`headline ${view.kind}${view.grade && view.headline.startsWith("Limited") ? " limited" : ""}${view.checksMissing.length ? " checks" : ""}`}
+        role="heading"
+        aria-level={3}
+      >
         <Icon name={verdictIcon(view)} size={24} />
         {view.headline}
         <CoverageMeter response={response} view={view} />
@@ -170,6 +166,9 @@ export function Answer({ response, turn, scope, feedback = true }: Props) {
           <span className="meta">Uncertainty: {response.uncertainty_level}</span>
         ) : null}
       </p>
+      {view.checksMissing.length ? (
+        <p className="notice checks-missing">{view.checksMissing.join(" ")}</p>
+      ) : null}
       {view.kind === "ungated" ? (
         <p className="notice">Naive RAG does not check whether the evidence is sufficient. Use it for comparison, not for care decisions.</p>
       ) : null}

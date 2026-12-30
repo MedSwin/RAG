@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { announcement } from "./answer.ts";
+import { escapeStopsAnswer } from "./composer.ts";
 import { currentSignIn, portalUrls, type Identity } from "./api.ts";
 import { Composer } from "./components/Composer.tsx";
 import { Icon } from "./components/Icon.tsx";
@@ -9,6 +10,16 @@ import { SignIn } from "./components/SignIn.tsx";
 import { TurnView } from "./components/TurnView.tsx";
 import { alertsOf, settingsFromConversation } from "./conversation.ts";
 import { loadConversation, useConversation } from "./useConversation.ts";
+
+/** Whether a popover panel (Settings or Sign in) is open. */
+function panelIsOpen(): boolean {
+  try {
+    return document.querySelector(":popover-open") !== null;
+  } catch {
+    // Browsers without the :popover-open selector cannot show a panel to check, so Esc acts as before.
+    return false;
+  }
+}
 
 /** Whether the element with this id is on screen. */
 function useOnScreen(id: string | undefined): boolean {
@@ -74,9 +85,10 @@ export function App() {
     <div
       className="shell"
       onKeyDown={(e) => {
-        // Esc inside an open panel closes the panel; it must not also stop the answer.
-        const inPanel = (e.target as HTMLElement).closest?.("[popover]");
-        if (e.key === "Escape" && active && !inPanel && !e.nativeEvent.isComposing) stop();
+        // Esc stops the answer only from the question box or the Stop button, and never while a panel is open.
+        if (e.key !== "Escape" || !active || e.nativeEvent.isComposing) return;
+        const fromComposer = (e.target as HTMLElement).matches?.("#query, .composer .stop") ?? false;
+        if (escapeStopsAnswer({ fromComposer, panelOpen: panelIsOpen() })) stop();
       }}
     >
       <header className="top">

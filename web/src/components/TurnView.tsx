@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { describeAnswer, partialView, PIPELINE_NAMES, MEDICATION_CHECK_NOTE } from "../answer.ts";
-import { alertsOf, type Turn } from "../conversation.ts";
+import { alertsOf, CHART_NOT_KEPT, type Turn } from "../conversation.ts";
 import { Answer, MedicationAlerts } from "./Answer.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 
@@ -60,11 +60,14 @@ function PartialAnswer({ turn }: { turn: Turn }) {
     );
   }
   const stopped = turn.status === "stopped";
+  // Only a Stop the clinician pressed is called a Stop. A reload stops the work without anyone asking for it.
+  const headline = turn.interrupted ? "Interrupted by reload: incomplete answer" : stopped ? "Stop requested: incomplete answer" : "Incomplete answer";
+  const lead = turn.partial.length ? "The rest of this answer was not written. " : "Stopped before any of the answer was written. ";
   return (
     <>
-      <p className="headline partial">{stopped ? "Stop requested: incomplete answer" : "Incomplete answer"}</p>
+      <p className="headline partial">{headline}</p>
       <p className="notice">
-        {turn.partial.length ? "The rest of this answer was not written. " : "Stopped before any of the answer was written. "}
+        {lead}
         The medication check may not have run, so interaction and allergy alerts could be missing.
       </p>
       {turn.stopUnconfirmed ? (
@@ -142,7 +145,7 @@ type Props = {
 export function TurnView({ turn, number, onAgain, onEdit }: Props) {
   const scope = `turn-${turn.id}`;
   const systemFailed = Boolean(turn.response?.degraded_mode?.error);
-  const over = turn.status === "stopped" || turn.status === "failed" || systemFailed;
+  const over = turn.status === "stopped" || turn.status === "failed" || systemFailed || Boolean(turn.chartNotKept);
   const canRetry = turn.status !== "failed" || turn.error?.retryable;
   return (
     <article className={`turn${turn.compare ? " wide" : ""}`} id={scope} aria-labelledby={`${scope}-label`}>
@@ -156,6 +159,7 @@ export function TurnView({ turn, number, onAgain, onEdit }: Props) {
       </div>
 
       {/* Alerts come before everything else and keep their place while the answer is written and finished. */}
+      {turn.chartNotKept && turn.status !== "waiting" && turn.status !== "streaming" ? <p className="notice">{CHART_NOT_KEPT}</p> : null}
       {turn.compare ? null : <MedicationAlerts alerts={alertsOf(turn)} id={`${scope}-alerts`} />}
       {turn.response || turn.compare || turn.partial.length ? <p className="meta check-note">{MEDICATION_CHECK_NOTE}</p> : null}
       {turn.status === "waiting" || turn.status === "streaming" ? <Progress turn={turn} /> : null}
@@ -171,7 +175,12 @@ export function TurnView({ turn, number, onAgain, onEdit }: Props) {
       {over && (onAgain || onEdit) ? (
         <div className="actions">
           {onAgain && canRetry ? (
-            <RetryButton key={turn.error?.retryAt} label={turn.status === "stopped" ? "Ask again" : "Try again"} retryAt={turn.error?.retryAt} onClick={onAgain} />
+            <RetryButton
+              key={turn.error?.retryAt}
+              label={turn.status === "stopped" || turn.chartNotKept ? "Ask again" : "Try again"}
+              retryAt={turn.error?.retryAt}
+              onClick={onAgain}
+            />
           ) : null}
           {onEdit ? (
             <button type="button" className="icon-button secondary" aria-label="Edit question" data-tip="Edit question" onClick={onEdit}>
