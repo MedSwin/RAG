@@ -394,6 +394,27 @@ def load_adjudicated(data_dir: Path) -> dict[str, set[str]]:
     return {item["query"]: {str(x) for x in item["pmids"]} for item in data.get("items", [])}
 
 
+def git_state() -> dict[str, Any]:
+    """The commit this run measures and whether the tree had uncommitted changes (None when git is unavailable)."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False).stdout.strip()
+
+    commit = git("rev-parse", "HEAD") or None
+    return {"git_commit": commit, "tree_dirty": bool(git("status", "--porcelain")) if commit else None}
+
+
+def effective_max_tokens(backend: str, requested: int) -> dict[str, Any]:
+    """The generation cap each backend receives. The harness sends its own cap only to medswin_local;
+    for openai_compat the API's configured cap applies, so the artefact says so instead of repeating the request."""
+    if backend == "medswin_local":
+        return {"requested": requested, "sent_per_request": requested, "note": "MEDSWIN_DEFAULT_MAX_TOKENS"}
+    return {
+        "requested": requested,
+        "sent_per_request": None,
+        "note": "not sent by this harness; the API applies its configured OPENAI_COMPAT_MAX_OUTPUT_TOKENS (default in app/core/config.py)",
+    }
+
+
 def releases_seen(results: dict[str, Any]) -> list[dict[str, str]]:
     """Every distinct release stamp the run's answers carried; more than one means a mixed run."""
     seen: list[dict[str, str]] = []
@@ -433,6 +454,7 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         wall = time.time() - t0
         if r.status_code != 200:
             return {"query": query, "error": f"HTTP {r.status_code}: {r.text[:200]}", "wall_s": wall}
+        header_model = r.headers.get("x-freerouter-resolved-model")
         d = r.json()
     except Exception as exc:  # noqa: BLE001
         return {"query": query, "error": f"{type(exc).__name__}: {exc}", "wall_s": time.time() - t0}
@@ -472,6 +494,8 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
         # The release stamp names the generator and decision model this answer came from, so a
         # gate result can qualify exactly that configuration (scripts/qualify_generator.py).
         "release": d.get("release"),
+        # The generator model this answer names: the response header when the API forwards it, else the body.
+        "resolved_model": header_model or (art.get("generation") or {}).get("resolved_model"),
     }
     if "error" in out["degraded"]:
         # The API withholds when the pipeline itself fails (for example a provider 503). That is an
@@ -494,6 +518,14 @@ def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, 
 def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
     ok = [r for r in rows if not r.get("error")]
     s: dict[str, Any] = {"n": len(rows), "errors": len(rows) - len(ok)}
+    # Degraded flags other than error (unverified: the claim verifier did not run; retrieval; decision;
+    # grounding): an answer carrying one was scored as a normal answer, so the report names how many did.
+    flags: dict[str, int] = {}
+    for r in rows:
+        for flag in r.get("degraded") or []:
+            if flag != "error":
+                flags[flag] = flags.get(flag, 0) + 1
+    s["degraded_flags"] = dict(sorted(flags.items()))
     if not ok:
         return s
     s["abstain_rate"] = round(sum(r["abstained"] for r in ok) / len(ok), 3)
@@ -587,26 +619,54 @@ class Checkpoint:
     settings, and a resume with different settings is refused rather than mixing two runs.
     """
 
-    def __init__(self, path: Path, config: dict[str, Any], resume: bool) -> None:
+    def __init__(self, path: Path, config: dict[str, Any], resume: bool, provenance: dict[str, Any] | None = None) -> None:
+        """provenance (commit and dirty flag of this process) is appended to the file's list of runs, never
+        a reason to refuse: a resumed file may hold answers from several commits, and the artefact lists them.
+        A file written before provenance was recorded gets a null entry for the commit it cannot name."""
         self.path = path
         self.rows: dict[str, dict[str, Any]] = {}
         self.errored = 0
+        self.provenance: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         if resume and path.exists():
             lines = path.read_text(encoding="utf-8").splitlines()
             saved = json.loads(lines[0]).get("config") if lines else None
             if saved != config:
                 raise SystemExit(f"{path} was written with different settings; rerun without --resume or match them")
+            had_rows = False
             for line in lines[1:]:
                 try:
                     item = json.loads(line)
                 except json.JSONDecodeError:
                     continue  # a line cut off by the interruption
+                if "meta" in item:
+                    self.provenance.append(item["meta"])
+                    continue
+                had_rows = True
                 if not item.get("row", {}).get("error"):
                     self.rows[item["key"]] = item["row"]
+            if had_rows and not self.provenance:
+                self.provenance.append({"git_commit": None, "tree_dirty": None})  # written before provenance existed
+                self._append({"meta": self.provenance[-1]})
+            if provenance is not None and (not self.provenance or self.provenance[-1] != provenance):
+                self.provenance.append(provenance)
+                self._append({"meta": provenance})
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"config": config}) + "\n", encoding="utf-8")
+            if provenance is not None:
+                self.provenance.append(provenance)
+                self._append({"meta": provenance})
+
+    def _append(self, item: dict[str, Any]) -> None:
+        # A run killed mid-write can leave a cut-off last line: start a new line so the next record is not lost with it.
+        lead = ""
+        if self.path.exists() and self.path.stat().st_size:
+            with self.path.open("rb") as check:
+                check.seek(-1, 2)
+                lead = "" if check.read(1) == b"\n" else "\n"
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(lead + json.dumps(item) + "\n")
 
     def run(self, key: str, fn: Any) -> dict[str, Any]:
         if key in self.rows:
@@ -614,8 +674,7 @@ class Checkpoint:
         row = fn()
         with self._lock:
             self.errored += bool(row.get("error"))
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"key": key, "row": row}) + "\n")
+            self._append({"key": key, "row": row})
         return row
 
 
@@ -675,7 +734,8 @@ def main() -> int:
     if args.only_queries:
         # Only when set, so a resume of a run from before this option still matches its settings.
         run_config["only_queries"] = args.only_queries
-    ckpt = Checkpoint(out / f"{name}.partial.jsonl", run_config, args.resume)
+    run_git = git_state()
+    ckpt = Checkpoint(out / f"{name}.partial.jsonl", run_config, args.resume, provenance=run_git)
     if ckpt.rows:
         print(f"resuming: {len(ckpt.rows)} saved answers", flush=True)
     workdir = Path(tempfile.mkdtemp(prefix="medswin-quality-"))
@@ -685,6 +745,11 @@ def main() -> int:
         "model": args.model if args.backend == "openai_compat" else "MedSwin-DaRE-TIES-KD-0.7",
         "started": time.strftime("%Y-%m-%d %H:%M:%S"),
         "dataset": args.dataset,
+        "git_commit": run_git["git_commit"],
+        "tree_dirty": run_git["tree_dirty"],
+        # Every commit whose answers this file holds (a resumed run may span several); null = before provenance was recorded.
+        "git_commits": list(dict.fromkeys(p.get("git_commit") for p in ckpt.provenance)),
+        "max_tokens": effective_max_tokens(args.backend, args.max_tokens),
         "pipelines": {},
     }
     try:
@@ -752,6 +817,9 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
     results["releases"] = releases_seen(results)
+    # The decision model the answers' own release stamps name (the alias, not the version it resolved to,
+    # which each yes/no row records in decision.resolved_model when the service reports it).
+    results["decision_models"] = sorted({str(s["decision"]) for s in results["releases"] if s.get("decision")})
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{name}.json").write_text(json.dumps(results, indent=1))
     if ckpt.errored:

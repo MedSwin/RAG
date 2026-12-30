@@ -55,3 +55,8 @@ def test_the_pushed_commit_must_be_the_clean_working_tree(monkeypatch, tmp_path)
     assert gate.main([other]) == 1 and calls == []
     monkeypatch.setenv("CHANGE_GATE", "off")
     assert gate.main([other]) == 0 and calls == []
+
+
+def test_the_gate_and_comparison_scripts_are_gated_so_a_loosened_gate_is_measured():
+    """EVAL-08 (scripts only): a change to the comparison or the checker runs the change gate."""
+    assert gate.gated(["scripts/compare_runs.py", "scripts/check_eval_gates.py"]) == ["scripts/compare_runs.py", "scripts/check_eval_gates.py"]

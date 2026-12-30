@@ -21,7 +21,9 @@ and a wrong verdict is removed only when every baseline run showed it. With one 
 the plain comparison.
 
 Exit 2 (the change fails) when the candidate shows more wrong verdicts than the baseline on the
-same questions, or withholds fewer unanswerable ones: those reach clinicians. It also fails when
+same questions, withholds fewer unanswerable ones, or gives fewer right verdicts than the baseline's
+mean by more than the baseline runs differ among themselves (zero for a one-run baseline): those
+reach clinicians, or withhold answers that were right. It also fails when
 more than 2% of the candidate's requests or yes/no decisions errored, because what did not run was not
 checked (ADR 0006: with the decider down, the written verdict stands). Movement in
 abstention or verdicts alone is printed for review, because a deliberate change is expected to move
@@ -104,6 +106,10 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, 
     withheld_after = sum(bool(un_after[q].get("abstained")) for q in un_both)
     wrong_after = sum(m[1] == "W" for m in moves.values())
     wrong_runs = "/".join(str(sum(state(run[q]) == "W" for q in both if q in run)) for run in runs)
+    right_runs = [sum(state(run[q]) == "R" for q in both if q in run) for run in runs]
+    right_after = sum(m[1] == "R" for m in moves.values())
+    # Right answers the candidate may lose: the spread the baseline runs show among themselves (zero for one run).
+    right_spread = max(right_runs) - min(right_runs)
     new_wrong = [q for q in both if moves[q][1] == "W" and "W" not in seen[q]]
     removed_wrong = [q for q in both if moves[q][1] != "W" and all(s == "W" for s in seen[q])]
     measures = {
@@ -111,7 +117,8 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, 
         "baseline_runs": len(runs),
         "wrong_verdicts": f"{wrong_runs} -> {wrong_after}",
         "new_wrong_beyond_baseline": f"{len(new_wrong)} new, {len(removed_wrong)} removed",
-        "right_verdicts": f"{sum(m[0] == 'R' for m in moves.values())} -> {sum(m[1] == 'R' for m in moves.values())}",
+        "right_verdicts": f"{'/'.join(map(str, right_runs))} -> {right_after}",
+        "right_loss_allowed": right_spread,
         "abstention_change": round(len(moved) / len(both), 4) if both else None,
         "verdict_agreement": round(len(agree) / len(answered), 4) if answered else None,
         "unanswerable_withheld": f"{withheld_before} -> {withheld_after} of {len(un_both)}",
@@ -129,6 +136,10 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, 
         failures.append("wrong_verdicts")
     if withheld_after < withheld_before:
         failures.append("unanswerable_withheld")
+    # Withholding right answers is a failure too, not only a wrong verdict: the mean baseline count may
+    # fall below the candidate's by no more than the baseline runs differ among themselves (EVAL-01).
+    if sum(right_runs) / len(right_runs) - right_after > right_spread:
+        failures.append("right_verdicts")
     review = []
     if measures["abstention_change"] is not None and measures["abstention_change"] > bands["abstention_change_max"]:
         review.append("abstention_change")

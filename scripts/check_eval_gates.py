@@ -86,7 +86,11 @@ def check(result: dict[str, Any], gates: dict[str, Any]) -> list[dict[str, Any]]
         else:
             ok = value >= limit if bound == "min" else value <= limit
             status = "pass" if ok else "fail"
-            if n > 0:
+            if n <= 0:
+                # Nothing was measured on this gate's sample, so it cannot pass; a breach still reads as a breach.
+                status = "inconclusive" if ok else "fail"
+                settled = False
+            else:
                 # A gap between two groups is noisier than one proportion: widen it for two samples.
                 lo, hi = wilson(value, n)
                 if name == "max_abstain_gap":

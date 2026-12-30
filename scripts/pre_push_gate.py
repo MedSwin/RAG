@@ -43,6 +43,8 @@ GATED = (
     "app/services/strategy.py",
     "app/core/config.py",
     "scripts/serve-medswin-llm.py",
+    "scripts/compare_runs.py",
+    "scripts/check_eval_gates.py",
     "docs/eval_gates.json",
 )
 NOT_GATED = ("app/medswin/audit.py", "app/medswin/cds.py", "app/medswin/trace_chain.py", "app/medswin/trace_export.py")

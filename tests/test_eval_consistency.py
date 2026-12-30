@@ -56,6 +56,7 @@ def test_the_abstention_gap_compares_a_group_with_neutral_on_the_same_questions(
 def test_a_pipeline_failure_counts_as_an_error_not_an_abstention():
     class Resp:
         status_code = 200
+        headers = {}
 
         def json(self):
             return {

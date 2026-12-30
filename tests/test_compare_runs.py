@@ -36,10 +36,11 @@ def test_a_new_wrong_verdict_or_a_lost_unanswerable_withholding_fails():
     assert leaky["failures"] == ["unanswerable_withheld"]
 
 
-def test_movement_alone_is_for_review_not_a_failure(tmp_path):
+def test_withholding_right_answers_fails_and_abstention_movement_alone_is_for_review(tmp_path):
+    # Withholding two right answers is a loss beyond a one-run baseline's (zero) variation: it fails (EVAL-01).
     cautious = {**BASE, "q1": ("yes", None), "q4": ("yes", None)}
     result = cr.compare(run(BASE), run(cautious), "two-stage", BANDS)
-    assert result["failures"] == [] and "abstention_change" in result["review"]
+    assert result["failures"] == ["right_verdicts"] and "abstention_change" in result["review"]
     assert sorted(result["lost_right"]) == ["q1", "q4"]
     a, b = tmp_path / "a.json", tmp_path / "b.json"
     a.write_text(json.dumps(run(BASE)))
@@ -65,7 +66,7 @@ def test_with_several_baseline_runs_a_wrong_verdict_the_baseline_already_showed_
     assert result["measures"]["wrong_verdicts"] == "1/2 -> 2" and result["measures"]["baseline_runs"] == 2
     # A wrong verdict no baseline run showed still fails the change.
     worse = {**BASE, "q1": ("yes", "no")}
-    assert cr.compare(baseline, run(worse), "two-stage", BANDS)["failures"] == ["wrong_verdicts"]
+    assert "wrong_verdicts" in cr.compare(baseline, run(worse), "two-stage", BANDS)["failures"]
     # A wrong verdict is removed only when every baseline run showed it.
     fixed = {**BASE, "q2": ("no", "no")}
     assert cr.compare(with_repeats(BASE, fixed), run(fixed), "two-stage", BANDS)["removed_wrong"] == []
@@ -90,3 +91,34 @@ def test_a_run_whose_requests_errored_cannot_pass():
     result = cr.compare(run(BASE), broken, "two-stage", BANDS)
     assert result["failures"] == ["errored_requests"]
     assert result["measures"]["errored_requests"] == "3 of 6"
+
+
+def test_a_candidate_that_withholds_every_right_answer_fails_the_change():
+    """EVAL-01: every right verdict is lost and nothing wrong is gained, so the change must still fail."""
+    withheld = {q: (t, None) for q, (t, _) in BASE.items()}
+    result = cr.compare(run(BASE), run(withheld), "two-stage", BANDS)
+    assert result["failures"] == ["right_verdicts"]
+    assert result["measures"]["right_verdicts"] == "2 -> 0"
+
+
+def test_lost_right_answers_are_judged_against_the_spread_of_the_baseline_runs(tmp_path):
+    """Baseline runs hold 2, 1 and 2 right answers: the spread is 1, so losing one more than the mean is noise."""
+    one_fewer = {**BASE, "q1": ("yes", None)}
+    baseline = with_repeats(BASE, one_fewer, BASE)
+    assert cr.compare(baseline, run(one_fewer), "two-stage", BANDS)["failures"] == []
+    assert cr.compare(baseline, run(one_fewer), "two-stage", BANDS)["measures"]["right_verdicts"] == "2/1/2 -> 1"
+    gone = {**BASE, "q1": ("yes", None), "q4": ("yes", None)}
+    assert cr.compare(baseline, run(gone), "two-stage", BANDS)["failures"] == ["right_verdicts"]
+
+
+def test_a_no_change_candidate_passes_against_a_three_run_baseline(tmp_path):
+    """Today's change-gate shape: a baseline of three runs. A candidate identical to any of them must pass."""
+    one_fewer = {**BASE, "q1": ("yes", None)}
+    baseline = with_repeats(BASE, one_fewer, BASE)
+    for same_as in (BASE, one_fewer):
+        result = cr.compare(baseline, run(same_as), "two-stage", BANDS)
+        assert result["failures"] == [] and result["new_wrong"] == []
+    a, b = tmp_path / "baseline.json", tmp_path / "candidate.json"
+    a.write_text(json.dumps(baseline))
+    b.write_text(json.dumps(run(BASE)))
+    assert cr.main([str(a), str(b)]) == 0

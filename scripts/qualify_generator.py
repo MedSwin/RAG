@@ -50,13 +50,20 @@ def stamp_of(data: dict[str, Any], label: str, from_env: bool) -> tuple[dict[str
 
 
 def judge(results: list[tuple[str, dict[str, Any]]], gates: dict[str, Any]) -> dict[str, Any]:
-    """Each gate from the first result that measured it; a gate none measured stays missing."""
+    """Each gate's worst measured status across the results; a gate none measured stays missing.
+
+    Order-independent: the worst status wins whatever the command-line order (EVAL-03). Among equal
+    statuses the larger sample is taken, and the artefact label breaks any remaining tie.
+    """
     min_n = int(gates.get("_qualify_min_n", MIN_N_DEFAULT))
-    chosen: dict[str, dict[str, Any]] = {}
-    for label, result in results:
+    seen: dict[str, list[dict[str, Any]]] = {}
+    for label, result in sorted(results, key=lambda item: item[0]):
         for row in check(result, gates):
-            if row["metric"] not in chosen or (chosen[row["metric"]]["status"] == "missing" and row["status"] != "missing"):
-                chosen[row["metric"]] = {**row, "artefact": label}
+            seen.setdefault(row["metric"], []).append({**row, "artefact": label})
+    chosen: dict[str, dict[str, Any]] = {}
+    for metric, rows in seen.items():
+        measured = [r for r in rows if r["status"] != "missing"]
+        chosen[metric] = max(measured, key=lambda r: (RANK[r["status"]], r["n"] or 0)) if measured else rows[0]
     for row in chosen.values():
         if row["status"] in ("pass", "inconclusive") and row["n"] < min_n:
             row["status"] = "too_few"  # a gate measured on a handful of questions is not evidence

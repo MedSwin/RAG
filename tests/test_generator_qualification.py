@@ -134,3 +134,27 @@ def test_an_unreadable_record_file_or_an_unknown_mode(tmp_path, monkeypatch, cap
     monkeypatch.setattr(settings, "GENERATOR_QUALIFICATION", "enforced")
     with pytest.raises(RuntimeError, match="must be enforce, warn or off"):
         q.enforce_generator_qualification(STAMP, broken)
+
+
+def _gate_module(name, file):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / "scripts" / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_judgement_does_not_depend_on_the_order_of_the_artefacts():
+    """EVAL-03: a gate that a good run passes and a bad run fails is a fail, whichever file comes first."""
+    qualify = _gate_module("qualify_generator", "qualify_generator.py")
+    gates = {"_qualify_min_n": 30, "yesno_accuracy_when_answered_min": 0.85}
+
+    def artefact(accuracy):
+        return {"answerable": {"yesno_n": 60, "yesno_answered": 60, "abstain_rate": 0.0, "yesno_accuracy_when_answered": accuracy}}
+
+    good, bad = artefact(0.99), artefact(0.5)
+    assert qualify.judge([("good.json", good)], gates)["verdict"] == "pass"
+    assert qualify.judge([("good.json", good), ("bad.json", bad)], gates)["verdict"] == "fail"
+    assert qualify.judge([("bad.json", bad), ("good.json", good)], gates)["verdict"] == "fail"
