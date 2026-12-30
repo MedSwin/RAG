@@ -158,3 +158,25 @@ def test_the_judgement_does_not_depend_on_the_order_of_the_artefacts():
     assert qualify.judge([("good.json", good)], gates)["verdict"] == "pass"
     assert qualify.judge([("good.json", good), ("bad.json", bad)], gates)["verdict"] == "fail"
     assert qualify.judge([("bad.json", bad), ("good.json", good)], gates)["verdict"] == "fail"
+
+
+def test_an_artefact_holding_two_git_shas_is_refused(tmp_path):
+    """EVAL-04: answers from two code revisions cannot qualify one configuration, whichever run they came from."""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("qg_sha", Path(__file__).resolve().parents[1] / "scripts" / "qualify_generator.py")
+    qg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qg)
+    gates = tmp_path / "gates.json"
+    gates.write_text(json.dumps(GATES), encoding="utf-8")
+    book = tmp_path / "book.json"
+    mixed = tmp_path / "mixed.json"
+    mixed.write_text(json.dumps({"releases": [STAMP, {**STAMP, "git_sha": "y"}], "pipelines": {"two-stage": REPEATS}}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="more than one git_sha"):
+        qg.main([str(mixed), "--gates", str(gates), "--record-file", str(book)])
+    assert not book.exists()  # nothing recorded for a refused artefact
+    one = tmp_path / "one.json"
+    one.write_text(json.dumps({"releases": [STAMP, dict(STAMP)], "pipelines": {"two-stage": REPEATS}}), encoding="utf-8")
+    assert qg.main([str(one), "--gates", str(gates), "--record-file", str(book)]) == 1  # one sha: recorded (fails the accuracy gate)
+    assert json.loads(book.read_text())["records"]

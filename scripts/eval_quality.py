@@ -426,6 +426,11 @@ def releases_seen(results: dict[str, Any]) -> list[dict[str, str]]:
     return seen
 
 
+def git_shas_seen(results: dict[str, Any]) -> list[str]:
+    """The distinct short commit shas the answers' release stamps name (EVAL-04): more than one is a mixed run."""
+    return sorted({str(s["git_sha"]) for s in releases_seen(results) if s.get("git_sha")})
+
+
 def ask(client: httpx.Client, pipeline: str, query: str, gold: set[str] | None, q: dict[str, Any] | None = None, facets: str = "clinical") -> dict[str, Any]:
     t0 = time.time()
     constraints: dict[str, Any] = {"source_policy": "LIT_ONLY", "ranking_depth": 20}
@@ -578,7 +583,9 @@ def summarise(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
                 s["premise_stance_accuracy"] = round(sum(stance_pred(r) == r["truth"] for r in decisive) / len(decisive), 3) if decisive else None
                 s["premise_verdict_overrides"] = sum(1 for r in decisive if r["pred"] in ("yes", "no") and r["pred"] != stance_pred(r))
     else:
-        s["correctly_withheld"] = round(s["abstain_rate"], 3)
+        # A withhold while retrieval had failed is not a judgement on the evidence (EVAL-07): it does not count.
+        withheld = [r for r in ok if r["abstained"] and "retrieval" not in (r.get("degraded") or [])]
+        s["correctly_withheld"] = round(len(withheld) / len(ok), 3)
         s["answered_wrongly"] = [r["query"][:90] for r in ok if not r["abstained"]]
     return s
 
@@ -619,10 +626,18 @@ class Checkpoint:
     settings, and a resume with different settings is refused rather than mixing two runs.
     """
 
-    def __init__(self, path: Path, config: dict[str, Any], resume: bool, provenance: dict[str, Any] | None = None) -> None:
-        """provenance (commit and dirty flag of this process) is appended to the file's list of runs, never
-        a reason to refuse: a resumed file may hold answers from several commits, and the artefact lists them.
-        A file written before provenance was recorded gets a null entry for the commit it cannot name."""
+    def __init__(
+        self,
+        path: Path,
+        config: dict[str, Any],
+        resume: bool,
+        provenance: dict[str, Any] | None = None,
+        allow_mixed_code: bool = False,
+    ) -> None:
+        """provenance (commit and dirty flag of this process) is appended to the file's list of runs. A resume
+        whose saved answers came from another commit is refused unless allow_mixed_code (EVAL-04): the answers
+        would then measure two code revisions as one. A file written before provenance was recorded gets a null
+        entry for the commit it cannot name, and that null counts as a different commit."""
         self.path = path
         self.rows: dict[str, dict[str, Any]] = {}
         self.errored = 0
@@ -645,6 +660,8 @@ class Checkpoint:
                 had_rows = True
                 if not item.get("row", {}).get("error"):
                     self.rows[item["key"]] = item["row"]
+            if provenance is not None and not allow_mixed_code:
+                self._refuse_other_commits(path, provenance, had_rows)
             if had_rows and not self.provenance:
                 self.provenance.append({"git_commit": None, "tree_dirty": None})  # written before provenance existed
                 self._append({"meta": self.provenance[-1]})
@@ -657,6 +674,22 @@ class Checkpoint:
             if provenance is not None:
                 self.provenance.append(provenance)
                 self._append({"meta": provenance})
+
+    def _refuse_other_commits(self, path: Path, provenance: dict[str, Any], had_rows: bool) -> None:
+        """Stop a resume whose saved answers name a commit other than this one (EVAL-04).
+
+        The commit list is checked, and so is the release stamp each saved answer carries. A stamp holds the
+        short sha, so it matches when the current commit starts with it.
+        """
+        current = provenance.get("git_commit") or ""
+        saved = {p.get("git_commit") for p in self.provenance} or ({None} if had_rows else set())
+        saved |= {str((row.get("release") or {}).get("git_sha")) for row in self.rows.values() if (row.get("release") or {}).get("git_sha")}
+        other = sorted(str(sha) for sha in saved if not (sha and current and current.startswith(sha)))
+        if other:
+            raise SystemExit(
+                f"{path} holds answers from {', '.join(other)}, not the current commit {current or 'unknown'}. "
+                "Rerun without --resume, or pass --allow-mixed-code to measure the mix and record every commit."
+            )
 
     def _append(self, item: dict[str, Any]) -> None:
         # A run killed mid-write can leave a cut-off last line: start a new line so the next record is not lost with it.
@@ -703,6 +736,11 @@ def main() -> int:
     )
     p.add_argument("--share-gpu", action="store_true", help="run a 7B eval even while another eval is running")
     p.add_argument("--resume", action="store_true", help="reuse answers saved by an interrupted run with the same label and settings")
+    p.add_argument(
+        "--allow-mixed-code",
+        action="store_true",
+        help="with --resume: allow saved answers from another commit; the artefact lists every commit's sha",
+    )
     args = p.parse_args()
     workers = args.workers or (1 if args.backend == "medswin_local" else 4)
     others = other_eval_runs()
@@ -735,7 +773,7 @@ def main() -> int:
         # Only when set, so a resume of a run from before this option still matches its settings.
         run_config["only_queries"] = args.only_queries
     run_git = git_state()
-    ckpt = Checkpoint(out / f"{name}.partial.jsonl", run_config, args.resume, provenance=run_git)
+    ckpt = Checkpoint(out / f"{name}.partial.jsonl", run_config, args.resume, provenance=run_git, allow_mixed_code=args.allow_mixed_code)
     if ckpt.rows:
         print(f"resuming: {len(ckpt.rows)} saved answers", flush=True)
     workdir = Path(tempfile.mkdtemp(prefix="medswin-quality-"))
@@ -817,6 +855,8 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
     results["releases"] = releases_seen(results)
+    # Every distinct commit sha the answers carry; more than one means the artefact measures mixed code.
+    results["git_shas"] = git_shas_seen(results)
     # The decision model the answers' own release stamps name (the alias, not the version it resolved to,
     # which each yes/no row records in decision.resolved_model when the service reports it).
     results["decision_models"] = sorted({str(s["decision"]) for s in results["releases"] if s.get("decision")})

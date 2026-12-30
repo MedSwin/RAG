@@ -5,8 +5,8 @@ Usage: .venv/bin/python scripts/qualify_generator.py ARTEFACT [ARTEFACT ...] [--
 
 Each gate is judged from the first artefact, in the order given, that measured it, so an accuracy
 run, a repeat run and a counterfactual run of one configuration can qualify it together. All
-artefacts must carry the same generator and decision model in their release stamps. An artefact
-from before stamps were recorded needs --stamp-from-env, which takes the stamp from this
+artefacts must carry the same generator and decision model in their release stamps. Each artefact must
+come from one commit: more than one git_sha is refused. An artefact from before stamps were recorded needs --stamp-from-env, which takes the stamp from this
 environment's settings (the .env the run used); the record says where its stamp came from.
 
 The record is added to docs/generator_qualification.json whatever the verdict: a failing run is
@@ -40,6 +40,10 @@ def stamp_of(data: dict[str, Any], label: str, from_env: bool) -> tuple[dict[str
     configurations = {(r.get("generator"), r.get("decision")) for r in releases}
     if len(configurations) > 1:
         raise SystemExit(f"{label} mixes configurations {sorted(configurations)}; it cannot qualify one")
+    shas = sorted({str(r["git_sha"]) for r in releases if r.get("git_sha")})
+    if len(shas) > 1:
+        # Answers from two code revisions are not one configuration's evidence (EVAL-04).
+        raise SystemExit(f"{label} holds more than one git_sha {shas}; re-run from one commit or qualify each run alone")
     if releases:
         return releases[0], "artefact"
     if not from_env:

@@ -14,7 +14,7 @@ def test_only_files_that_shape_answers_need_the_gate():
     assert gate.gated(["app/medswin/orchestrator.py", "app/prompts/claims.py", "app/core/config.py", "docs/eval_gates.json"]) == [
         "app/medswin/orchestrator.py", "app/prompts/claims.py", "app/core/config.py", "docs/eval_gates.json"]
     assert gate.gated(["docs/OPERATOR.md", "web/src/App.tsx", "tests/test_x.py", "app/medswin/trace_chain.py",
-                       "app/medswin/cds.py", "app/core/telemetry.py", "scripts/eval_quality.py"]) == []
+                       "app/medswin/cds.py", "app/core/telemetry.py"]) == []
 
 
 def test_a_push_without_gated_files_passes_without_running_the_gate(monkeypatch):
@@ -60,3 +60,11 @@ def test_the_pushed_commit_must_be_the_clean_working_tree(monkeypatch, tmp_path)
 def test_the_gate_and_comparison_scripts_are_gated_so_a_loosened_gate_is_measured():
     """EVAL-08 (scripts only): a change to the comparison or the checker runs the change gate."""
     assert gate.gated(["scripts/compare_runs.py", "scripts/check_eval_gates.py"]) == ["scripts/compare_runs.py", "scripts/check_eval_gates.py"]
+
+
+def test_the_qualification_record_and_its_tooling_are_gated(tmp_path):
+    """EVAL-08: a change to the qualification logic, its record or the push gate itself runs the change gate."""
+    files = ["scripts/eval_quality.py", "scripts/qualify_generator.py", "app/core/qualification.py",
+             "docs/generator_qualification.json", "docs/canary/bands.json", "scripts/change_gate.sh",
+             "scripts/pre_push_gate.py", ".githooks/pre-push"]
+    assert gate.gated(files) == files

@@ -233,19 +233,80 @@ def test_summary_counts_degraded_flags_other_than_error():
     assert s["degraded_flags"] == {"unverified": 2, "retrieval": 1, "decision": 1}
 
 
-def test_resume_records_each_commit_it_ran_under_and_never_refuses_for_a_new_one(tmp_path):
-    """A partial file from before provenance was recorded resumes; each new commit is appended to its list."""
+def test_a_withhold_while_retrieval_was_degraded_is_not_a_correct_withhold():
+    """EVAL-07: an unanswerable question withheld with retrieval degraded is not a correct withhold (only stricter)."""
+    eq = _eval_module()
+    rows = [
+        {"query": "a", "abstained": True, "wall_s": 1.0, "removed_sentences": 0, "degraded": ["retrieval"]},
+        {"query": "b", "abstained": True, "wall_s": 1.0, "removed_sentences": 0, "degraded": []},
+        {"query": "c", "abstained": False, "wall_s": 1.0, "removed_sentences": 0, "degraded": ["retrieval"]},
+        {"query": "d", "abstained": True, "wall_s": 1.0, "removed_sentences": 0, "degraded": ["unverified"]},
+    ]
+    s = eq.summarise(rows, "unanswerable")
+    assert s["abstain_rate"] == 0.75
+    assert s["correctly_withheld"] == 0.5  # b and d; a withheld while retrieval was degraded does not count
+
+
+def test_resume_refuses_answers_saved_under_another_commit(tmp_path):
+    """EVAL-04: a resume may not mix answers from two commits unless --allow-mixed-code is given, and a refusal leaves the file alone."""
+    eq = _eval_module()
+    path = tmp_path / "run.partial.jsonl"
+    current = {"git_commit": "a" * 40, "tree_dirty": False}
+    eq.Checkpoint(path, {"model": "m"}, resume=False, provenance=current).run("a", lambda: {"answer": "yes"})
+    later = {"git_commit": "b" * 40, "tree_dirty": False}
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(SystemExit, match="allow-mixed-code"):
+        eq.Checkpoint(path, {"model": "m"}, resume=True, provenance=later)
+    assert path.read_text(encoding="utf-8") == before
+    assert eq.Checkpoint(path, {"model": "m"}, resume=True, provenance=current).rows
+
+
+def test_resume_refuses_a_saved_answer_whose_release_stamp_names_another_commit(tmp_path):
+    """EVAL-04: the release stamp on each saved answer is checked too, not only the commit list of the file."""
+    eq = _eval_module()
+    path = tmp_path / "run.partial.jsonl"
+    current = {"git_commit": "a" * 40, "tree_dirty": False}
+    eq.Checkpoint(path, {"model": "m"}, resume=False, provenance=current).run(
+        "a", lambda: {"answer": "yes", "release": {"git_sha": "b" * 12}}
+    )
+    with pytest.raises(SystemExit, match="allow-mixed-code"):
+        eq.Checkpoint(path, {"model": "m"}, resume=True, provenance=current)
+
+
+def test_mixed_code_resume_is_allowed_by_the_flag_and_records_every_commit(tmp_path):
+    """EVAL-04: with the flag a resume proceeds and the file lists each commit it ran under."""
+    eq = _eval_module()
+    path = tmp_path / "run.partial.jsonl"
+    eq.Checkpoint(path, {"model": "m"}, resume=False, provenance={"git_commit": "c1", "tree_dirty": True}).run("a", lambda: {"answer": "yes"})
+    old = eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c2", "tree_dirty": True}, allow_mixed_code=True)
+    assert old.run("a", lambda: {"answer": "no"}) == {"answer": "yes"}
+    assert [p["git_commit"] for p in old.provenance] == ["c1", "c2"]
+    newer = eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c3", "tree_dirty": False}, allow_mixed_code=True)
+    assert [p["git_commit"] for p in newer.provenance] == ["c1", "c2", "c3"]
+    assert newer.rows and "a" in newer.rows
+    with pytest.raises(SystemExit, match="allow-mixed-code"):
+        eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c3", "tree_dirty": False})
+
+
+def test_a_partial_file_from_before_provenance_needs_the_flag_to_resume_under_a_commit(tmp_path):
+    """EVAL-04: answers whose commit is unknown cannot be shown to match the current code."""
     eq = _eval_module()
     path = tmp_path / "run.partial.jsonl"
     eq.Checkpoint(path, {"model": "m"}, resume=False).run("a", lambda: {"answer": "yes"})
-    old = eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c2", "tree_dirty": True})
-    assert old.run("a", lambda: {"answer": "no"}) == {"answer": "yes"}
-    assert [p["git_commit"] for p in old.provenance] == [None, "c2"]
-    again = eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c2", "tree_dirty": True})
-    assert [p["git_commit"] for p in again.provenance] == [None, "c2"]
-    newer = eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c3", "tree_dirty": False})
-    assert [p["git_commit"] for p in newer.provenance] == [None, "c2", "c3"]
-    assert newer.rows and "a" in newer.rows
+    with pytest.raises(SystemExit, match="allow-mixed-code"):
+        eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c2", "tree_dirty": False})
+    assert eq.Checkpoint(path, {"model": "m"}, resume=True, provenance={"git_commit": "c2", "tree_dirty": False}, allow_mixed_code=True).rows
+
+
+def test_the_artefact_lists_each_git_sha_its_answers_carry(tmp_path):
+    """EVAL-04: the distinct short shas of the saved answers are listed, so a mixed run shows in the artefact."""
+    eq = _eval_module()
+    results = {"pipelines": {"p": {"rows": {
+        "answerable": [{"release": {"git_sha": "a" * 12, "generator": "g"}}],
+        "unanswerable": [{"release": {"git_sha": "b" * 12, "generator": "g"}}, {"release": {"git_sha": "a" * 12, "generator": "g"}}],
+    }}}}
+    assert eq.git_shas_seen(results) == ["a" * 12, "b" * 12]
+    assert eq.git_shas_seen({"pipelines": {}}) == []
 
 
 def test_a_new_partial_file_records_its_commit_and_dirty_flag(tmp_path):

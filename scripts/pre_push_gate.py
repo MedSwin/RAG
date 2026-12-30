@@ -46,6 +46,15 @@ GATED = (
     "scripts/compare_runs.py",
     "scripts/check_eval_gates.py",
     "docs/eval_gates.json",
+    # The eval harness, the qualification record and the gate tooling itself (EVAL-08).
+    "scripts/eval_quality.py",
+    "scripts/qualify_generator.py",
+    "app/core/qualification.py",
+    "docs/generator_qualification.json",
+    "docs/canary/bands.json",
+    "scripts/change_gate.sh",
+    "scripts/pre_push_gate.py",
+    ".githooks/pre-push",
 )
 NOT_GATED = ("app/medswin/audit.py", "app/medswin/cds.py", "app/medswin/trace_chain.py", "app/medswin/trace_export.py")
 
