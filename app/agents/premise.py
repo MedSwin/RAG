@@ -56,6 +56,11 @@ def _without_lead_in(text: str) -> str:
 
 # Titlecase words that only open a framing clause. Any other one there may be a person's name.
 _LEAD_IN_OPENERS = frozenset("For Given In As With Regarding About If Assuming Suppose After Before Among When".split())
+# Population names are not a person's name. Without these, one patient group would get a different check.
+_POPULATION_WORDS = frozenset(
+    "Aboriginal Torres Strait Islander Islanders Indigenous First Nations Pacific Asian African European "
+    "Caucasian Hispanic Latino Latina Jewish Muslim Australian".split()
+) | {"Māori", "Maori"}
 
 
 def lead_in_may_name_someone(query: str) -> bool:
@@ -63,7 +68,7 @@ def lead_in_may_name_someone(query: str) -> bool:
     "For John Citizen, is ...?". All-capital terms such as COPD do not count."""
     text = query or ""
     lead = text[: len(text) - len(_without_lead_in(text))]
-    return any(word not in _LEAD_IN_OPENERS for word in re.findall(r"\b[A-Z][a-z]+", lead))
+    return any(word not in _LEAD_IN_OPENERS | _POPULATION_WORDS for word in re.findall(r"\b[A-Z][a-zā]+", lead))
 
 
 def is_yes_no_question(query: str) -> bool:

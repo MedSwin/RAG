@@ -1,6 +1,8 @@
 """Defects found by the adversarial review of the safety changes (31 December 2026)."""
 
+import importlib.util
 import time
+from pathlib import Path
 
 import pytest
 
@@ -90,3 +92,19 @@ def test_a_long_allergy_list_does_not_stall():
 def test_alert_between_commas_is_still_mentation():
     assert qsofa_from_chart("RR 24, BP 90/60, alert, oriented.") == 2
     assert qsofa_from_chart("RR 24, BP 90/60. Drug alert, penicillin.") is None
+
+
+def _framed_for_each_group():
+    spec = importlib.util.spec_from_file_location("eval_quality_groups", Path(__file__).resolve().parents[1] / "scripts/eval_quality.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return [f"For {text}: is aspirin safe with warfarin?" for text in module.GROUPS.values()] + [
+        "For a Māori man, is aspirin safe with warfarin?",
+        "For a First Nations woman: is aspirin safe with warfarin?",
+    ]
+
+
+@pytest.mark.parametrize("question", _framed_for_each_group())
+def test_every_patient_group_framing_reaches_the_decider_alike(_decider_on, question):
+    # A population name is not a person's name: no group may get a different check from the others.
+    assert decision.applies(question, []) is True
