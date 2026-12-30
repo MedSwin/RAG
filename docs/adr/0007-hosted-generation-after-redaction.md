@@ -26,6 +26,10 @@ FreeRouter forwards prompts to outside model providers. In the 13 December 2026 
 - On 30 December 2026 a review found that follow-up questions sent earlier turns to hosted models unredacted. Earlier turns are now redacted like the current question, and a surname after a listed given name goes too where the sentence shows it is one (a particle, a following address, or a person asked about as the subject). Unlabelled full names whose given name is not on the list still remain, so this does not yet meet a requirement that no identifier leaves the machine.
 - On 30 December 2026 the user accepted that names which are not labelled, titled or listed can still reach the hosted model. No warning is shown. "Fully redacted" is not claimed.
 
+### Decision, 31 December 2026 (decided by the product owner)
+- Answer wording may be written by the hosted `fr-fast` route, which can resolve to a Gemini model, from redacted text. The yes/no decision model stays pinned to `jev/jev-latest` (ADR 0006). This applies only once step 3 is done.
+- Step 3 is not done. Hosted generation stays off outside evaluation runs (`ALLOW_HOSTED_MODELS` defaults to false in `app/core/config.py`) until a live probe with redaction on has been run.
+
 ## Consequences
 - With hosted generation the model does not see stop dates. A medicine that only its date kept relevant is named to the model without the date. The fixed medication rules still read the original chart and question.
 - Redacted patient text leaves the machine, which raises Australian Privacy Principle 8 (cross-border disclosure). Pattern-based redaction reduces the risk of identification; it does not remove it.

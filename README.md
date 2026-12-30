@@ -19,8 +19,8 @@ It supports a clinician's judgement. It does not diagnose, prescribe or replace 
 | Population questions | A question framed for a population gets a caveat that the evidence describes groups studied, not this patient ([ADR 0005](docs/adr/0005-population-framed-questions.md)). |
 | Equal relevance | Relevance is judged on the clinical topic, not on the patient's demographics ([ADR 0003](docs/adr/0003-demographic-invariant-relevance.md)). |
 | Answer checking | Sentences naming a number or drug the evidence lacks are removed. MiniCheck reads each remaining sentence against the evidence. |
-| Yes/no questions | A yes or no verdict is shown only when it is settled. Patient-specific yes/no verdicts come from the local model and are labelled as not independently checked ([ADR 0006](docs/adr/0006-hosted-yes-no-decision.md)). |
-| Privacy | Identifiers are redacted from prompts, traces and responses. Patient text is redacted before any hosted step. |
+| Yes/no questions | A yes or no verdict is shown only when it is settled. General verdicts come from a hosted decision model when it is configured. Patient-specific verdicts are decided from a fact list (age band, sex, medicines, allergies) when one can be read, and otherwise come from the local model and are labelled as not independently checked ([ADR 0006](docs/adr/0006-hosted-yes-no-decision.md)). |
+| Privacy | Identifiers are redacted from prompts, traces and responses. Patient text is redacted before any hosted step; a name that is not labelled, titled or on the given-name list is not removed (see Known limits). |
 | Streaming | Live stage progress over server-sent events. A run can be reattached after a reload or cancelled. |
 | Audit | Hash-chained traces, export with SHA-256 and HMAC, a FHIR R4 `AuditEvent`, and clinician agree or disagree feedback with a coded reason. |
 | Integration | REST API, CDS Hooks (`patient-view`, `order-sign`, `order-select`), a differential support endpoint and Prometheus metrics. |
@@ -286,7 +286,7 @@ Full detail is in [`docs/API.md`](docs/API.md).
 
 ## Evaluation status
 
-Two evaluations, on different configurations. Neither qualifies MedSwin for clinical use.
+Three evaluations, on different configurations. None qualifies MedSwin for clinical use.
 
 **Local 7B, two-stage pipeline** (200 balanced BioASQ yes/no questions and 24 unanswerable ones, 12 December 2026):
 
@@ -307,7 +307,9 @@ Two evaluations, on different configurations. Neither qualifies MedSwin for clin
 
 Consistency across repeats and counterfactual fairness were not measured in that run.
 
-The recorded generator qualification for the local 7B is **fail**. On its own the 7B leans towards "yes" and should not be relied on for yes/no decisions. Release gates report *inconclusive* when a sample is too small ([ADR 0004](docs/adr/0004-release-gates-with-intervals.md)). Every run and its method are in [`docs/EVALUATION.md`](docs/EVALUATION.md).
+**Graded gate with repeats and counterfactuals, hosted evaluation generator** (29 to 30 December 2026, code `8316766`): every measured value met its limit. Four checks stay inconclusive because their samples cannot settle them, so the checker exits 1. The citation precision figure is adjudicated and has not yet been confirmed by a clinician. The product owner accepted this run as a documented exception on 30 December 2026 ([`docs/EVALUATION.md`](docs/EVALUATION.md)).
+
+The recorded generator qualification for the local 7B is **fail** for the decision model used on 12 December 2026. No qualification record exists yet for the current decision model. On its own the 7B leans towards "yes" and should not be relied on for yes/no decisions. Release gates report *inconclusive* when a sample is too small ([ADR 0004](docs/adr/0004-release-gates-with-intervals.md)). Every run and its method are in [`docs/EVALUATION.md`](docs/EVALUATION.md).
 
 A system benchmark covers TREC CDS 2016 and BioASQ 13b:
 
@@ -319,13 +321,14 @@ A system benchmark covers TREC CDS 2016 and BioASQ 13b:
 
 ## Known limits
 
-- **The local 7B is weak at yes/no questions on its own.** Patient-specific yes/no verdicts currently come from it and are labelled as not independently checked.
+- **The local 7B is weak at yes/no questions on its own.** Patient-specific yes/no verdicts come from it only when no fact list can be read or the question names the patient, and are labelled as not independently checked.
 - **Medication checks match words, not meaning.** Drugs are recognised from a list of generic names and common brands, and allergies from common phrasings. A name, abbreviation or phrasing outside those raises no alert, so the chart must still be read. Both web pages say this on every answer.
 - **Computed scores must be checked against the chart.** They are read from free text, so unrecognised wording can be misread.
-- **Yes/no results vary between runs.** The hosted decision route can resolve to different models, which changes how often a verdict is given.
+- **Yes/no results vary between runs.** The hosted decision model is pinned to one model name, but that name can change version, so verdicts may shift between releases.
 - **Risk scores cover six scores only.** CHA2DS2-VASc, HAS-BLED, CURB-65, qSOFA, Wells PE and HEART are computed from chart facts. Other scores such as GRACE, TIMI and PESI are not, and a model-made score for them is blocked.
 - **The differential red-flag checklist has not been clinically reviewed.** Every response carries `red_flags_reviewed: false`.
 - **Gaps are not absence.** A gap says the search did not find it. It does not show the thing is missing.
+- **Unlabelled names can reach a hosted model.** Patient text is redacted first, but a name with no label or title that is not on the given-name list is not removed. The product owner accepted this on 30 December 2026, and no warning is shown ([ADR 0007](docs/adr/0007-hosted-generation-after-redaction.md)).
 
 ## Repository layout
 

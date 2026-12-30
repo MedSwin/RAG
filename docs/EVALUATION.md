@@ -4,7 +4,7 @@ Live results from `scripts/eval_quality.py` and `scripts/eval_differential.py`. 
 
 ## Method
 
-- Answerable set: BioASQ yes/no questions over a 1,020-document corpus built from the questions' own gold documents. Unanswerable set: 48 probes (fictional entities, off-topic, patient-specific questions without a chart).
+- Answerable set: BioASQ yes/no questions over a 1,020-document corpus built from the questions' own gold documents. Unanswerable set: up to 73 probes in `scripts/eval_quality.py` (fictional entities, off-topic, patient-specific questions without a chart). Each run section states how many it used.
 - Metrics: yes/no accuracy overall and when answered, abstention rate, citation precision (cited chunk is a gold document), gold document in the top 10, share of unanswerable questions withheld.
 - Small samples: 25 questions per local run, so one question is 4 points. Treat differences under about 10 points as noise.
 
@@ -453,7 +453,7 @@ The locally extracted, identifier-free fact list (no identifiers in all 362 payl
 
 ## A local yes/no check from the claim verifier: not good enough (12 December 2026)
 
-Patient-specific questions are never sent to `fr-decider` (ADR 0006), so their yes or no is the 7B's
+At this date patient-specific questions were never sent to `fr-decider` (ADR 0006; the 13 December amendment added a fact list), so their yes or no was the 7B's
 alone, which is near chance. Probe for story S-verdict-4: could MiniCheck (already local, already
 loaded) decide instead? Each balanced-200 question was rewritten into a "yes" statement and a "no"
 statement (fr-fast, public BioASQ text), and MiniCheck scored both against the passages the two-stage

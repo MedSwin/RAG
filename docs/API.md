@@ -27,7 +27,9 @@ The medication services read `context.draftOrders` and the `medications` and `al
 
 Two-stage and full chat run the same rules after synthesis. The drugs the answer names are checked against drugs in the question, up to 20 recent chart rows, and chart allergy lines. A critical or warning alert leads the answer, is stored as `medication_safety` on the response and the trace, and adds its own card to the `patient-view` result.
 
-An accepted `patient-view` card's detail says whether an independent check read the evidence for a yes/no verdict. Patient-specific questions are never sent to the hosted check (ADR 0006), so for them the detail says any yes or no is the local model's alone.
+An accepted `patient-view` card's detail says whether an independent check read the evidence for a yes/no verdict. Patient-specific questions are sent to the hosted check only as a fact list read locally, never with chart text (ADR 0006 amendment). The detail says the local model decided alone when no fact list could be read or the question names the patient.
+
+On a yes/no answer, `decision_check` holds `status` (`decided`, `not_settled`, `error` or `not_checked`), `verdict`, `choice`, `probability`, `resolved_model` and `text_agrees`. When the first written answer contradicted the decision, it also holds `repair` (`repaired` or `withheld`) and, if withheld, `repair_failure`. `degraded_mode.decision` is set when the hosted decision call fails and the local model decides alone (ADR 0006).
 
 ## Evidence gate for factual questions
 
@@ -58,7 +60,7 @@ A figure about this patient's risk stays only if the chart or the clinician alre
 
 Every pipeline response carries two extra fields.
 
-- `release`: `git_sha`, `prompt_hash` and `gate_hash`. The same stamp is stored on the trace, so any answer can be tied to the code, prompts and gate settings that produced it.
+- `release`: the fields of `release_stamp()` in `app/core/telemetry.py`: `git_sha`, `prompt_hash`, `gate_hash`, `generator`, `models_hash`, `calibration`, `index` and `decision` (the hosted decision model, or `off`). Qualification matches on `generator` and `decision`. The same stamp is stored on the trace, so any answer can be tied to the code, prompts and gate settings that produced it.
 - `basis`: what the answer rests on, for the clinician to review. It holds `intended_use`, `decision` (`answered`, `answered_with_caveat` or `withheld`), the `reason` when withheld, the `inputs` used (query length, whether a patient chart was used, evidence candidates), the cited `evidence` (chunk, source type, the query terms that matched, score, publication date when known, a 240-character snippet), `claim_support` counts, and `limitations` in plain text.
 
 ## Trace export

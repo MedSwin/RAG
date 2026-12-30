@@ -1,6 +1,6 @@
-# 0005: Answer population-framed questions with a caveat
+# 0005. Answer population-framed questions with a caveat
 
-Status: accepted, 11 December 2026 (decided by the product owner).
+Status: Accepted (11 December 2026, decided by the product owner).
 
 ## Context
 
