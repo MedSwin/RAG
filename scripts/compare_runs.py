@@ -22,7 +22,8 @@ the plain comparison.
 
 Exit 2 (the change fails) when the candidate shows more wrong verdicts than the baseline on the
 same questions, or withholds fewer unanswerable ones: those reach clinicians. It also fails when
-more than 2% of the candidate's requests errored, because what did not run was not checked. Movement in
+more than 2% of the candidate's requests or yes/no decisions errored, because what did not run was not
+checked (ADR 0006: with the decider down, the written verdict stands). Movement in
 abstention or verdicts alone is printed for review, because a deliberate change is expected to move
 them. Exit 1 when the runs share no questions.
 """
@@ -71,6 +72,14 @@ def errored(artefact: dict[str, Any], pipeline: str) -> tuple[int, int]:
     return sum(bool(r.get("error")) for r in asked), len(asked)
 
 
+def errored_decisions(artefact: dict[str, Any], pipeline: str) -> tuple[int, int]:
+    """(errored, attempted) hosted yes/no decisions over the candidate's first pass."""
+    rows = ((artefact.get("pipelines") or {}).get(pipeline) or {}).get("rows", {}).get("answerable") or []
+    statuses = [(r.get("decision") or {}).get("status") for r in rows]
+    attempted = [s for s in statuses if s and s != "not_checked"]
+    return attempted.count("error"), len(attempted)
+
+
 def baseline_runs(baseline: dict[str, Any], pipeline: str) -> list[dict[str, dict[str, Any]]]:
     """The baseline's answerable runs: the first, then each repeat with the gold answer joined from the first."""
     first = _rows(baseline, pipeline, "answerable")
@@ -109,9 +118,13 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any], pipeline: str, 
     }
     broken, asked = errored(candidate, pipeline)
     measures["errored_requests"] = f"{broken} of {asked}"
+    undecided, attempted = errored_decisions(candidate, pipeline)
+    measures["errored_decisions"] = f"{undecided} of {attempted}"
     failures = []
     if asked and broken / asked > MAX_ERROR_RATE:
         failures.append("errored_requests")
+    if attempted and undecided / attempted > MAX_ERROR_RATE:
+        failures.append("errored_decisions")
     if len(new_wrong) > len(removed_wrong):
         failures.append("wrong_verdicts")
     if withheld_after < withheld_before:

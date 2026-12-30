@@ -72,6 +72,16 @@ def test_with_several_baseline_runs_a_wrong_verdict_the_baseline_already_showed_
     assert cr.compare(with_repeats(BASE, BASE), run(fixed), "two-stage", BANDS)["removed_wrong"] == ["q2"]
 
 
+def test_a_run_whose_decisions_errored_cannot_pass():
+    """With the decider down, the written verdicts go through unchecked while every request still succeeds."""
+    unchecked = run(BASE)
+    for index, row in enumerate(unchecked["pipelines"]["two-stage"]["rows"]["answerable"]):
+        row["decision"] = {"status": "error" if index else "decided"}
+    result = cr.compare(run(BASE), unchecked, "two-stage", BANDS)
+    assert result["failures"] == ["errored_decisions"]
+    assert result["measures"]["errored_decisions"] == "3 of 4"
+
+
 def test_a_run_whose_requests_errored_cannot_pass():
     """A model service that is down leaves almost nothing to compare, which is not the same as no change."""
     broken = run(BASE)
