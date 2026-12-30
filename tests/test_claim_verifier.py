@@ -1,5 +1,8 @@
 
 
+import pytest
+
+
 def test_a_leading_verdict_word_is_not_scored_as_part_of_the_claim():
     from app.safety.verifier import claim_for_check
 
@@ -93,6 +96,21 @@ def _fake_verifier(monkeypatch, score_of):
     v._tokenizer = Tok()
     v._model = Model()
     return v
+
+
+@pytest.mark.parametrize("device, released", [("mps", 1), ("cpu", 0)])
+def test_the_claim_check_hands_spare_gpu_memory_back(monkeypatch, device, released):
+    """Left in the MPS allocator, the reserve grew about 1.5 GB a check until macOS killed the API."""
+    import torch
+
+    calls = []
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: calls.append(1))
+    v = _fake_verifier(monkeypatch, lambda _doc, _claim: 0.9)
+    v._device = torch.device(device)
+    zeros = torch.zeros
+    monkeypatch.setattr(torch, "zeros", lambda *a, **k: zeros(*a, **{**k, "device": "cpu"}))
+    assert v.support(["Tofacitinib inhibits JAK1."], ["Tofacitinib is a JAK inhibitor."])
+    assert len(calls) == released
 
 
 def test_support_names_the_single_passage_that_best_supports_each_claim(monkeypatch):

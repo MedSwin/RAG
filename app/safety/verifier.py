@@ -150,6 +150,11 @@ class ClaimVerifier:
                 logits = self._model(**enc, decoder_input_ids=start).logits.squeeze(1)
                 probs = torch.softmax(logits[:, list(_LABEL_IDS)].float(), dim=-1)[:, 1]
                 scores.extend(probs.cpu().tolist())
+            # Inputs differ in length every time, so the MPS allocator seldom reuses a block: its
+            # reserve grew from 7.6 to 17.3 GB in nine checks and macOS killed the API at about 60 GB.
+            # Releasing it after each check holds 3.3 GB. Scores are unchanged.
+            if getattr(self._device, "type", None) == "mps":
+                torch.mps.empty_cache()
         per_claim = len(chunks)
         best: List[float] = []
         sources: List[Optional[Tuple[int, float]]] = []
