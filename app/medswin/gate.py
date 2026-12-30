@@ -28,7 +28,7 @@ from app.medswin.topical import (
 )
 from app.scoring.coverage import compute_facet_coverage
 from app.scoring.utility import estimate_marginal_utility_per_token
-from app.medswin.ledger import PATIENT_CHART_ID, detect_contradictions
+from app.medswin.ledger import detect_contradictions
 
 
 def _passage_confidence(passage: CandidatePassage) -> Optional[float]:
@@ -50,6 +50,8 @@ _SOURCE_FACETS = {
 
 def _can_supply_name(passage: CandidatePassage) -> bool:
     """A named passage may support a limited answer at 0.50. A 0.10 mention may not."""
+    if (passage.metadata or {}).get("weak_provenance"):
+        return False
     score = _passage_confidence(passage)
     if score is None:
         return passage.fusion_score is not None or passage.dense_score is not None
@@ -185,6 +187,18 @@ class EvidenceGate:
                     if (score := (_passage_confidence(p) or p.fusion_score or p.dense_score)) is not None
                 ]
                 mean_confidence = sum(scores) / len(scores) if scores else 0.0
+        # ADR 0008 (approved by the owner, 2026-12-31): a usable passage flagged weak_provenance is
+        # dropped from the usable set. It does not withhold the answer. A missing chunk, document or
+        # source identity still does, through provenance_ok below.
+        usable_before_drop = usable
+        if any((p.metadata or {}).get("weak_provenance") for p in usable):
+            usable = [p for p in usable if not (p.metadata or {}).get("weak_provenance")]
+            scores = [
+                score
+                for p in usable
+                if (score := (_passage_confidence(p) or p.fusion_score or p.dense_score)) is not None
+            ]
+            mean_confidence = sum(scores) / len(scores) if scores else 0.0
         weak_ids = {p.chunk_id for p in passages} - {p.chunk_id for p in usable} if usable else set()
         ledger = [entry for entry in ledger if entry.chunk_id not in weak_ids]
         ledger_facets = [f for f in facets if f.name != TOPICAL_FACET]
@@ -207,21 +221,13 @@ class EvidenceGate:
         unresolved_critical = any(item.severity == "high" for item in unresolved)
         marginal = estimate_marginal_utility_per_token(passages, coverage)
         can_retrieve_more = iteration < self.max_loops - 1 and not stop_retrieval
-        # A caution in this patient's own chart blocks whatever the grade of the source it opposes.
-        chart_conflict = any(
-            item.severity != "low" and PATIENT_CHART_ID in (item.chunk_id_a, item.chunk_id_b) for item in unresolved
-        )
         inclusion_ok = bool(usable)
         mean_ok = inclusion_ok and mean_confidence >= settings.SUFF_T_MEAN_CONF
         # A weak unused hit may lack identity. Only passages that can support the answer must be sourced.
-        sourced = usable or passages
-        provenance_ok = all(
-            bool(p.chunk_id)
-            and bool(p.doc_id)
-            and bool(p.source_type)
-            and not (p.metadata or {}).get("weak_provenance")
-            for p in sourced
-        )
+        # Identity is checked before weak-provenance passages are dropped, so a usable passage that lacks
+        # its identity still blocks.
+        sourced = usable_before_drop or passages
+        provenance_ok = all(bool(p.chunk_id) and bool(p.doc_id) and bool(p.source_type) for p in sourced)
         from app.medswin.cds import _caution_drug_name, _caution_summary, _conflict_summary
 
         medium_open = any(not item.resolved and item.severity == "medium" for item in unresolved)
@@ -251,10 +257,10 @@ class EvidenceGate:
         )
         # The only reasons to withhold (ADR 0008), most serious first.
         blocker = None
+        # A high-severity caution in this patient's own chart is an unresolved high conflict, so it is
+        # caught here too. A medium chart caution is stated in the gaps and the answer is graded (ADR 0008).
         if unresolved_critical:
             blocker = " ".join([high_reason, *reason_parts])
-        elif chart_conflict:
-            blocker = " ".join(reason_parts)
         elif query and not question_in_scope(query):
             blocker = _NOT_ENOUGH
         elif not passages:

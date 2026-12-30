@@ -16,6 +16,15 @@ logger = logging.getLogger(__name__)
 client: Optional[AsyncIOMotorClient] = None
 sync_client: Optional[MongoClient] = None
 
+# Without these, a server that accepts a connection and then stops answering holds the caller forever
+# (socket timeout None). 60 s socket time leaves room for large counts and first-time index builds;
+# request paths that must not wait that long bound themselves (trace writes are capped at 5 s).
+CLIENT_TIMEOUT_OPTIONS = {
+    "serverSelectionTimeoutMS": 5000,
+    "connectTimeoutMS": 10000,
+    "socketTimeoutMS": 60000,
+}
+
 
 async def init_database():
     """Initialize database connection and tenant-safe persistence indexes."""
@@ -24,8 +33,8 @@ async def init_database():
     try:
         if AsyncIOMotorClient is None or MongoClient is None:
             raise RuntimeError("MongoDB dependencies are not installed")
-        client = AsyncIOMotorClient(settings.MONGODB_URL)
-        sync_client = MongoClient(settings.MONGODB_URL)
+        client = AsyncIOMotorClient(settings.MONGODB_URL, **CLIENT_TIMEOUT_OPTIONS)
+        sync_client = MongoClient(settings.MONGODB_URL, **CLIENT_TIMEOUT_OPTIONS)
         await client.admin.command("ping")
         sync_client.admin.command("ping")
         logger.info("Database connection established")
@@ -142,7 +151,7 @@ def get_sync_database():
     if sync_client is None:
         if MongoClient is None:
             raise RuntimeError("PyMongo is not installed")
-        sync_client = MongoClient(settings.MONGODB_URL)
+        sync_client = MongoClient(settings.MONGODB_URL, **CLIENT_TIMEOUT_OPTIONS)
         sync_client.admin.command("ping")
         logger.info("Lazy synchronous database connection established")
     return sync_client[settings.MONGODB_DATABASE]

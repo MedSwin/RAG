@@ -73,3 +73,21 @@ def test_has_bled_reads_no_history_of_uncontrolled_hypertension_as_absent():
 
 def test_qsofa_reads_no_history_of_confusion_as_absent():
     assert qsofa_from_chart("Respiratory rate 24. No history of confusion. Blood pressure 96/60.") == 2
+
+
+# PAR-03 / PAR-07: an age or sex stated for a relative is never the patient's.
+_PATIENT_FACTS = " Patient male. Hypertension. Diabetes. No heart failure. No vascular disease. No stroke."
+
+
+@pytest.mark.parametrize(
+    "opening",
+    ["Mother, age 72, female.", "Mother, age 72, has AF.", "Mother, age 72.", "An 80 year old mother.", "An 80 year old mother lives nearby."],
+)
+def test_a_relatives_age_with_no_patient_age_gives_no_score(opening):
+    assert cha2ds2_vasc_from_chart(opening + _PATIENT_FACTS) is None
+
+
+@pytest.mark.parametrize("opening", ["A 72 year old mother of three.", "Lives with mother, age 72, sex female."])
+def test_a_patient_age_next_to_a_relative_is_still_the_patients(opening):
+    chart = opening + " Sex: female. No heart failure. Hypertension. Diabetes. No prior stroke. No vascular disease."
+    assert cha2ds2_vasc_from_chart(chart) == 4

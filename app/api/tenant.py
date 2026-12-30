@@ -13,17 +13,42 @@ def fhir_id(value: str) -> str:
     return text
 
 
+def subject_identity(value: str) -> str:
+    """The identity an owner is stored and compared under.
+
+    A practitioner keeps the bare id, which is what clinician data has always been stored under, so
+    existing traces, sessions and feedback stay readable. Any other FHIR resource type keeps its type,
+    so Patient/123 and Practitioner/123 are different owners (API-14). A bare id has no type and is
+    returned as it is.
+    """
+    text = (value or "").strip()
+    if "/" not in text:
+        return text
+    kind, tail = (part.strip() for part in text.rsplit("/", 1))
+    if not kind or kind == "Practitioner":
+        return tail
+    return f"{kind}/{tail}"
+
+
+def _same_subject(supplied: str, token_subject: str) -> bool:
+    """A body user id matches the token. A bare body id is compared by its id only, as before."""
+    if "/" not in supplied:
+        return fhir_id(supplied) == fhir_id(token_subject)
+    return subject_identity(supplied) == subject_identity(token_subject)
+
+
 def bind_tenant(request: Request, user_id: str, org_id: str) -> tuple[str, str]:
     """Return the caller identity. A token wins over a different body value."""
-    supplied_user = fhir_id(user_id)
+    supplied_user = (user_id or "").strip()
     supplied_org = org_id.strip()
-    token_user = fhir_id(str(getattr(request.state, "user_id", "") or ""))
+    token_subject = str(getattr(request.state, "user_id", "") or "").strip()
+    token_user = subject_identity(token_subject)
     if not token_user:
-        return supplied_user, supplied_org
+        return subject_identity(supplied_user), supplied_org
     token_org = str(getattr(request.state, "org_id", "") or "").strip()
     if not token_org:
         raise HTTPException(status_code=403, detail="The token has no organisation")
-    if supplied_user and supplied_user != token_user:
+    if supplied_user and not _same_subject(supplied_user, token_subject):
         raise HTTPException(status_code=403, detail="The token subject does not match the request user")
     if supplied_org and supplied_org != token_org:
         raise HTTPException(status_code=403, detail="The token organisation does not match the request organisation")

@@ -73,6 +73,9 @@ from app.safety.untrusted import quote_untrusted
 SEARCH_FAILED = "The evidence search failed, so no evidence was read. This is not a finding about the evidence."
 CORPUS_EMPTY = "No evidence has been loaded for this organisation, so nothing was searched. This is not a finding about the evidence."
 logger = logging.getLogger(__name__)
+# A trace write that has not returned by now is abandoned and flagged, so a stalled database cannot
+# hold a chat slot on the abstention or error path (REL-02).
+TRACE_WRITE_TIMEOUT_S = 5.0
 
 
 def merge_candidate_scores(existing: CandidatePassage, incoming: CandidatePassage) -> None:
@@ -665,7 +668,7 @@ class MedSwinOrchestrator:
         """Store the audit trace. A database failure does not replace the answer."""
         try:
             trace.release = telemetry.release_stamp()
-            await self.trace_repo.create(trace, org_id)
+            await asyncio.wait_for(self.trace_repo.create(trace, org_id), TRACE_WRITE_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001
             logger.error("Trace persistence failed: %s", exc)
             degraded["trace"] = True

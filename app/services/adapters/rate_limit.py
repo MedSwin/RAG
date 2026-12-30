@@ -86,6 +86,10 @@ def _remaining_quota(response: httpx.Response) -> Optional[int]:
     return None
 
 
+class RateLimitCooldownExceeded(RuntimeError):
+    """A provider cooldown is longer than the caller will wait, so the call fails at once."""
+
+
 class AdaptiveModelRateLimiter:
     """Coordinates cooldowns across clients that target the same model deployment."""
 
@@ -155,11 +159,20 @@ class AdaptiveModelRateLimiter:
         headers: Dict[str, str],
         fail_open_after_s: float | None = None,
         replay_safe: bool = True,
+        max_cooldown_wait_s: float | None = None,
     ) -> httpx.Response:
         last_error: Optional[BaseException] = None
         last_response: Optional[httpx.Response] = None
 
         for attempt in range(1, settings.MODEL_RATE_LIMIT_MAX_ATTEMPTS + 1):
+            # A caller with a short budget (generation) must not hold its chat slot for a provider
+            # cooldown longer than that budget. It fails now, and the orchestrator abstains.
+            if max_cooldown_wait_s is not None:
+                remaining = self._cooldown_until - time.monotonic()
+                if remaining > max_cooldown_wait_s:
+                    raise RateLimitCooldownExceeded(
+                        f"Model cooldown for {key} has {remaining:.0f}s left, over the {max_cooldown_wait_s:.0f}s limit"
+                    )
             await self.wait_for_cooldown()
 
             try:
@@ -191,6 +204,10 @@ class AdaptiveModelRateLimiter:
                     # recording the quota pressure in diagnostics.
                     raise RuntimeError(
                         f"Rate limit cooldown {delay:.2f}s exceeds fail-open threshold for {key}"
+                    )
+                if max_cooldown_wait_s is not None and delay > max_cooldown_wait_s:
+                    raise RateLimitCooldownExceeded(
+                        f"Model cooldown for {key} is {delay:.0f}s, over the {max_cooldown_wait_s:.0f}s limit"
                     )
                 continue
 
@@ -268,6 +285,7 @@ async def request_with_model_rate_limit(
     headers: Dict[str, str],
     fail_open_after_s: float | None = None,
     replay_safe: bool = True,
+    max_cooldown_wait_s: float | None = None,
 ) -> httpx.Response:
     """POST through a shared per-model limiter.
 
@@ -287,6 +305,7 @@ async def request_with_model_rate_limit(
         headers=headers,
         fail_open_after_s=fail_open_after_s,
         replay_safe=replay_safe,
+        max_cooldown_wait_s=max_cooldown_wait_s,
     )
 
 

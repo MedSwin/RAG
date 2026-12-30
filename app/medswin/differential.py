@@ -32,6 +32,7 @@ from app.retrieval.lexical import LexicalRetriever
 from app.medswin.topical import key_terms, term_coverage, topical_coverage, topical_facet
 from app.safety import patient_text
 from app.safety.grounding import GroundingChecker, split_sentences
+from app.safety.untrusted import quote_untrusted
 from app.safety.redflags import REVIEWED, check_red_flags, merge_alerts
 from app.safety.risk_numbers import RiskNumbers
 from app.schemas.traces import AuditTrace, ToolCall
@@ -469,7 +470,7 @@ class DifferentialService:
         if local:
             # Measured on TREC-CDS: the 7B's compact differential has weak citations and findings.
             degraded["local_model_low_reliability"] = True
-        by_id = {p.chunk_id: patient_text.passage_for_model(p)[:chars] for p in shown}
+        by_id = {p.chunk_id: quote_untrusted(patient_text.passage_for_model(p)[:chars]) for p in shown}
         evidence = "\n\n".join(f"[{cid}] {text}" for cid, text in by_id.items())
         user = (
             f"Case:\n{presentation}\n\nEvidence:\n{evidence}\n\n"

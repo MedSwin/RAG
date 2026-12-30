@@ -29,6 +29,19 @@ _LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 # Words that look like drug suffix hits but are not drugs.
 _EXTRA_NOT_DRUGS = frozenset({"guideline", "routine", "medicine", "examine", "determine", "baseline", "online", "decline"})
 
+# Drug classes name a group, not a drug. "Avoid NSAIDs with warfarin" is supported when the evidence
+# names ibuprofen, so a class word is never a name the evidence must state. A specific drug in the same
+# sentence is still checked, and so is any number.
+_CLASS_WORDS = frozenset({
+    "nsaid", "statin", "azole", "sartan", "olol", "pril", "nib", "ssri", "snri", "anticoagulant",
+    "antiplatelet", "antibiotic", "antifungal", "antiviral", "benzodiazepine", "opioid", "diuretic",
+    "bisphosphonate", "fibrate", "gliflozin", "gliptin", "glitazone", "triptan", "biologic",
+})
+
+
+def _is_class_word(name: str) -> bool:
+    return name in _CLASS_WORDS or (name.endswith("s") and name[:-1] in _CLASS_WORDS)
+
 
 def _numbers(text: str) -> Set[str]:
     out: Set[str] = set()
@@ -148,7 +161,8 @@ class GroundingChecker:
         numbers = sorted(n for n in _numbers(body) if n not in self.numbers)
         drugs = sorted(
             d for d in _drugs(body)
-            if d not in self.drugs and not re.search(rf"(?<![a-z]){re.escape(d)}", self._lower)
+            if not _is_class_word(d)
+            and d not in self.drugs and not re.search(rf"(?<![a-z]){re.escape(d)}", self._lower)
         )
         return numbers, drugs
 

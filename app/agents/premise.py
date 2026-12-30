@@ -11,6 +11,7 @@ import re
 from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from app.safety.untrusted import quote_untrusted
 from app.services.prompts import premise as premise_prompt
 from app.services.prompts.structured import extract_json_object
 
@@ -28,13 +29,43 @@ _QUOTE_MATCH = 0.85
 _MIN_QUOTE_WORDS = 5
 
 
+_WH_OR_REQUEST = re.compile(
+    r"^\s*(?:what|which|who|whom|whose|when|where|why|how|list|name|give|describe|tell|summari[sz]e|explain)\b",
+    re.IGNORECASE,
+)
+# A framing clause before the question: "A 45 year old woman asks: does ...", "For my patient, is ...".
+_LEAD_IN_COLON = re.compile(r"^\s*[^?\n]{1,200}?:\s+(?=\S)")
+_LEAD_IN_COMMA = re.compile(
+    r"^\s*(?:for|given|in|as|with|regarding|about|if|assuming|suppose)\b[^?\n:]{0,200}?,\s+(?=\S)",
+    re.IGNORECASE,
+)
+
+
+def _without_lead_in(text: str) -> str:
+    """The question after any framing clause. A text that already starts with the auxiliary is kept whole,
+    so "Is X: a factor?" is not cut at its colon."""
+    for _ in range(3):
+        if _YN_START.match(text):
+            break
+        match = _LEAD_IN_COLON.match(text) or _LEAD_IN_COMMA.match(text)
+        if not match:
+            break
+        text = text[match.end():]
+    return text
+
+
 def is_yes_no_question(query: str) -> bool:
     """A question that a yes or no answers. "Can you list..." is a request, not a yes/no question;
-    "Are there any trials of X?" is one (BioASQ asks it that way)."""
+    "Are there any trials of X?" is one (BioASQ asks it that way). A framing clause before the
+    question ("For my patient, is ...?") does not change that; a what/which/how/list question stays
+    out whatever its framing."""
     text = query or ""
-    if re.match(r"^\s*(?:can|could|would) you\b", text, re.IGNORECASE):
+    if _WH_OR_REQUEST.match(text):
         return False
-    return bool(_YN_START.match(text))
+    body = _without_lead_in(text)
+    if re.match(r"^\s*(?:can|could|would) you\b", body, re.IGNORECASE):
+        return False
+    return bool(_YN_START.match(body))
 
 
 def _tokens(text: str) -> List[str]:
@@ -94,7 +125,7 @@ async def check_premise(
         {
             "role": "user",
             "content": (
-                f"Question: {query}\n\nEvidence:\n{evidence_text}\n\n"
+                f"Question: {query}\n\nEvidence:\n{quote_untrusted(evidence_text)}\n\n"
                 "Return JSON with claim (the claim the question assumes), quote (one sentence copied "
                 "from the evidence), chunk_id (the passage it came from) and stance."
             ),

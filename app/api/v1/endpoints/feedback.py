@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.cds import FeedbackItem, OverrideReason, get_feedback_recorder
-from app.api.tenant import bind_tenant, fhir_id
+from app.api.tenant import bind_tenant, subject_identity
 from app.core import telemetry
 from app.medswin.cds import feedback_documents
 from app.repositories.traces import TraceRepository
@@ -66,7 +66,7 @@ async def answer_feedback(
     if body.outcome == "overridden" and not body.reason_code:
         raise HTTPException(status_code=422, detail="An override needs a reason")
     trace = await lookup(trace_id, org_id)
-    if not trace or fhir_id(str(trace.get("user_id") or "")) != fhir_id(user_id):
+    if not trace or subject_identity(str(trace.get("user_id") or "")) != subject_identity(user_id):
         raise HTTPException(status_code=404, detail="Trace not found")
     reason = None
     if body.outcome == "overridden":

@@ -454,11 +454,16 @@ class SynthesisAgent:
 
         if backend not in _LOCAL_BACKENDS and (answer_data is None or _empty_answer(answer_data)):
             # A cut-off, malformed, or empty reply from a hosted model is retried once before it counts.
+            # A reply cut at the output cap is retried with a larger cap: the same cap would cut it again.
+            generation = response.get("generation") if isinstance(response, dict) else None
+            cut_at_limit = isinstance(generation, dict) and generation.get("finish_reason") == "length"
             logger.warning(
-                "Synthesis reply was unusable (%d chars); retrying once",
+                "Synthesis reply was unusable (%d chars, cut_at_limit=%s); retrying once",
                 len(raw_content),
+                cut_at_limit,
             )
-            response = await self.client.call_llm(messages, json_schema=schema)
+            retry_kwargs = {"max_tokens": settings.SYNTHESIS_LENGTH_RETRY_MAX_TOKENS} if cut_at_limit else {}
+            response = await self.client.call_llm(messages, json_schema=schema, **retry_kwargs)
             raw_content = str(response.get("content") or "").strip()
             try:
                 answer_data = extract_json_object(raw_content)
@@ -558,9 +563,17 @@ class SynthesisAgent:
         # Read the model stream so generation can be cancelled, but do not show a sentence
         # until grounding, the claim check and the medication rules have finished.
         chunks: List[str] = []
-        async for chunk in stream(messages, json_schema=flag_first(schema)):
+        info: Dict[str, Any] = {}
+        async for chunk in stream(messages, json_schema=flag_first(schema), info=info):
             chunks.append(chunk)
         content = "".join(chunks).strip()
         if not content:
             return await self.client.call_llm(messages, json_schema=schema)
-        return {"content": content, "generation": None}
+        # The same finish reason a plain call reports, so a reply cut at the cap is retried the same way.
+        return {
+            "content": content,
+            "generation": {
+                "finish_reason": info.get("finish_reason"),
+                "response_format_dropped": bool(info.get("response_format_dropped")),
+            },
+        }

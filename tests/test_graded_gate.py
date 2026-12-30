@@ -180,8 +180,16 @@ def test_an_unresolved_high_conflict_is_still_withheld():
     assert decision.unresolved_critical_conflicts is True
 
 
-def test_a_chart_caution_blocks_even_when_the_source_grade_makes_it_medium():
-    decision = _decide(_literature(), contradictions=[_pair("medium", b=PATIENT_CHART_ID)])
+def test_a_medium_chart_caution_is_stated_on_a_graded_answer():
+    # ADR 0008 (2026-12-31, approved by the owner): only a high-severity chart conflict withholds.
+    decision = _decide(_literature(), contradictions=[_pair("medium", b=PATIENT_CHART_ID)], iteration=0)
+    assert (decision.passed, decision.grade) == (True, "moderate")
+    assert any("caution" in gap for gap in decision.gaps)
+    assert decision.gaps[0] in decision.reason
+
+
+def test_a_high_chart_conflict_still_withholds():
+    decision = _decide(_literature(), contradictions=[_pair("high", b=PATIENT_CHART_ID)])
     assert (decision.passed, decision.grade) == (False, "withheld")
 
 
@@ -236,7 +244,14 @@ def test_without_the_question_a_missing_facet_still_withholds():
 
 def test_no_passages_and_missing_source_identity_are_withheld():
     assert _decide([], query=DOSE_QUESTION).grade == "withheld"
-    unsourced = _passage("a", "Apixaban in atrial fibrillation.", metadata={"weak_provenance": True})
+    unsourced = CandidatePassage(
+        chunk_id="a",
+        doc_id="",
+        source_type=SourceType.LIT,
+        text="Apixaban in atrial fibrillation.",
+        calibrated_score=0.90,
+        fusion_score=0.90,
+    )
     decision = _decide([unsourced, _literature()[1]])
     assert decision.grade == "withheld"
     assert "source identity" in decision.reason
@@ -250,6 +265,20 @@ def test_a_weak_unused_passage_with_missing_identity_does_not_veto_sourced_evide
         metadata={"weak_provenance": True},
     )
     decision = _decide([*_literature(), weak], query=DOSE_QUESTION)
+    assert decision.grade != "withheld"
+    assert "source identity" not in (decision.reason or "")
+
+
+def test_a_usable_weak_provenance_passage_is_dropped_and_does_not_withhold_the_answer():
+    # ADR 0008 (2026-12-31, approved by the owner): a weak-provenance flag drops the passage from the
+    # usable set. Only a missing chunk, document or source identity withholds.
+    weak = _passage("w", "Apixaban 5 mg twice daily in atrial fibrillation.", score=0.92, metadata={"weak_provenance": True})
+    strong = [
+        _passage("c", "Apixaban is recommended for stroke prevention in atrial fibrillation.", score=0.88),
+        _passage("d", "Dose adjustment of apixaban in atrial fibrillation depends on renal function.", score=0.86),
+    ]
+    decision = _decide([*_literature(), *strong, weak], iteration=0)
+    assert decision.passed is True
     assert decision.grade != "withheld"
     assert "source identity" not in (decision.reason or "")
 

@@ -90,3 +90,17 @@ def test_list_questions_do_not_get_the_premise_check():
     assert not is_yes_no_question("Can you list the drugs used for ALS?")
     assert is_yes_no_question("Are there any trials of stem cells in multiple sclerosis?")
     assert is_yes_no_question("Are statins effective after stroke?")
+
+
+def test_a_yes_no_question_with_a_lead_in_gets_the_check():
+    assert is_yes_no_question("A 45 year old woman asks: does vitamin D reduce fracture risk?")
+    assert is_yes_no_question("For my patient, is lithium effective for ALS?")
+    assert is_yes_no_question("Given that the trial was small: are statins indicated after stroke?")
+
+
+def test_a_lead_in_does_not_make_a_what_which_how_or_list_question_yes_no():
+    assert not is_yes_no_question("For ALS, which drugs, if any, are effective?")
+    assert not is_yes_no_question("A 45 year old woman asks: what drug should she take?")
+    assert not is_yes_no_question("For my patient, how should the dose be adjusted?")
+    assert not is_yes_no_question("For my patient, can you list the drugs used for ALS?")
+    assert not is_yes_no_question("Question 3: list the trials of stem cells in MS.")

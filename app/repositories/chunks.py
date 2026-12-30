@@ -1,6 +1,6 @@
 """Chunk repository with org-aware partitioning."""
 
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from app.repositories.base import BaseRepository
 from app.models.medswin import Chunk, SourceType
 from pymongo import ReplaceOne
@@ -137,11 +137,17 @@ class ChunkRepository(BaseRepository):
         *,
         source_type: Optional[str] = None,
         limit: Optional[int] = None,
+        fields: Optional[Tuple[str, ...]] = None,
     ) -> List[Dict[str, Any]]:
+        """Chunks for one patient, newest first. ``fields`` projects only those keys; no limit reads all."""
         query: Dict[str, Any] = {"patient_id": patient_id, "org_id": org_id}
         if source_type:
             query["source_type"] = source_type
-        cursor = self.collection.find(query).sort([("metadata.created_timestamp", -1)])
+        if fields:
+            cursor = self.collection.find(query, {field: 1 for field in fields})
+        else:
+            cursor = self.collection.find(query)
+        cursor = cursor.sort([("metadata.created_timestamp", -1)])
         bounded = max(1, int(limit)) if limit else None
         if bounded:
             cursor = cursor.limit(bounded)

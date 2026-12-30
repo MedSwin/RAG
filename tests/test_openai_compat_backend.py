@@ -228,3 +228,27 @@ async def test_an_empty_reply_is_retried_once_before_it_fails(monkeypatch):
 
     assert result["content"] == "pong"
     assert calls == [False, True, False]
+
+
+def test_a_streamed_reply_reports_the_finish_reason_it_ended_with(monkeypatch):
+    import asyncio
+
+    _gateway(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = (
+            'data: {"choices":[{"delta":{"content":"{\\"answer\\": \\"X"}}]}\n\n'
+            'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=payload)
+
+    async def run():
+        client = LLMClient("http://ignored")
+        _install_transport(client, handler)
+        info = {}
+        _ = [chunk async for chunk in client.stream_llm([{"role": "user", "content": "q"}], info=info)]
+        await client.close()
+        return info
+
+    assert asyncio.run(run())["finish_reason"] == "length"

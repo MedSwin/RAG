@@ -15,6 +15,9 @@ from app.services.prompts.structured import JSON_SCHEMA_SYSTEM, schema_instructi
 logger = logging.getLogger(__name__)
 
 MEDSWIN_MODEL_ID = "MedSwin/MedSwin-DaRE-TIES-KD-0.7"
+# A hosted generation waits at most this long for a provider cooldown. A longer cooldown fails the
+# answer at once, so the chat slot is freed and the orchestrator abstains (REL-01).
+GENERATION_MAX_COOLDOWN_WAIT_S = 30.0
 
 
 def _generation_backend() -> str:
@@ -624,6 +627,7 @@ class LLMClient:
                 json=payload,
                 headers=headers,
                 replay_safe=False,
+                max_cooldown_wait_s=GENERATION_MAX_COOLDOWN_WAIT_S,
             )
             response_format_dropped = False
             if getattr(response, "status_code", None) == 400 and "response_format" in payload:
@@ -641,6 +645,7 @@ class LLMClient:
                     json=payload,
                     headers=headers,
                     replay_safe=False,
+                    max_cooldown_wait_s=GENERATION_MAX_COOLDOWN_WAIT_S,
                 )
             response.raise_for_status()
             data = response.json()
@@ -681,6 +686,7 @@ class LLMClient:
                     json=payload,
                     headers=headers,
                     replay_safe=False,
+                    max_cooldown_wait_s=GENERATION_MAX_COOLDOWN_WAIT_S,
                 )
                 response.raise_for_status()
                 data = response.json()
@@ -798,8 +804,10 @@ class LLMClient:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         request_id: Optional[str] = None,
+        info: Optional[Dict[str, Any]] = None,
     ) -> AsyncIterator[str]:
-        """Yield completion text as the gateway writes it. Callers must not show unchecked text."""
+        """Yield completion text as the gateway writes it. Callers must not show unchecked text.
+        info, when given, receives finish_reason (e.g. "length" at the output cap) and response_format_dropped."""
         if temperature is None:
             temperature = settings.GENERATION_TEMPERATURE
         payload = self._chat_payload(messages, json_schema, temperature, max_tokens)
@@ -811,19 +819,21 @@ class LLMClient:
                 await asyncio.sleep(1.5)
                 async with self.client.stream("POST", self.base_url, json=payload, headers=headers) as retry:
                     retry.raise_for_status()
-                    async for chunk in _iter_sse_text(retry):
+                    async for chunk in _iter_sse_text(retry, info):
                         yield chunk
                 return
             if response.status_code == 400 and "response_format" in payload:
                 await response.aread()
                 payload.pop("response_format", None)
+                if info is not None:
+                    info["response_format_dropped"] = True
                 async with self.client.stream("POST", self.base_url, json=payload, headers=headers) as retry:
                     retry.raise_for_status()
-                    async for chunk in _iter_sse_text(retry):
+                    async for chunk in _iter_sse_text(retry, info):
                         yield chunk
                 return
             response.raise_for_status()
-            async for chunk in _iter_sse_text(response):
+            async for chunk in _iter_sse_text(response, info):
                 yield chunk
 
     async def close(self):
@@ -847,7 +857,7 @@ def _delta_text(delta: Any) -> str:
     return ""
 
 
-async def _iter_sse_text(response: httpx.Response):
+async def _iter_sse_text(response: httpx.Response, info: Optional[Dict[str, Any]] = None):
     async for line in response.aiter_lines():
         if not line.startswith("data:"):
             continue
@@ -859,6 +869,8 @@ async def _iter_sse_text(response: httpx.Response):
         except json.JSONDecodeError:
             continue
         choice = ((data.get("choices") or [{}])[0]) if isinstance(data, dict) else {}
+        if info is not None and choice.get("finish_reason"):
+            info["finish_reason"] = choice["finish_reason"]
         text = _delta_text(choice.get("delta") or {})
         if not text and isinstance(choice.get("message"), dict):
             message_content = choice["message"].get("content")

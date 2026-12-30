@@ -19,19 +19,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.versioning import CONTRACT_VERSION
 from app.api.admission import caller_quota, chat_pool
 from app.api.chat_runs import RunIdInUse, cancel_run, discard_run, follow, get_run, start_run
-from app.api.errors import documented
-from app.api.tenant import bind_org, bind_tenant, fhir_id, require_operator
+from app.api.errors import documented, problem
+from app.api.tenant import bind_org, bind_tenant, fhir_id, require_operator, subject_identity
 from app.core import progress, telemetry
 from app.core.config import settings
 from app.medswin.audit import audit_event
 from app.medswin.basis import build_basis
 from app.medswin.trace_export import export_trace
 from app.medswin.naive import NaiveRAGOrchestrator
-from app.medswin.orchestrator import MedSwinOrchestrator
+from app.medswin.orchestrator import TRACE_WRITE_TIMEOUT_S, MedSwinOrchestrator, apply_medication_rules
+from app.repositories.chunks import ChunkRepository
 from app.repositories.sessions import SessionRepository
 from app.repositories.traces import TraceRepository
 from app.schemas import (
     AnswerArtifact,
+    AuditTrace,
     ChatResponse,
     EvidenceBundle,
     PipelineId,
@@ -198,6 +200,61 @@ _BUSY = documented(
     headers={"Retry-After": {"schema": {"type": "integer"}, "description": "Seconds to wait"}},
 )
 
+_FAILED_TURN_TEXT = "The evidence check failed before a decision was recorded."
+
+
+async def _record_failed_turn(
+    pipeline: PipelineId, request: PipelineChatRequest, exc: BaseException
+) -> tuple[str, Optional[Dict[str, Any]], str, Dict[str, bool]]:
+    """Run the fixed medication rules and store an audit trace for a turn that raised before it returned.
+
+    Returns the trace id, the medication safety record (None when the rules could not run), the answer
+    text (with any alert leading it) and the degraded flags. Each step is best effort: a failure is
+    flagged, and the caller still gets a response (API-01, API-02).
+    """
+    trace_id = str(uuid4())
+    degraded: Dict[str, bool] = {"error": True}
+    answer = _FAILED_TURN_TEXT
+    trace = AuditTrace(
+        trace_id=trace_id,
+        session_id=request.session_id or str(uuid4()),
+        user_id=request.user_id,
+        org_id=request.org_id,
+        query=request.query,
+        patient_id=request.patient_id,
+        pipeline=pipeline,
+        final_answer=_FAILED_TURN_TEXT,
+        error_type=type(exc).__name__,
+        completed_at=datetime.utcnow(),
+        degraded_mode=degraded,
+    )
+    medication_safety: Optional[Dict[str, Any]] = None
+    try:
+        answer, _check = await apply_medication_rules(
+            ChunkRepository(),
+            request.query,
+            _FAILED_TURN_TEXT,
+            request.patient_id,
+            request.org_id,
+            trace,
+            degraded,
+            check_text=request.query,
+        )
+        medication_safety = trace.medication_safety
+    except Exception as check_exc:  # noqa: BLE001
+        logger.warning("Medication rules failed after a failed turn: %s", type(check_exc).__name__)
+        degraded["medication_rules"] = True
+    trace.final_answer = answer
+    trace.degraded_mode = degraded
+    trace.release = telemetry.release_stamp()
+    try:
+        await asyncio.wait_for(TraceRepository().create(trace, request.org_id), TRACE_WRITE_TIMEOUT_S)
+    except Exception as store_exc:  # noqa: BLE001
+        logger.error("Trace for a failed turn was not stored: %s", type(store_exc).__name__)
+        degraded["trace"] = True
+    return trace_id, medication_safety, answer, degraded
+
+
 @router.post("/{pipeline}/chat", response_model=ChatResponse, responses=_BUSY)
 async def pipeline_chat(pipeline: PipelineId, request: PipelineChatRequest, http_request: Request):
     request = await _bound_patient_chat(http_request, request)
@@ -209,15 +266,26 @@ async def pipeline_chat(pipeline: PipelineId, request: PipelineChatRequest, http
         raise
     except Exception as exc:  # noqa: BLE001
         logger.error("%s pipeline failed: %s", pipeline.value, exc, exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"{pipeline.value} pipeline failed",
-        ) from exc
+        # The status stays 500. The body still carries the medication alert and the stored trace id.
+        trace_id, medication_safety, _answer, _degraded = await _record_failed_turn(pipeline, request, exc)
+        return problem(
+            http_request,
+            500,
+            f"{pipeline.value} pipeline failed",
+            medication_safety=medication_safety,
+            trace_id=trace_id,
+        )
 
 
 _KEEP_ALIVE_S = 15.0
 # The event loop keeps only weak references to tasks, so running streams are held here.
 _stream_tasks: Set[asyncio.Task] = set()
+
+
+def _run_fingerprint(request: "PipelineChatRequest") -> str:
+    """Digest of what the run answers, so a reused run_id cannot replay another question's answer."""
+    payload = {"query": request.query, "constraints": request.constraint_dict()}
+    return sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def _sse(event: str, data: str) -> str:
@@ -231,7 +299,18 @@ async def _stream_chat(pipeline: PipelineId, request: PipelineChatRequest) -> As
     before the first event is read. A numbered run keeps the worker after the caller leaves.
     """
     try:
-        run = start_run(request.run_id, request.user_id, request.org_id, pipeline.value, request.patient_id) if request.run_id else None
+        run = (
+            start_run(
+                request.run_id,
+                request.user_id,
+                request.org_id,
+                pipeline.value,
+                request.patient_id,
+                fingerprint=_run_fingerprint(request),
+            )
+            if request.run_id
+            else None
+        )
     except RunIdInUse as exc:
         raise HTTPException(status_code=409, detail="That run_id is already in use. Send a new one.") from exc
     if run and run.task:
@@ -368,9 +447,16 @@ async def pipeline_chat_cancel(pipeline: PipelineId, run_id: str, request: RunCa
     return {"cancelled": True, "run_id": run_id}
 
 
-def _failed_compare_arm(pipeline: PipelineId, exc: BaseException) -> ChatResponse:
+def _failed_compare_arm(
+    pipeline: PipelineId,
+    exc: BaseException,
+    *,
+    trace_id: Optional[str] = None,
+    medication_safety: Optional[Dict[str, Any]] = None,
+    answer: str = _FAILED_TURN_TEXT,
+    degraded: Optional[Dict[str, bool]] = None,
+) -> ChatResponse:
     reason = f"{pipeline.value} pipeline failed: {type(exc).__name__}"
-    answer = "The evidence check failed before a decision was recorded."
     decision = PolicyDecision(
         passed=False,
         action=PolicyAction.INSUFFICIENT_EVIDENCE,
@@ -389,11 +475,25 @@ def _failed_compare_arm(pipeline: PipelineId, exc: BaseException) -> ChatRespons
             policy_decision=decision,
         ),
         safety_notes=type(exc).__name__,
-        trace_id=str(uuid4()),
-        degraded_mode={"error": True},
+        trace_id=trace_id or str(uuid4()),
+        medication_safety=medication_safety,
+        degraded_mode=degraded if degraded is not None else {"error": True},
         uncertainty_level="high",
         policy_decision=decision,
         pipeline=pipeline,
+    )
+
+
+async def _recorded_failed_compare_arm(pipeline: PipelineId, exc: BaseException, request: Any) -> ChatResponse:
+    """A failed compare arm that still carries its medication alerts and a stored trace (API-01)."""
+    trace_id, medication_safety, answer, degraded = await _record_failed_turn(pipeline, request, exc)
+    return _failed_compare_arm(
+        pipeline,
+        exc,
+        trace_id=trace_id,
+        medication_safety=medication_safety,
+        answer=answer,
+        degraded=degraded,
     )
 
 
@@ -423,7 +523,7 @@ async def _compare_arms(ordered: List[PipelineId], request: Any) -> Dict[str, Ch
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("%s pipeline failed during compare: %s", pipeline.value, exc, exc_info=True)
-            response = _failed_compare_arm(pipeline, exc)
+            response = await _recorded_failed_compare_arm(pipeline, exc, request)
         response.timing_ms.setdefault("compare_wall", (time.perf_counter() - started) * 1000.0)
         results[pipeline.value] = response
     return results
@@ -468,10 +568,10 @@ async def pipelines_ready():
 
 @router.get("/traces/{trace_id}")
 async def pipeline_trace(trace_id: str, org_id: str, http_request: Request, include_details: bool = False):
-    token_user = fhir_id(str(getattr(http_request.state, "user_id", "") or ""))
+    token_user = subject_identity(str(getattr(http_request.state, "user_id", "") or ""))
     org_id = bind_org(http_request, org_id)
     trace = await TraceRepository().get_by_id(trace_id, org_id)
-    owner = fhir_id(str((trace or {}).get("user_id") or ""))
+    owner = subject_identity(str((trace or {}).get("user_id") or ""))
     if not trace or (token_user and owner != token_user):
         raise HTTPException(status_code=404, detail="Trace not found")
     return redacted_trace_summary(trace, include_policy_details=include_details)
@@ -480,10 +580,10 @@ async def pipeline_trace(trace_id: str, org_id: str, http_request: Request, incl
 @router.get("/traces/{trace_id}/audit-event")
 async def pipeline_audit_event(trace_id: str, org_id: str, http_request: Request):
     """The trace as a FHIR AuditEvent: who, when, which model and release, what was decided."""
-    token_user = fhir_id(str(getattr(http_request.state, "user_id", "") or ""))
+    token_user = subject_identity(str(getattr(http_request.state, "user_id", "") or ""))
     org_id = bind_org(http_request, org_id)
     trace = await TraceRepository().get_by_id(trace_id, org_id)
-    owner = fhir_id(str((trace or {}).get("user_id") or ""))
+    owner = subject_identity(str((trace or {}).get("user_id") or ""))
     if not trace or (token_user and owner != token_user):
         raise HTTPException(status_code=404, detail="Trace not found")
     return audit_event(trace)
@@ -520,10 +620,10 @@ async def pipeline_trace_export(trace_id: str, org_id: str, http_request: Reques
 
 @router.get("/sessions/{session_id}")
 async def pipeline_session(session_id: str, org_id: str, http_request: Request):
-    token_user = fhir_id(str(getattr(http_request.state, "user_id", "") or ""))
+    token_user = subject_identity(str(getattr(http_request.state, "user_id", "") or ""))
     org_id = bind_org(http_request, org_id)
     session = await SessionRepository().get_by_id(session_id, org_id)
-    owner = fhir_id(str((session or {}).get("user_id") or ""))
+    owner = subject_identity(str((session or {}).get("user_id") or ""))
     if not session or (token_user and owner != token_user):
         raise HTTPException(status_code=404, detail="Session not found")
     return {

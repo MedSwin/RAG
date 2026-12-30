@@ -488,11 +488,13 @@ def test_weak_provenance_retrieves_again_before_the_last_loop():
         selected_passages=passages,
     )
 
+    # ADR 0008 (approved by the owner, 2026-12-31): the weak-provenance passage is dropped from the
+    # usable set rather than vetoing the answer, so the guideline facet is judged on what remains.
     assert early.passed is False
     assert early.action_taken == "retrieve_more"
-    assert "source identity" in early.policy_decision.reason
+    assert "source identity" not in early.policy_decision.reason
     assert late.action_taken == "insufficient_evidence"
-    assert "source identity" in late.policy_decision.reason
+    assert "source identity" not in late.policy_decision.reason
 
 
 def test_source_counts_do_not_accept_or_reject(monkeypatch):

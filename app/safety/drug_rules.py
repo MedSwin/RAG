@@ -96,6 +96,17 @@ ALIASES: Dict[str, str] = {
     "cordarone": "amiodarone",
     "solone": "prednisolone",
     "voltaren": "diclofenac",
+    # PAR-04: abbreviations and brands whose generic is in the rule table. "asa" is read only where
+    # _asa_is_drug accepts it, so "ASA class II" (anaesthetic grading) is not aspirin.
+    "asa": "aspirin",
+    "ultram": "tramadol",
+    "mobic": "meloxicam",
+    "celebrex": "celecoxib",
+    "norvasc": "amlodipine",
+    "tritace": "ramipril",
+    "zestril": "lisinopril",
+    "aldactone": "spironolactone",
+    "cipro": "ciprofloxacin",
 }
 
 CLASSES: Dict[str, FrozenSet[str]] = {
@@ -422,12 +433,41 @@ def _all_names() -> List[str]:
 
 _NAMES = _all_names()
 _NAME_PATTERN = re.compile(
-    r"(?<![a-z0-9])(" + "|".join(re.escape(name) for name in _NAMES) + r")(?![a-z0-9])"
+    r"(?<![a-z0-9])(" + "|".join(re.escape(name) for name in _NAMES if name != "asa") + r")(?![a-z0-9])"
 )
+# "ASA" is read as aspirin in a medicine line, but "ASA class II" and "ASA 3" are anaesthetic grades.
+_ASA_TOKEN = re.compile(r"(?<![a-z0-9])asa(?![a-z0-9])")
+_ASA_GRADE = re.compile(
+    r"\s*(?:(?i:class|grade|status|physical)\b|(?i:[IVX]{1,4})\b|[1-6]\b(?!\s*(?i:mg|g|mcg|tabs?|tablets?|dai\w*|daily|bd|od|nocte|mane|tds)))"
+)
+_ASA_DOSE = re.compile(r"\s*\d")
+
+
+def _asa_is_drug(raw: str, lowered: str, start: int, end: int, skip_negated: bool) -> bool:
+    """Whether the "asa" at ``start`` is aspirin. Capitals or a dose in a medicine line; any case in an allergy."""
+    if _ASA_GRADE.match(raw, end):
+        return False
+    if not skip_negated or raw[start:end] == "ASA":
+        return True
+    return bool(_ASA_DOSE.match(lowered, end))
+
+
 _NEGATION = re.compile(
     r"\b(no|not|never|stop|stopped|stopping|cease|ceased|discontinue|discontinued|held|hold|avoid|avoided|"
     r"without|allergy|allergic|allergies|intolerant|intolerance|declined|instead of|rather than|switch from|"
     r"switching from|switched from|contraindicated)\b[^.;\n]{0,40}$"
+)
+# "but", "however", "although", "whereas" end a negation: "not on warfarin but takes aspirin" keeps aspirin.
+# A break followed by a proposal ("avoid simvastatin but start atorvastatin") keeps the negation.
+_NEGATION_BREAK = re.compile(r"\b(?:but|however|although|whereas)\b")
+_PROPOSAL_AFTER = re.compile(
+    r"\s*(?:(?:now|also|will|should|can|may|to)\s+)*(?:start|starting|begin|commence|initiate|give|prescribe|consider|add|use|switch)\b"
+)
+_FAMILY_HEAD = re.compile(r"\b(?:family history|fhx)\b[^.;,\n]*$", re.IGNORECASE)
+# "rash with X", "angioedema from X", "severe reaction to X", "adverse reaction: X": X is the reaction's drug.
+_REACTION_STEM = (
+    r"\b(?:(?:severe|adverse|serious)\s+reaction\s+(?:to|with)|(?:severe|adverse|serious)\s+reaction\s*:"
+    r"|(?:angioedema|hives|rash|urticaria)\s+(?:from|with|after|to))\s+"
 )
 # The forms added to the plain "Allergies: ..." line take only the allergen list, never the rest of the
 # clause. "anaphylaxis to latex, phenelzine" is ambiguous, so phenelzine is warned on as an allergen and
@@ -502,6 +542,8 @@ def _stopped_recently(window: str, today: date) -> bool:
 
 # "penicillin allergy", "amoxicillin-intolerant": the drug is what the patient reacts to, not one being taken.
 _REACTION_VERB = r"\s+(?:causes|caused)\s+(?:(?:her|his|their)\s+)?(?:anaphylaxis|angio-?o?edema)\b(?!\s+in\b)"
+# "Penicillin: anaphylaxis", "sulfa: rash": the drug before the colon is the reaction's drug (allergy side only).
+_REACTION_WORD = r"(?:anaphyla\w*|angio-?oedema|angioedema|hives|rash|urticaria)\b"
 _ALLERGEN_AFTER = re.compile(rf"^(?:[\s-]+(?:allerg|intoleran|hypersensitivity|anaphylaxis)|{_REACTION_VERB})")
 # "doxycycline in place of amoxicillin": the replaced drug is not proposed. It may still be a current drug.
 _REPLACED = re.compile(r"\b(?:in place of|alternatives? to|substitutes? for|replacement for|replac(?:e|es|ing))\s+(?:an?\s+|the\s+|oral\s+)?$")
@@ -531,29 +573,45 @@ def find_drugs(
     with the negated ones, and ``proposing`` also skips a drug being replaced.
     """
     lowered = str(text or "").lower().replace("’", "'")
+    raw = str(text or "").replace("’", "'")
+    if len(raw) != len(lowered):  # lower() changed the length: no capitals to read
+        raw = lowered
     today = today or date.today()
     found: List[str] = []
     # Only up to the first comma: what follows it may be a current drug.
     excepted = [
         (hit.start(1), hit.start(1) + len(hit.group(1).split(",")[0])) for hit in _ALLERGY_EXCEPT.finditer(lowered)
     ]
-    for match in _NAME_PATTERN.finditer(lowered):
+    hits = [(match.start(), match.end(), match.group(1)) for match in _NAME_PATTERN.finditer(lowered)]
+    hits += [
+        (match.start(), match.end(), "asa")
+        for match in _ASA_TOKEN.finditer(lowered)
+        if _asa_is_drug(raw, lowered, match.start(), match.end(), skip_negated)
+    ]
+    for start, end, word in sorted(hits):
         if skip_negated and (
-            _ALLERGEN_AFTER.match(lowered[match.end():match.end() + 60])
-            or any(start <= match.start() < end for start, end in excepted)
+            _ALLERGEN_AFTER.match(lowered[end:end + 60])
+            or any(low <= start < high for low, high in excepted)
         ):
             continue
-        if proposing and _REPLACED.search(lowered[max(0, match.start() - 40):match.start()]):
+        if proposing and _REPLACED.search(lowered[max(0, start - 40):start]):
             continue
         if skip_negated:
-            clause_start = max(lowered.rfind(".", 0, match.start()), lowered.rfind(";", 0, match.start()), lowered.rfind("\n", 0, match.start()))
-            head = _NOT_A_NEGATION.sub(" ", lowered[clause_start + 1: match.start()])
-            window = head + " " + lowered[match.end():match.end() + 60]
+            clause_start = max(lowered.rfind(".", 0, start), lowered.rfind(";", 0, start), lowered.rfind("\n", 0, start))
+            clause = lowered[clause_start + 1: start]
+            cut = 0
+            for brk in _NEGATION_BREAK.finditer(clause):
+                if not _PROPOSAL_AFTER.match(clause[brk.end():]):
+                    cut = brk.end()
+            head = _NOT_A_NEGATION.sub(" ", clause[cut:])
+            window = head + " " + lowered[end:end + 60]
+            if _RELATIVE_MEDICINE.search(head) or _FAMILY_HEAD.search(head):
+                continue
             if (_NEGATION.search(head) or _REACTION_TO.search(head) or _NOT_TAKING.search(head)) and not (_STOP_WORDS.search(head) and _stopped_recently(window, today)):
                 continue
-            if _STOPPED_AFTER.match(lowered[match.end():match.end() + 60]) and not _stopped_recently(window, today):
+            if _STOPPED_AFTER.match(lowered[end:end + 60]) and not _stopped_recently(window, today):
                 continue
-        name = canonical(match.group(1))
+        name = canonical(word)
         if not structured and name in _BARE_ELEMENTS:
             continue
         if name not in found:
@@ -626,11 +684,34 @@ def allergy_classes(allergies: Iterable[str]) -> List[Tuple[str, str]]:
     return list(dict.fromkeys(out))
 
 
+def _allergy_phrase(text: str) -> str:
+    """The allergen phrase up to any treatment cue or contrast: "penicillin but tolerated cefazolin" is "penicillin"."""
+    head = _ALLERGY_STOP.split(_TREATMENT_CUE.split(str(text or ""))[0])[0]
+    return head.strip().rstrip(",/&").strip()
+
+
+def _tolerance_cut(text: str) -> str:
+    """A recorded allergy text cut at "but" or "tolerated". Other wording is kept as it was given."""
+    return _TOLERANCE_STOP.split(str(text or ""))[0]
+
+
+def _names_drug(phrase: str, drug: str) -> bool:
+    """Whether ``drug`` appears as a whole word in an allergy phrase, whether or not the rule table knows it."""
+    if drug in _BARE_ELEMENTS:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(drug)}(?![a-z0-9])", phrase) is not None
+
+
 def check_allergies(allergies: Iterable[str], drugs: Iterable[str]) -> List[MedicationAlert]:
-    """Flag a drug that belongs to the same class as a recorded allergen."""
+    """Flag a drug that belongs to the same class as a recorded allergen, or is itself a recorded allergen."""
     alerts: List[MedicationAlert] = []
     seen = set()
+    # PAR-16: text after "but" or "tolerated" is not an allergen, here as in chart_allergies.
+    allergies = [_tolerance_cut(raw) for raw in allergies]
     pairs = allergy_classes(allergies)
+    # PAR-14: any drug the allergy text names is an allergen, whatever its class. The name can be outside the table.
+    phrases = [" ".join(str(raw or "").lower().split()) for raw in allergies]
+    named = {name for phrase in phrases for name in find_drugs(phrase, skip_negated=False)}
     for drug in (canonical(item) for item in drugs if item):
         for allergen, klass in pairs:
             if drug in ALLERGY_CLASSES.get(klass, frozenset()) or drug == allergen:
@@ -649,6 +730,19 @@ def check_allergies(allergies: Iterable[str], drugs: Iterable[str]) -> List[Medi
                         source="Recorded allergy, same drug class",
                     )
                 )
+        if (drug in named or any(_names_drug(phrase, drug) for phrase in phrases)) and (drug, drug) not in seen:
+            seen.add((drug, drug))
+            alerts.append(
+                MedicationAlert(
+                    kind="allergy",
+                    rule_id="allergy-same_drug",
+                    tier="contraindicated",
+                    indicator="critical",
+                    drugs=(drug, drug),
+                    label=f"{drug} is the recorded {drug} allergy",
+                    source="Recorded allergy, same drug",
+                )
+            )
     return alerts
 
 
@@ -666,9 +760,17 @@ _ALLERGEN_LIST = rf"{_ITEM}(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?(?
 _ALLERGY_REACTION = re.compile(rf"{_REACTION}{_QUALIFIERS}({_ALLERGEN_LIST})", re.IGNORECASE)
 # "penicillin allergy", "penicillin-allergic".
 _ALLERGEN_FIRST = re.compile(
-    rf"(?<![a-z0-9])({_ALLERGENS})(?:[\s-]+(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|hypersensitivity|anaphylaxis)\b|{_REACTION_VERB})",
+    rf"(?<![a-z0-9])({_ALLERGENS})(?:[\s-]+(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|hypersensitivity|anaphylaxis)\b"
+    rf"|\s*[:\-]\s*{_REACTION_WORD}|{_REACTION_VERB})",
     re.IGNORECASE,
 )
+# PAR-15: "severe reaction to sulfa drugs", "angioedema from lisinopril", "adverse reaction: penicillin (rash)".
+# Only a known drug or allergen class word is read after the phrase, so "rash care" records nothing.
+_KNOWN_ALLERGEN_LIST = rf"(?:{_ALLERGENS})\b(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?(?:{_ALLERGENS})\b)*"
+_REACTION_ALLERGY = re.compile(rf"{_REACTION_STEM}{_QUALIFIERS}({_KNOWN_ALLERGEN_LIST})", re.IGNORECASE)
+# PAR-16: an allergy phrase ends at a contrast or a tolerance: "penicillin but tolerated cefazolin".
+_ALLERGY_STOP = re.compile(r"\s*\b(?:but|however|although|tolerat\w*|except)\b", re.IGNORECASE)
+_TOLERANCE_STOP = re.compile(r"\s*\b(?:but|however|although|tolerat\w*)\b", re.IGNORECASE)
 # "NKDA except penicillin", "Allergies: none apart from sulfa": the exception is an allergy.
 _ALLERGY_EXCEPT = re.compile(
     r"(?:\bnkda\b|\bno\s+known(?:\s+drug)?\s+allerg(?:y|ies)\b|\ballerg(?:y|ies)\s*[:\-]\s*(?:nil|none)\b)"
@@ -690,6 +792,13 @@ KIN = (
     r"(?:mother|father|mum|mom|dad|maternal|paternal|sister|brother|sibling|parent|son|daughter"
     r"|grandmother|grandfather|aunt|uncle|wife|husband|partner|spouse|cousin|nephew|niece"
     r"|flatmate|roommate|friend|twin(?!\s+(?:pregnancy|gestation)))"
+)
+# A relative's medicine is not the patient's: "Mother takes warfarin", "Her father reacted to penicillin".
+# Only a relative who is the subject of the verb; "lives with her partner and takes warfarin" keeps warfarin.
+_RELATIVE_MEDICINE = re.compile(
+    rf"\b{KIN}(?:'s)?\s+(?:(?:has|had|have|is|was|are|were|takes?|taking|uses?|using|on|reacted|to|with|a|an|history|of|hx|"
+    r"use|usage|currently|now|still|been|being|given|prescribed|recently)\s+){0,6}$",
+    re.IGNORECASE,
 )
 _RELATIVE_ALLERGY = re.compile(
     rf"\b(?:family history|fhx)\b|\b{KIN}(?:'s)?\s*:?\s+(?:(?:has|had|with|is)\s+)?(?:an?\s+)?$",
@@ -722,11 +831,11 @@ def chart_allergies(text: str) -> List[str]:
     """Read allergy phrases from chart or question text ("Allergies: penicillin", "penicillin allergy")."""
     source = str(text or "")
     found: List[str] = []
-    for pattern in (_ALLERGY_LINE, _ALLERGY_REACTION, _ALLERGEN_FIRST, _ALLERGY_EXCEPT):
+    for pattern in (_ALLERGY_LINE, _ALLERGY_REACTION, _ALLERGEN_FIRST, _ALLERGY_EXCEPT, _REACTION_ALLERGY):
         for match in pattern.finditer(source):
             if _not_the_patients_allergy(source, match):
                 continue
-            phrase = _TREATMENT_CUE.split(match.group(1))[0].strip()
+            phrase = _allergy_phrase(match.group(1))
             allergen = re.match(rf"(?i)(?:{_ALLERGENS})", phrase)
             if allergen and _RULED_OUT_AFTER.match(phrase[allergen.end():]):
                 continue

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from app.safety.patient_text import PublicText
+from app.safety.patient_text import PublicText, is_patient_linked
 from app.api.admission import caller_quota
 from app.api.errors import documented
 from app.api.tenant import bind_body_org, bind_org, require_operator
@@ -150,7 +150,7 @@ async def _search(request: QueryRequest) -> RetrievalResponse:
         if request.use_reranking and reranker_client and candidates:
             results = await reranker_client.rerank(
                 request.query,
-                [candidate.text if candidate.source_type == SourceType.EMR else PublicText(candidate.text) for candidate in candidates],
+                [candidate.text if is_patient_linked(candidate.source_type, candidate.patient_id) else PublicText(candidate.text) for candidate in candidates],
                 return_logits=True,
             )
             scored: List[CandidatePassage] = []

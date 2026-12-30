@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.admission import caller_quota, chat_pool
 from app.api.errors import documented
-from app.api.tenant import bind_tenant, fhir_id
+from app.api.tenant import bind_tenant, fhir_id, subject_identity
 from app.core import telemetry
 from app.medswin.cds import SERVICE_ID, cards_from_chat, discovery, feedback_documents, missing_question_card
 from app.safety.cards import MEDICATION_SERVICES, cards_from_check, check_order_hook
@@ -132,10 +132,10 @@ def _cds_caller(request: Request, body: CdsRequest) -> tuple[str, str]:
         token_org = str(getattr(request.state, "org_id", "") or "").strip()
         return bind_tenant(
             request,
-            fhir_id(body.context.userId or token_user),
+            body.context.userId or token_user,
             (body.context.orgId or token_org).strip(),
         )
-    user_id = fhir_id(body.context.userId or "") or "cds-client"
+    user_id = subject_identity(body.context.userId or "") or "cds-client"
     org_id = (body.context.orgId or "cds").strip() or "cds"
     return user_id, org_id
 
@@ -220,9 +220,9 @@ async def cds_feedback(
     user_id, org_id = bind_tenant(request, token_user, token_org)
     for item in body.feedback:
         trace = await lookup(item.card)
-        owner = fhir_id(str((trace or {}).get("user_id") or ""))
+        owner = subject_identity(str((trace or {}).get("user_id") or ""))
         owner_org = str((trace or {}).get("org_id") or "")
-        if not trace or owner != fhir_id(user_id) or owner_org != org_id:
+        if not trace or owner != subject_identity(user_id) or owner_org != org_id:
             raise HTTPException(status_code=403, detail="The card does not belong to this caller")
     recorded_at = datetime.now(timezone.utc).isoformat()
     documents = feedback_documents(

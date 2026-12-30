@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from app.safety.drug_rules import (
     RULES,
     chart_allergies,
@@ -131,3 +133,174 @@ def test_a_drug_stopped_within_thirty_days_is_still_current_because_its_interact
     # An allergy or a refusal is never "current", however recent.
     assert not find_drugs("Allergic to phenelzine, reaction last week.", today=today)
     assert check_interactions(find_drugs("Phenelzine was stopped 10 days ago.", today=today), ["sertraline"])
+
+
+# --- Parsing defects PAR-01, 04, 14, 15, 16, 17, 18 (audit parsing.md) ----------------------------
+
+
+def _alerts(current, proposed, allergies):
+    return check_medications(current, proposed, allergies).alerts
+
+
+def test_a_recorded_allergen_that_names_a_drug_alerts_on_that_same_drug_whatever_its_class():
+    # PAR-14 (and the allergen half of PAR-06): the drug is outside the nine allergy class tables.
+    for chart, drug in (
+        ("Allergy: phenelzine.", "phenelzine"),
+        ("Allergy: warfarin.", "warfarin"),
+        ("Allergies: carbamazepine.", "carbamazepine"),
+        ("Allergy: lamotrigine.", "lamotrigine"),
+        ("Allergy: sertraline.", "sertraline"),
+        ("Anaphylaxis to latex, phenelzine.", "phenelzine"),
+    ):
+        alerts = _alerts([], [drug], chart_allergies(chart))
+        assert alerts and alerts[0].indicator == "critical", chart
+        assert alerts[0].drugs == (drug, drug), chart
+
+
+def test_a_same_drug_allergy_is_not_raised_by_a_denial_or_a_none_entry():
+    assert not _alerts([], ["warfarin"], chart_allergies("Not allergic to warfarin."))
+    assert not _alerts([], ["penicillin"], chart_allergies("Allergies: none except sulfa"))
+    assert not _alerts([], ["warfarin"], chart_allergies("No known drug allergies."))
+    assert not _alerts([], ["sertraline"], chart_allergies("Penicillin allergy."))
+
+
+def test_an_allergen_that_is_tolerated_does_not_alert():
+    # PAR-16: the allergen phrase stops at "but"; cefazolin is tolerated, not allergic.
+    allergies = chart_allergies("Allergic to penicillin but tolerated cefazolin.")
+    assert allergies == ["penicillin"]
+    assert not _alerts([], ["cefazolin"], allergies)
+    # The penicillin allergy itself still alerts on amoxicillin.
+    assert _alerts([], ["amoxicillin"], allergies)
+    assert not _alerts([], ["cefazolin"], chart_allergies("Allergic to penicillin, tolerated cefazolin."))
+
+
+def test_a_drug_named_after_but_in_a_negated_clause_is_current():
+    # PAR-17: the negation scope ends at "but".
+    assert find_drugs("She is not on warfarin but takes aspirin.") == ["aspirin"]
+    assert find_drugs("Not on warfarin, however takes aspirin.") == ["aspirin"]
+    assert find_drugs("Stopped warfarin although still takes aspirin.") == ["aspirin"]
+    assert check_interactions(find_drugs("She is not on warfarin but takes aspirin."), ["sertraline"])[0].rule_id == "onc13k-06"
+    # Negation that continues into a proposal stays a negation.
+    assert find_drugs("Avoid simvastatin but start atorvastatin.") == []
+    assert find_drugs("Not on warfarin; takes aspirin.") == ["aspirin"]
+    assert find_drugs("Do not stop warfarin.") == ["warfarin"]
+
+
+def test_a_denied_allergy_list_is_not_turned_into_current_medicines():
+    # PAR-01: "Not allergic to penicillin, phenelzine." does not say the patient takes phenelzine.
+    # It stays out of the current list and records no allergy. "taking phenelzine" remains the way to say it.
+    assert find_drugs("Not allergic to penicillin, phenelzine.") == []
+    assert chart_allergies("Not allergic to penicillin, phenelzine.") == []
+    assert find_drugs("Not allergic to penicillin, taking phenelzine.") == ["phenelzine"]
+
+
+@pytest.mark.parametrize(
+    "chart, proposed",
+    [
+        ("Penicillin: anaphylaxis.", "amoxicillin"),
+        ("Severe reaction to sulfa drugs.", "sulfamethoxazole"),
+        ("Severe reaction to penicillin and cephalexin.", "amoxicillin"),
+        ("Angioedema from lisinopril.", "ramipril"),
+        ("Previously had angioedema with ramipril.", "ramipril"),
+        ("Adverse reaction: penicillin (rash).", "amoxicillin"),
+        ("Hives after cephalexin.", "cefalexin"),
+        ("Rash with amoxicillin in 2015.", "amoxicillin"),
+    ],
+)
+def test_a_reaction_phrasing_records_the_allergy_and_alerts_on_the_drug(chart, proposed):
+    # PAR-15: "X: anaphylaxis", "severe reaction to X", "angioedema from X", "hives after X" and the like.
+    # The drug stays in the current list as it did before (no current drug is dropped by this change).
+    assert _alerts([], [proposed], chart_allergies(chart)), chart
+
+
+def test_the_reaction_guards_keep_the_existing_negative_behaviour():
+    # "Anaphylaxis: give amoxicillin never." still reads amoxicillin as a current drug, and records no allergy.
+    assert find_drugs("Anaphylaxis: give amoxicillin never.") == ["amoxicillin"]
+    assert chart_allergies("Anaphylaxis: give amoxicillin never.") == []
+    # A word before "rash" that is not a drug or class is not recorded as an allergen.
+    assert chart_allergies("Plan: rash care for the dermatology clinic.") == []
+    assert chart_allergies("Hives: none.") == []
+    # A rash with a current drug in the same clause: the drug is current, and no allergy is recorded.
+    assert find_drugs("Rash with fever, takes aspirin.") == ["aspirin"]
+    assert chart_allergies("Rash with fever, takes aspirin.") == []
+    # A relative's reaction stays out of the patient's allergies.
+    assert chart_allergies("Her father reacted to penicillin with a rash.") == []
+
+
+@pytest.mark.parametrize(
+    "text, drug",
+    [
+        ("Takes ASA 100 mg daily.", "aspirin"),
+        ("Takes Ultram daily.", "tramadol"),
+        ("Mobic 15 mg daily.", "meloxicam"),
+        ("Celebrex 200 mg daily.", "celecoxib"),
+        ("Norvasc 5 mg daily.", "amlodipine"),
+        ("Tritace 5 mg daily.", "ramipril"),
+        ("Zestril 10 mg daily.", "lisinopril"),
+        ("Aldactone 25 mg daily.", "spironolactone"),
+        ("Cipro 500 mg bd.", "ciprofloxacin"),
+    ],
+)
+def test_a_brand_or_abbreviation_is_read_as_its_generic(text, drug):
+    # PAR-04: brands and ASA whose generic is in the rule table.
+    assert find_drugs(text) == [drug], text
+
+
+@pytest.mark.parametrize(
+    "current, proposed, rule_id",
+    [
+        ("Takes Ultram daily.", "sertraline", "onc13k-03"),
+        ("Takes Zestril daily.", "potassium chloride", "onc13k-05"),
+        ("Takes Cipro 500 mg.", "calcium carbonate", "onc13k-01"),
+        ("Celebrex daily.", "sertraline", "onc13k-04"),
+        ("ASA 100 mg daily.", "sertraline", "onc13k-06"),
+    ],
+)
+def test_a_brand_in_the_chart_raises_the_same_interaction_as_its_generic(current, proposed, rule_id):
+    alerts = _alerts(find_drugs(current), [proposed], [])
+    assert rule_id in [alert.rule_id for alert in alerts], current
+
+
+def test_asa_is_not_read_from_anaesthetic_grading_or_an_ordinary_word():
+    # PAR-04: "ASA class II" is the anaesthetic grade, and "Asa" is a name.
+    assert find_drugs("Patient is ASA class II for anaesthesia.") == []
+    assert find_drugs("ASA II, for day surgery.") == []
+    assert find_drugs("ASA 3 patient, awaiting surgery.") == []
+    assert find_drugs("Asa Smith attends clinic.") == []
+    assert find_drugs("Asa has no current medicines.") == []
+
+
+def test_lasix_lanoxin_and_brilinta_are_not_added_because_their_generics_are_not_in_the_rule_table():
+    assert find_drugs("Lasix 40 mg daily.") == []
+    assert find_drugs("Lanoxin 0.25 mg daily.") == []
+    assert find_drugs("Brilinta 90 mg bd.") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Patient's brother takes sertraline.",
+        "Her brother takes sertraline.",
+        "Mother takes warfarin.",
+        "Father has a history of warfarin use.",
+        "Family history: aspirin-induced bronchospasm in sister.",
+        "Her father reacted to penicillin with a rash.",
+    ],
+)
+def test_a_relatives_medicine_or_reaction_is_not_the_patients(text):
+    # PAR-18: a relative's medicine is not a current medicine of the patient.
+    assert find_drugs(text) == [], text
+
+
+def test_a_patients_own_medicine_near_a_relative_is_still_current():
+    assert find_drugs("Patient lives with her partner and takes warfarin.") == ["warfarin"]
+    assert find_drugs("Her son takes warfarin, she takes aspirin.") == ["aspirin"]
+    assert find_drugs("Family history of MI, on warfarin.") == ["warfarin"]
+    assert find_drugs("Mother, age 72, has AF. Takes warfarin.") == ["warfarin"]
+
+
+def test_an_asa_allergy_alerts_on_aspirin_but_an_asa_grade_is_not_an_allergy_drug():
+    # PAR-04: "ASA" as an allergen is aspirin; "ASA class II" (grading) names no drug.
+    for chart in ("ASA allergy.", "Allergic to ASA.", "Allergy: ASA."):
+        assert [alert.drugs for alert in _alerts([], ["aspirin"], chart_allergies(chart))] == [("aspirin", "aspirin")], chart
+    assert not _alerts([], ["aspirin"], chart_allergies("Patient is ASA class II for anaesthesia."))

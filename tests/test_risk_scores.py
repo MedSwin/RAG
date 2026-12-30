@@ -682,3 +682,56 @@ def test_naive_states_the_score_computed_from_the_chart():
         orch.chat(query=SCORE_QUESTION, user_id="u", org_id="org", patient_id="p1")
     )
     assert "CHA2DS2-VASc" in (response.answer or "") and "4" in (response.answer or "")
+
+
+# PAR-08: "drug alert" is not an alert mental state, and a computed score must not clear a safety withhold.
+def test_drug_alert_is_not_read_as_an_alert_mental_state():
+    from app.safety.risk_scores import qsofa_from_chart
+
+    assert qsofa_from_chart("RR 24, BP 95/60. Drug alert: phenelzine + fluoxetine.") is None
+    assert qsofa_from_chart("RR 24, BP 95/60. Medication alert.") is None
+
+
+def test_alert_patient_is_still_read_as_normal_mentation():
+    from app.safety.risk_scores import qsofa_from_chart
+
+    assert qsofa_from_chart("Alert, RR 24, BP 95/60.") == 2
+    assert qsofa_from_chart("Patient is alert. RR 24, BP 95/60.") == 2
+
+
+def test_attaching_a_score_does_not_clear_a_safety_withhold():
+    from app.safety.risk_scores import attach_computed_score
+
+    withheld = "Withheld: a drug interaction needs clinician review."
+    attached = attach_computed_score(
+        {"answer": withheld, "insufficient_evidence": True},
+        "qSOFA?",
+        ["RR 24, BP 95/60, GCS 13."],
+    )
+    assert attached["insufficient_evidence"] is True
+    assert attached["answer"].startswith(withheld)
+    assert "qSOFA score computed" in attached["answer"]
+
+
+# PAR-10: BUN phrasings with "of", "is" and "(BUN)".
+@pytest.mark.parametrize(
+    "bun,score",
+    [
+        ("BUN 20 mg/dL.", 5),
+        ("BUN of 20 mg/dL.", 5),
+        ("BUN is 20 mg/dL.", 5),
+        ("(BUN) 20 mg/dL.", 5),
+        ("Blood urea nitrogen (BUN) 20 mg/dL.", 5),
+        ("BUN of 19 mg/dL.", 4),
+    ],
+)
+def test_bun_phrasings_are_read_as_bun(bun, score):
+    from app.safety.risk_scores import curb65_from_chart
+
+    assert curb65_from_chart(f"Age 80. Confused. RR 32. BP 85/50. {bun}") == score
+
+
+def test_a_number_that_is_not_bun_is_not_read_as_bun():
+    from app.safety.risk_scores import curb65_from_chart
+
+    assert curb65_from_chart("Age 80. Confused. RR 32. BP 85/50. Creatinine 20 mg/dL. Lactate 9 mg/dL.") is None

@@ -34,12 +34,16 @@ _RELATIVE_BEFORE_AGED = re.compile(rf"(?:^\W*|\b(?:from|by|with)\s+){KIN}\s*,?\s
 
 # "History from mother, age 80", "NOK mother, age 80". Not "lives with mother, age 72", which is the patient.
 _RELATIVE_BEFORE_AGE = re.compile(rf"(?:\b(?:from|by|nok|patient's)\s+|\bhx\s*:\s*){KIN}\s*,?\s*$", re.I)
+# "Mother, age 72, has AF." opens with the relative. "The mother, age 72" and "Single mother, age 28" do not.
+_RELATIVE_OPENER = re.compile(rf"^\W*{KIN}(?:'s)?\s*,", re.I)
 
 
 def _about_someone_else(text: str, start: int) -> bool:
     """True when the words at ``start`` describe a relative or another person, not the patient."""
     sentence = re.split(r"[.;!?\n](?!\d)", text[:start])[-1]
     if text[start:].lower().startswith("aged") and _RELATIVE_BEFORE_AGED.search(sentence):
+        return True
+    if _RELATIVE_OPENER.search(sentence):
         return True
     if text[start:].lower().startswith("age") and _RELATIVE_BEFORE_AGE.search(sentence):
         return True
@@ -54,7 +58,7 @@ def _age_from_chart(text: str) -> Optional[int]:
         for match in pattern.finditer(text):
             # "her 80-year-old mother": the age comes before the relative it belongs to.
             # "a 72 year old mother" and "mother of three" are the patient; "80 year old mother" is not.
-            theirs = not re.search(r"\b(?:a|an)\s+$", text[: match.start()], re.I) and re.match(
+            theirs = re.match(
                 rf"[\s-]*(?:(?:years?|yrs?)[\s-]*)?(?:old[\s-]*)?{KIN}\b(?!\s+of\b)", text[match.end():], re.I
             )
             if theirs or _about_someone_else(text, match.start()):
@@ -401,7 +405,11 @@ def curb65(
 
 _UREA = re.compile(r"\burea\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:mmol(?:/l)?|mmol/L)\b", re.I)
 # CURB-65 scores urea > 7 mmol/L. BUN mg/dL converts as urea mmol/L = BUN / 2.8.
-_BUN = re.compile(r"\b(?:bun|blood urea nitrogen)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:mg(?:/dl)?|mg/dL)\b", re.I)
+_BUN = re.compile(
+    r"(?:\b(?:bun|blood urea nitrogen)(?:\s*\(\s*bun\s*\))?|\(\s*bun\s*\))\s*(?:[:=]|\bof\b|\bis\b)?\s*"
+    r"(\d+(?:\.\d+)?)\s*(?:mg(?:/dl)?|mg/dL)",
+    re.I,
+)
 _RR = re.compile(r"\b(?:respiratory rate|resp(?:iratory)?\.?\s*rate|rr)\s*[:=]?\s*(\d{1,2})\b", re.I)
 _BP = re.compile(r"\b(?:blood pressure|bp)\s*[:=]?\s*(\d{2,3})\s*/\s*(\d{2,3})\b", re.I)
 
@@ -470,7 +478,9 @@ def _altered_mentation_from_chart(text: str) -> Optional[bool]:
         ),
         re.compile(
             r"\b(?:no|without|denies)\s+(?:altered mentation|altered mental status|new confusion|confusion)\b"
-            r"|\balert and orient|\bnot confused\b|\balert\b",
+            r"|\balert and orient|\bnot confused\b"
+            r"|\b(?:patient|pt|is|was|remains|remained|still|now|fully|she|he)\s+alert\b"
+            r"|(?:^|[.;\n])\s*alert\b(?!\s*:)",
             re.I,
         ),
     )
@@ -769,6 +779,16 @@ def computed_score_context(chart: str) -> list[str]:
     return facts
 
 
+# A withhold for a drug, allergy or contradiction reason is a safety decision. A computed score must not lift it.
+_SAFETY_WITHHOLD = re.compile(r"contradicted|drug interaction|contraindicat|allergy alert|safety withhold", re.I)
+
+
+def _is_safety_withhold(answer_data: dict) -> bool:
+    if answer_data.get("safety_withhold"):
+        return True
+    return bool(answer_data.get("insufficient_evidence")) and bool(_SAFETY_WITHHOLD.search(str(answer_data.get("answer") or "")))
+
+
 def attach_computed_score(answer_data: dict, query: str, chart_texts: list[str]) -> dict:
     """State a chart-computed score when the question asks for it.
 
@@ -804,5 +824,6 @@ def attach_computed_score(answer_data: dict, query: str, chart_texts: list[str])
             result = {**result, "answer": sentence, "insufficient_evidence": False}
         else:
             # Keep a withhold or a literature answer, and add the chart-computed score beside it.
-            result = {**result, "answer": f"{answer} {sentence}", "insufficient_evidence": False}
+            # An evidence withhold is answered by the score; a safety withhold stays withheld.
+            result = {**result, "answer": f"{answer} {sentence}", "insufficient_evidence": _is_safety_withhold(result)}
     return result

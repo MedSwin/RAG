@@ -45,6 +45,7 @@ def _passage(chunk: Dict[str, Any], score: float, retrieved_by: str) -> Candidat
         doc_id=chunk.get("doc_id", ""),
         source_type=source_type,
         text=chunk.get("text", chunk.get("content", "")),
+        patient_id=chunk.get("patient_id") or None,
         section=chunk.get("section"),
         offset_start=chunk.get("offset_start"),
         offset_end=chunk.get("offset_end"),

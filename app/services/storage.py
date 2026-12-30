@@ -16,7 +16,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from app.safety.patient_text import document_texts_for_embedding
+from app.safety.patient_text import chart_names_for_batch, document_texts_for_embedding
 from app.core.config import settings
 from app.indexes.labels import encode_label
 from app.core.database import get_sync_database, get_database
@@ -316,8 +316,11 @@ class StorageService:
                     if not chunks:
                         break
                     texts = [chunk.get("text") or chunk.get("content", "") for chunk in chunks]
+                    names: Dict[str, Any] = {}
+                    if settings.CLOUD_MODE and include_charts:
+                        names = await chart_names_for_batch(coll, chunks)
                     embeddings = await client.embed(
-                        document_texts_for_embedding(chunks),
+                        document_texts_for_embedding(chunks, names_by_patient=names or None),
                         input_type="document" if settings.CLOUD_MODE else None,
                     )
                     if len(embeddings) != len(chunks):
@@ -513,7 +516,14 @@ class StorageService:
         return filter_dict
 
     async def get_storage_stats(self, org_id: Optional[str] = None) -> Dict[str, Any]:
-        """Get storage statistics without materializing a million-ID corpus."""
+        """Get storage statistics without materializing a million-ID corpus.
+
+        The counts use synchronous PyMongo and read the index manifest from disk, so they run in a
+        worker thread. On the event loop they would stall every request, including each /health probe (REL-03).
+        """
+        return await asyncio.to_thread(self._storage_stats_sync, org_id)
+
+    def _storage_stats_sync(self, org_id: Optional[str] = None) -> Dict[str, Any]:
         try:
             db = get_sync_database()
             coll = db["chunks"]

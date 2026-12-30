@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 import asyncio
 
-from app.safety.patient_text import document_texts_for_embedding
+from app.safety.patient_text import chart_names_for_batch, document_texts_for_embedding
 from app.api.errors import documented
 from app.api.tenant import bind_body_org, bind_org, require_operator
 from app.core.config import settings
@@ -146,6 +146,14 @@ def _requests_trusted_source(request: StoreChunksRequest) -> bool:
     return any(str(raw.get("source_type") or "").upper() in trusted for raw in request.chunks)
 
 
+def _links_non_chart_to_patient(raw: Dict[str, Any], default_source: SourceType) -> bool:
+    """Literature (or any non-chart chunk) carrying a patient id. Chart rows are gated separately."""
+    source = str(raw.get("source_type") or default_source.value).upper()
+    metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+    linked = str(raw.get("patient_id") or metadata.get("patient_id") or "").strip()
+    return source != SourceType.EMR.value and bool(linked)
+
+
 def _requests_chart(request: StoreChunksRequest) -> bool:
     if request.source_type == SourceType.EMR:
         return True
@@ -249,12 +257,15 @@ async def _attach_missing_embeddings(chunks: List[Dict[str, Any]], batch_size: i
     if not missing:
         return
 
+    # Names are collected per patient over every batch before the first embedding call.
+    coll = get_database()["chunks"]
+    names = await chart_names_for_batch(coll, missing)
     client = EmbeddingClient(settings.active_embedding_url())
     try:
         for start in range(0, len(missing), batch_size):
             batch = missing[start : start + batch_size]
             vectors = await client.embed(
-                document_texts_for_embedding(batch),
+                document_texts_for_embedding(batch, names_by_patient=names),
                 input_type="document" if settings.CLOUD_MODE else None,
             )
             if len(vectors) != len(batch):
@@ -311,8 +322,9 @@ async def _refresh_tenant_embeddings(
             texts = [str(row.get("text") or row.get("content") or "") for row in rows]
             if any(not text.strip() for text in texts):
                 raise RuntimeError("Cannot refresh embeddings for chunks with empty text")
+            names = await chart_names_for_batch(coll, rows)
             vectors = await client.embed(
-                document_texts_for_embedding(rows),
+                document_texts_for_embedding(rows, names_by_patient=names),
                 input_type="document" if settings.CLOUD_MODE else None,
             )
             if len(vectors) != len(rows):
@@ -360,6 +372,8 @@ async def store_chunks(
         raise HTTPException(status_code=403, detail="An operator role is required to store a chart")
     if _requests_trusted_source(request) and not operator:
         raise HTTPException(status_code=403, detail="An operator role is required to store guideline or safety sources")
+    if not operator and any(_links_non_chart_to_patient(raw, request.source_type) for raw in request.chunks):
+        raise HTTPException(status_code=403, detail="An operator role is required to link non-chart text to a patient")
     raw_chunks = request.chunks if operator else [
         {key: value for key, value in raw.items() if key not in _TRUST_FIELDS} for raw in request.chunks
     ]

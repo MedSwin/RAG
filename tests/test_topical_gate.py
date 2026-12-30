@@ -1,3 +1,5 @@
+import pytest
+
 from app.medswin.gate import EvidenceGate
 from app.medswin.normalize import QueryNormalizer
 from app.medswin.topical import (
@@ -225,6 +227,26 @@ def test_probability_needs_strength_and_coverage():
     fiction = topical_features(["vexaltimab"], [{"doc_id": "a", "score": 0.72, "text": "lung cancer survival"}])
     assert topical_probability(strong) > 0.7
     assert topical_probability(fiction) < 0.1
+
+
+def test_one_absent_query_word_does_not_downgrade_a_strong_passage():
+    # RIG-03 numbers: strength 0.92 with 2 of 3 query words covered. The old quadratic gave 0.368,
+    # below the 0.40 differential floor. Exponent 1.5 gives 0.50. The single-document discount no
+    # longer applies to a strong passage (strength >= 0.8).
+    one_missing = {"strength": 0.92, "corroboration": 1.0, "coverage": 2 / 3}
+    assert topical_probability(one_missing) == pytest.approx(0.92 * (2 / 3) ** 1.5)
+    assert topical_probability(one_missing) >= 0.40
+
+
+def test_the_single_document_discount_applies_only_to_a_weaker_passage():
+    assert topical_probability({"strength": 0.95, "corroboration": 1.0, "coverage": 1.0}) == pytest.approx(0.95)
+    assert topical_probability({"strength": 0.75, "corroboration": 1.0, "coverage": 1.0}) == pytest.approx(0.675)
+
+
+def test_a_passage_with_near_zero_query_coverage_still_fails_the_topical_test():
+    off_topic = {"strength": 0.92, "corroboration": 2.0, "coverage": 0.05}
+    assert topical_probability(off_topic) < 0.40
+    assert topical_probability({"strength": 0.92, "corroboration": 2.0, "coverage": 0.0}) == 0.0
 
 
 def test_build_facets_uses_the_topical_facet_only_for_factual_questions():

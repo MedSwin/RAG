@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import logging
 import os
+import time
 import uvicorn
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -261,12 +262,14 @@ def cors_allow_credentials(origins: list[str]) -> bool:
     return bool(origins) and "*" not in origins
 
 
+# Inside auth: the size limit buffers a chunked body, so it must run only after the token check.
+# An unauthenticated caller gets 401 before any of its body is read (API-13). Authenticated callers
+# keep the per-route limit.
+app.add_middleware(BodySizeLimitMiddleware)
 app.add_middleware(AuthMiddleware)
 app.add_middleware(NoStoreHeadersMiddleware)
 # Outside auth: Starlette's BaseHTTPMiddleware hides the disconnect from anything inside it.
 app.add_middleware(CancelOnDisconnectMiddleware)
-# Outside auth: an oversized body is refused before any auth work.
-app.add_middleware(BodySizeLimitMiddleware)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 app.add_exception_handler(Exception, unhandled_exception_handler)
@@ -357,6 +360,23 @@ async def metrics():
     return PlainTextResponse(telemetry.render(), media_type="text/plain; version=0.0.4")
 
 
+# /health is probed every few seconds. The storage counts are not free, so one result serves 30 s.
+_HEALTH_STATS_TTL_S = 30.0
+_HEALTH_STATS_CACHE: dict = {"at": 0.0, "value": None}
+_health_stats_lock = asyncio.Lock()
+
+
+async def _cached_health_storage_stats() -> dict:
+    """Storage stats for /health, reused for 30 s. A failed read is not cached."""
+    async with _health_stats_lock:
+        cached = _HEALTH_STATS_CACHE["value"]
+        if cached is not None and time.monotonic() - _HEALTH_STATS_CACHE["at"] < _HEALTH_STATS_TTL_S:
+            return cached
+        value = await StorageService().get_storage_stats()
+        _HEALTH_STATS_CACHE.update(at=time.monotonic(), value=value)
+        return value
+
+
 @app.get("/health")
 async def health_check():
     """Health check including real database and generation identities."""
@@ -369,7 +389,7 @@ async def health_check():
             storage = StorageService()
             refresh = storage.get_embedding_refresh_status()
             try:
-                stats = await storage.get_storage_stats()
+                stats = await _cached_health_storage_stats()
                 index_ready = bool(stats.get("index_exists")) and bool(stats.get("index_provenance_valid", True))
             except Exception:  # noqa: BLE001
                 stats = {}
@@ -405,9 +425,8 @@ async def health_check():
         model_manager = get_model_manager()
         embedding_loaded = model_manager.embedding_model is not None
         reranker_loaded = model_manager.reranker_model is not None
-        storage = StorageService()
         try:
-            stats = await storage.get_storage_stats()
+            stats = await _cached_health_storage_stats()
             index_ready = bool(stats.get("index_exists")) and bool(stats.get("index_provenance_valid", True))
             status = cloud_health_status(
                 index_exists=bool(stats.get("index_exists")),

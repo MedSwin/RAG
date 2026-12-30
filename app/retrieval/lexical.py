@@ -561,6 +561,7 @@ class LexicalRetriever:
                     doc_id=chunk.get("doc_id", ""),
                     source_type=source_type,
                     text=chunk.get("text", chunk.get("content", "")),
+                    patient_id=chunk.get("patient_id") or None,
                     section=chunk.get("section"),
                     offset_start=chunk.get("offset_start"),
                     offset_end=chunk.get("offset_end"),

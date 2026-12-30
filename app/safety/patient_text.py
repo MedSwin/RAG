@@ -11,15 +11,13 @@ identifiers: never log, trace or return them.
 from __future__ import annotations
 
 from contextvars import ContextVar
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.core.config import settings
 from app.safety.deidentify import collect_identifiers, deidentify_patient_text, redact_phi_text, remove_known_names
 from app.safety.drug_rules import find_drugs
 
 _LOCAL_BACKENDS = {"medswin_local", "local_http"}
-# Names are usually on the oldest chart row and rows come newest first, so read far past the prompt's three.
-_CHART_ROWS = 500
 
 # None: the text stays on this machine. A tuple, even an empty one: it is bound for a hosted model.
 _names: ContextVar[Optional[Tuple[str, ...]]] = ContextVar("medswin_patient_names", default=None)
@@ -43,7 +41,10 @@ async def start(backend: Optional[str], patient_id: Optional[str], org_id: str, 
         from app.repositories.chunks import ChunkRepository
 
         chunk_repo = ChunkRepository()
-    rows = await chunk_repo.get_by_patient_id(patient_id, org_id, source_type="EMR", limit=_CHART_ROWS)
+    # Every chart row, not the newest few: a labelled name can sit on the oldest row. Only the text is read.
+    rows = await chunk_repo.get_by_patient_id(
+        patient_id, org_id, source_type="EMR", fields=("text", "content"), limit=None
+    )
     _names.set(collect_identifiers(*(str(row.get("text") or row.get("content") or "") for row in rows)))
 
 
@@ -66,14 +67,70 @@ def patient_text_for_model(text: str) -> str:
     return text if names is None or isinstance(text, PublicText) else deidentify_patient_text(text, names)
 
 
-def document_texts_for_embedding(rows: List[Dict[str, Any]]) -> List[str]:
-    """Stored chunk texts as a hosted embedder may see them: chart rows are de-identified first."""
+def is_patient_linked(source_type: Any, patient_id: Optional[str]) -> bool:
+    """A chart row, or any passage that carries a patient: both get the strict rules."""
+    return str(getattr(source_type, "value", source_type)).upper() == "EMR" or bool(patient_id)
+
+
+def reranker_text(passage: Any) -> Any:
+    """What the hosted reranker may receive for one candidate. Only unlinked literature is published text."""
+    text = getattr(passage, "text", "") or ""
+    if is_patient_linked(getattr(passage, "source_type", ""), getattr(passage, "patient_id", None)):
+        return text
+    return PublicText(text)
+
+
+def chart_names_by_patient(rows: Iterable[Dict[str, Any]]) -> Dict[str, Tuple[str, ...]]:
+    """The names on every chart row, grouped by patient. Collect over all batches before embedding."""
+    grouped: Dict[str, List[str]] = {}
+    for row in rows:
+        if str(getattr(row.get("source_type"), "value", row.get("source_type"))).upper() != "EMR":
+            continue
+        patient = str(row.get("patient_id") or "")
+        grouped.setdefault(patient, []).append(str(row.get("text") or row.get("content") or ""))
+    return {patient: collect_identifiers(*texts) for patient, texts in grouped.items()}
+
+
+async def chart_names_for_batch(coll: Any, batch: List[Dict[str, Any]]) -> Dict[str, Tuple[str, ...]]:
+    """Names per patient from every stored chart row of the patients in this batch, and the batch itself.
+
+    A name can sit on a chunk outside the batch being embedded, so the batch alone is not enough.
+    A batch may span organisations, so the stored rows are read per organisation."""
+    wanted: Dict[str, set] = {}
+    for row in batch:
+        source = str(getattr(row.get("source_type"), "value", row.get("source_type"))).upper()
+        if source == "EMR" and str(row.get("patient_id") or ""):
+            wanted.setdefault(str(row.get("org_id") or ""), set()).add(str(row.get("patient_id")))
+    stored: List[Dict[str, Any]] = []
+    for org_id, patients in sorted(wanted.items()):
+        stored += await coll.find(
+            {"org_id": org_id, "source_type": "EMR", "patient_id": {"$in": sorted(patients)}},
+            {"text": 1, "content": 1, "patient_id": 1, "source_type": 1},
+        ).to_list(length=None)
+    return chart_names_by_patient([*stored, *batch])
+
+
+def document_texts_for_embedding(
+    rows: List[Dict[str, Any]], names_by_patient: Optional[Dict[str, Tuple[str, ...]]] = None
+) -> List[str]:
+    """Stored chunk texts as a hosted embedder may see them: chart rows are de-identified first.
+
+    ``names_by_patient`` must come from ``chart_names_by_patient`` over every batch of the same
+    patients. Without it the names are taken from this batch alone, which misses a name that
+    sits on a chunk in another batch."""
     texts = [str(row.get("text") or row.get("content") or "") for row in rows]
     if not settings.CLOUD_MODE:
         return texts
-    charted = [str(getattr(row.get("source_type"), "value", row.get("source_type"))).upper() == "EMR" for row in rows]
-    names = collect_identifiers(*(text for text, emr in zip(texts, charted) if emr))
-    return [deidentify_patient_text(text, names) if emr else text for text, emr in zip(texts, charted)]
+    if names_by_patient is None:
+        names_by_patient = chart_names_by_patient(rows)
+    out: List[str] = []
+    for row, text in zip(rows, texts):
+        if str(getattr(row.get("source_type"), "value", row.get("source_type"))).upper() == "EMR":
+            names = names_by_patient.get(str(row.get("patient_id") or ""), ())
+            out.append(deidentify_patient_text(text, names))
+        else:
+            out.append(text)
+    return out
 
 
 def chart_row_for_model(text: str) -> str:
@@ -92,7 +149,7 @@ def passage_for_model(passage: Any) -> str:
     author names, trial sites and publication dates."""
     source = getattr(passage, "source_type", "")
     text = getattr(passage, "text", "") or ""
-    if str(getattr(source, "value", source)).upper() == "EMR":
+    if is_patient_linked(source, getattr(passage, "patient_id", None)):
         text = patient_text_for_model(text)
     return redact_phi_text(text)
 

@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     OPENAI_COMPAT_API_KEY: Optional[str] = None
     OPENAI_COMPAT_MODEL: str = "google/gemini-3.5-flash"
     OPENAI_COMPAT_MAX_OUTPUT_TOKENS: int = 1024
+    # Output cap for the one retry of a hosted synthesis reply that was cut at the first cap.
+    SYNTHESIS_LENGTH_RETRY_MAX_TOKENS: int = 2048
     FREE_ROUTER_API_URL: Optional[str] = None
     FREE_ROUTER_API_KEY: Optional[str] = None
     SYSTEM_EVAL_MODE: bool = False

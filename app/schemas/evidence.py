@@ -131,6 +131,7 @@ class CandidatePassage(BaseModel):
     doc_id: str
     source_type: SourceType
     text: str
+    patient_id: Optional[str] = None
     section: Optional[str] = None
     offset_start: Optional[int] = None
     offset_end: Optional[int] = None

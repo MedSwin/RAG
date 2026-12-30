@@ -20,6 +20,7 @@ question about "vexaltimab" cannot be answered by passages that never mention it
 
 from __future__ import annotations
 
+import gzip
 import re
 import unicodedata
 from functools import lru_cache
@@ -474,10 +475,17 @@ def topical_features(
 def topical_probability(features: Dict[str, float]) -> float:
     """Evidence strength scaled by how much of the question the passages cover.
 
-    A single supporting document is discounted: there is nothing to cross-check it against.
+    Coverage is raised to 1.5, not 2, so one absent word out of three costs less (strength 0.92:
+    0.368 before, 0.50 now). Two cases fix the exponent. A floor such as max(coverage, 0.5) would
+    give 0.46 for an off-topic passage with no query term (strength 0.92), which passes the 0.40
+    floor. Linear coverage (exponent 1) gives 0.46 for one shared drug name in a two-term question,
+    which fails the off-topic clinical tests. Exponent 1.5 gives 0.33 for that case (strength 0.92) and keeps it out.
+
+    A single supporting document is discounted only when it is also weak (strength under 0.8):
+    there is nothing to cross-check it against.
     """
-    p = features["strength"] * (features["coverage"] ** 2)
-    if features["corroboration"] < 2:
+    p = features["strength"] * (features["coverage"] ** 1.5)
+    if features["corroboration"] < 2 and features["strength"] < 0.8:
         p *= 0.9
     return max(0.0, min(1.0, p))
 
@@ -573,16 +581,16 @@ _ORDINARY = frozenset(
 )
 
 
+# Vendored copy of the Webster's Second word list (see app/resources/english_words.SOURCE.md).
+# Shipping it keeps scope and required-name checks identical on every machine, including the
+# python:3.12-slim image, which has no system dictionary. A missing file must fail loudly.
+_WORD_LIST_PATH = Path(__file__).resolve().parents[1] / "resources" / "english_words.txt.gz"
+
+
 @lru_cache(maxsize=1)
 def _english_words() -> frozenset:
-    path = Path("/usr/share/dict/words")
-    if not path.exists():
-        return frozenset()
-    return frozenset(
-        word.strip().lower()
-        for word in path.read_text(errors="ignore").splitlines()
-        if word.strip().isalpha()
-    )
+    with gzip.open(_WORD_LIST_PATH, "rt", encoding="utf-8") as handle:
+        return frozenset(line.strip() for line in handle if line.strip())
 
 
 def _ordinary_english(term: str) -> bool:

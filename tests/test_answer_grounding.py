@@ -193,3 +193,31 @@ async def test_no_sentence_support_when_the_verifier_is_off():
     agent = SynthesisAgent(_Client('{"answer": "Tecovirimat is approved for smallpox [lit-7].", "evidence_used": [{"chunk_id": "lit-7", "use": "approval"}], "uncertainty": "low", "contraindications_risks": [], "next_steps": [], "insufficient_evidence": false}'))
     rendered, provenance, artifact = await agent.synthesize_with_artifact("Tecovirimat use?", _bundle("Tecovirimat is approved for smallpox."))
     assert artifact.sentence_support is None
+
+
+def test_a_drug_class_named_in_the_answer_is_kept_when_the_evidence_names_a_member():
+    # PAR-12: "NSAIDs" is a class, not a drug the evidence must name. Ibuprofen is a member.
+    grounded, report = ground_answer({"answer": "Avoid NSAIDs with warfarin."}, ["Ibuprofen with warfarin increases bleeding risk."])
+    assert grounded["answer"] == "Avoid NSAIDs with warfarin."
+    assert report.removed == []
+
+
+def test_a_drug_class_is_kept_whatever_the_evidence_calls_it():
+    evidence = ["Atorvastatin lowers LDL cholesterol.", "Fluconazole inhibits CYP3A4."]
+    data = {"answer": "Consider a statin for this patient. Avoid azole antifungals with this regimen."}
+    grounded, report = ground_answer(data, evidence)
+    assert grounded["answer"] == data["answer"]
+    assert report.removed == []
+
+
+def test_a_specific_drug_next_to_a_class_is_still_removed():
+    # The class stays; the specific drug the evidence never names does not.
+    grounded, report = ground_answer({"answer": "Avoid NSAIDs and rivaroxaban with warfarin."}, ["Ibuprofen with warfarin increases bleeding risk."])
+    assert grounded["answer"] == ""
+    assert report.removed[0]["drugs"] == ["rivaroxaban"]
+
+
+def test_a_number_beside_a_drug_class_is_still_removed():
+    grounded, report = ground_answer({"answer": "Avoid NSAIDs with warfarin for 7 days."}, ["Ibuprofen with warfarin increases bleeding risk."])
+    assert grounded["answer"] == ""
+    assert report.removed[0]["numbers"] == ["7"]

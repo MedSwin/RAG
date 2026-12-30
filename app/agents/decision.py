@@ -24,6 +24,7 @@ import httpx
 from app.core.config import settings
 from app.safety import drug_rules
 from app.safety.patient_text import question_for_decider
+from app.safety.untrusted import quote_untrusted
 from app.services.medswin.governance import redact_phi_text
 from app.services.prompts import decision as prompt
 
@@ -40,7 +41,7 @@ def decision_available() -> bool:
 def _evidence(passages: Sequence[Any]) -> str:
     ranked = sorted(passages, key=lambda p: -float(getattr(p, "calibrated_score", None) or 0.0))
     return "\n\n".join(
-        f"[{i + 1}] {redact_phi_text((getattr(p, 'text', '') or '')[: prompt.PASSAGE_CHARS])}"
+        f"[{i + 1}] {quote_untrusted(redact_phi_text((getattr(p, 'text', '') or '')[: prompt.PASSAGE_CHARS]))}"
         for i, p in enumerate(ranked[: prompt.PASSAGES])
     )
 

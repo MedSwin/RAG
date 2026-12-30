@@ -23,6 +23,8 @@ class ChatRun:
     pipeline: str
     # The chart the run reads; a caller must still be allowed to see it when it reattaches.
     patient_id: Optional[str] = None
+    # A digest of the question and constraints. A run_id reused with another question is refused (API-03).
+    fingerprint: Optional[str] = None
     events: List[str] = field(default_factory=list)
     done: bool = False
     cancelled: bool = False
@@ -51,14 +53,31 @@ def get_run(run_id: str) -> Optional[ChatRun]:
     return _runs.get(run_id)
 
 
-def start_run(run_id: str, user_id: str, org_id: str, pipeline: str, patient_id: Optional[str] = None) -> ChatRun:
+def start_run(
+    run_id: str,
+    user_id: str,
+    org_id: str,
+    pipeline: str,
+    patient_id: Optional[str] = None,
+    fingerprint: Optional[str] = None,
+) -> ChatRun:
     _drop_expired()
     existing = _runs.get(run_id)
     if existing:
-        if existing.owns(user_id, org_id) and existing.pipeline == pipeline and existing.patient_id == (patient_id or None):
+        # Re-sending the same question reattaches. Another question under the same id is refused,
+        # so the old answer is never replayed as the answer to a new question.
+        same_question = fingerprint is None or existing.fingerprint == fingerprint
+        if existing.owns(user_id, org_id) and existing.pipeline == pipeline and existing.patient_id == (patient_id or None) and same_question:
             return existing
         raise RunIdInUse(run_id)
-    run = ChatRun(run_id=run_id, user_id=user_id, org_id=org_id, pipeline=pipeline, patient_id=patient_id or None)
+    run = ChatRun(
+        run_id=run_id,
+        user_id=user_id,
+        org_id=org_id,
+        pipeline=pipeline,
+        patient_id=patient_id or None,
+        fingerprint=fingerprint,
+    )
     _runs[run_id] = run
     return run
 

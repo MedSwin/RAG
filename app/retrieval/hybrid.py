@@ -11,7 +11,7 @@ from app.core.config import settings
 from app.retrieval.dense import DenseRetriever
 from app.retrieval.hints import apply_hints
 from app.retrieval.lexical import LexicalRetriever
-from app.safety.patient_text import PublicText
+from app.safety.patient_text import reranker_text
 from app.schemas.enums import SourceType
 from app.schemas.evidence import CandidatePassage, EvidenceBundle
 from app.schemas.facets import ClinicalFacet, FacetCoverage
@@ -224,7 +224,7 @@ class HybridRetriever:
         if not self.reranker_client or not candidates:
             return candidates, RerankTrace(calibration_version=self.calibration.version)
         try:
-            passages = [c.text if c.source_type == SourceType.EMR else PublicText(c.text) for c in candidates]
+            passages = [reranker_text(c) for c in candidates]
             raw = await self.reranker_client.rerank(query, passages, return_logits=True)
             calibrated = apply_calibration(raw, self.calibration)
             for result in calibrated:
