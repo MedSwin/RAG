@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Sequence, Set, Tuple
 
-from app.safety.grounding import split_sentences
+from app.safety.grounding import LOST_REFERENT, split_sentences, without_orphans
 
 REASON = "patient_risk_number"
 STUDY_FIGURES_NOTE = (
@@ -282,14 +282,17 @@ class RiskNumbers:
             return answer_data, removed
 
         def keep(text: str, field: str) -> str:
-            kept = []
-            for sentence in split_sentences(text):
-                figures = self.unsourced(sentence)
-                if figures:
-                    removed.append({"field": field, "sentence": sentence, "numbers": figures, "reason": REASON})
-                else:
-                    kept.append(sentence)
-            return " ".join(kept)
+            sentences = split_sentences(text)
+            found = [self.unsourced(sentence) for sentence in sentences]
+            removed.extend(
+                {"field": field, "sentence": sentence, "numbers": figures, "reason": REASON}
+                for sentence, figures in zip(sentences, found) if figures
+            )
+            if field != "answer":  # list items stand on their own
+                return " ".join(s for s, figures in zip(sentences, found) if not figures)
+            kept, orphans = without_orphans(sentences, [bool(figures) for figures in found])
+            removed.extend({"field": field, "sentence": s, "reason": LOST_REFERENT} for s in orphans)
+            return " ".join(s for _, s in kept)
 
         result = dict(answer_data)
         for field in ("answer", "uncertainty", "contraindications_risks", "next_steps"):
@@ -316,7 +319,9 @@ def filter_plain_answer(answer: str, risks: RiskNumbers) -> str:
     removed: Sequence[str] = [s for s in split_sentences(answer) if risks.unsourced(s)]
     if not removed:
         return answer
-    for sentence in removed:
+    sentences = split_sentences(answer)
+    _, orphans = without_orphans(sentences, [sentence in removed for sentence in sentences])
+    for sentence in [*removed, *orphans]:
         answer = answer.replace(sentence, "", 1)
     note = f"{len(removed)} sentence{'s were' if len(removed) > 1 else ' was'} removed for giving a risk figure that no source supplies."
     return "\n\n".join([answer.strip() or NO_ESTIMATE, note])

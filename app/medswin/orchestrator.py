@@ -104,6 +104,7 @@ _REMOVAL_TEXT = {
     "claim_verifier": "the claim verifier did not find it supported by the shown passages",
     "question_not_claim": "it repeated a question instead of answering it",
     "patient_risk_number": "it gave a risk figure that no source supplies, and no validated estimate was found",
+    "lost_referent": "it referred back to a sentence that had been removed",
 }
 
 

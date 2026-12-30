@@ -54,6 +54,47 @@ def split_sentences(text: str) -> List[str]:
     return [part.strip() for part in _SENTENCE.split(text or "") if part and part.strip()]
 
 
+# A sentence that leaned on a removed one now opens on nothing, or worse, on an earlier drug or finding.
+LOST_REFERENT = "lost_referent"
+_CONNECTIVE = re.compile(
+    r"^(?:however|additionally|furthermore|moreover|also|therefore|thus|consequently|hence|similarly|conversely|"
+    r"nevertheless|nonetheless|for example|for instance|in addition|in contrast|as a result|on the other hand)\s*,\s*",
+    re.I,
+)
+_POINTS_BACK = re.compile(
+    r"^(?:this|these|those|such|they|their|its|both|the latter|the former|that(?!\s+said))\b(?!\s+(?:response|answer)\b)"
+    r"|^it\b(?!\s+(?:is|remains)\s+(?:also\s+)?(?:important|recommended|essential|advisable|unclear|unknown|possible|"
+    r"not\s+(?:clear|known|established))\b)",
+    re.I,
+)
+
+
+def without_orphans(sentences: Sequence[str], gone: Sequence[bool]) -> Tuple[List[Tuple[int, str]], List[str]]:
+    """The surviving answer sentences as (position, text), and those removed for pointing at a removed one.
+
+    Right after a removal a leading connective is dropped, and a sentence that opens with a pronoun or
+    "these ..." goes too: what it referred to is no longer there.
+    """
+    kept: List[Tuple[int, str]] = []
+    orphans: List[str] = []
+    after_removal = False
+    for position, sentence in enumerate(sentences):
+        if gone[position]:
+            after_removal = True
+            continue
+        if after_removal:
+            marker = _LIST_MARKER.match(sentence)
+            lead = marker.group(0) if marker else ""
+            body = _CONNECTIVE.sub("", sentence[len(lead):])
+            if _POINTS_BACK.match(body):
+                orphans.append(sentence)
+                continue
+            sentence = lead + body[:1].upper() + body[1:]
+            after_removal = False
+        kept.append((position, sentence))
+    return kept, orphans
+
+
 def drop_questions(answer_data: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Remove answer sentences that are questions.
 
@@ -114,17 +155,21 @@ class GroundingChecker:
         return numbers, drugs
 
     def filter_text(self, text: str, field_name: str, report: GroundingReport) -> str:
-        kept: List[str] = []
-        for sentence in split_sentences(text):
+        sentences = split_sentences(text)
+        gone: List[bool] = []
+        for sentence in sentences:
             report.checked += 1
             numbers, drugs = self.unsupported(sentence)
+            gone.append(bool(numbers or drugs))
             if numbers or drugs:
                 report.removed.append(
                     {"field": field_name, "sentence": sentence, "numbers": numbers, "drugs": drugs}
                 )
-                continue
-            kept.append(sentence)
-        return " ".join(kept)
+        if field_name != "answer":  # list items stand on their own
+            return " ".join(s for s, dropped in zip(sentences, gone) if not dropped)
+        kept, orphans = without_orphans(sentences, gone)
+        report.removed.extend({"field": field_name, "sentence": s, "reason": LOST_REFERENT} for s in orphans)
+        return " ".join(s for _, s in kept)
 
 
 def ground_answer(
@@ -223,12 +268,19 @@ def verify_answer(
     support = dict(zip(claims, scores))
     result = dict(answer_data)
     for name, sents in fields:
-        kept = []
-        for sentence in sents:
-            claim = _claim(sentence, name)
-            if claim is not None and support.get(claim, 1.0) < min_support:
+        claims_of = [_claim(sentence, name) for sentence in sents]
+        gone = [claim is not None and support.get(claim, 1.0) < min_support for claim in claims_of]
+        for sentence, claim, dropped in zip(sents, claims_of, gone):
+            if dropped:
                 removed.append({"field": name, "sentence": sentence, "support": round(support[claim], 3), "reason": "claim_verifier"})
-                continue
+        if name == "answer":
+            survivors, orphans = without_orphans(sents, gone)
+            removed.extend({"field": name, "sentence": s, "reason": LOST_REFERENT} for s in orphans)
+        else:
+            survivors = [(position, s) for position, s in enumerate(sents) if not gone[position]]
+        kept = []
+        for position, sentence in survivors:
+            claim = claims_of[position]
             kept.append(sentence)
             source = sources.get(claim) if claim is not None else None
             if name == "answer" and source and source[1] >= min_support:

@@ -24,6 +24,7 @@ FreeRouter forwards prompts to outside model providers. In the 13 December 2026 
 - On 28 December 2026 the backend suite passed in the project environment (962 passed). Step 3 has not started: hosted generation stays off outside evaluation until a live probe with redaction on has been run.
 - On 29 December 2026 patient-text redaction also removes a capitalised given name from a fixed list when the chart never labelled it, such as "Margaret needs a dose". Names outside that list, misspellings and initials can still remain.
 - On 30 December 2026 a review found that follow-up questions sent earlier turns to hosted models unredacted. Earlier turns are now redacted like the current question, and a surname after a listed given name goes too where the sentence shows it is one (a particle, a following address, or a person asked about as the subject). Unlabelled full names whose given name is not on the list still remain, so this does not yet meet a requirement that no identifier leaves the machine.
+- On 30 December 2026 the user accepted that names which are not labelled, titled or listed can still reach the hosted model. No warning is shown. "Fully redacted" is not claimed.
 
 ## Consequences
 - With hosted generation the model does not see stop dates. A medicine that only its date kept relevant is named to the model without the date. The fixed medication rules still read the original chart and question.

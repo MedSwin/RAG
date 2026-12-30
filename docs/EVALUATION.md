@@ -515,6 +515,8 @@ Compared with the 28 December run below (different code, so not a controlled com
 
 The first three falls in usefulness are not explained by this run. `fr-decider` resolves to different models from one call to the next, which is one known cause of swings in verdicts.
 
+Accepted on 30 December 2026 as a documented exception: the four inconclusive checks are not passes, and the checker still exits 1 on this run.
+
 ## Graded gate on the balanced 200 (`fr-fast`, 28 December 2026)
 
 Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --pipelines two-stage --label graded-frfast-yn200-current`

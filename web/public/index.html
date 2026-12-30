@@ -142,7 +142,7 @@
       if (check.status === 'not_checked') return {text: check.reason === 'patient_specific' ? "Any yes or no here is the local model's alone: patient-specific questions are not sent for an independent check, and the local model's yes or no on its own is unreliable. Read the evidence before relying on it." : "Any yes or no here is the local model's alone: the independent verdict check is turned off. Read the evidence before relying on it.", warn: true};
       return null;
     }
-    const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it', patient_risk_number: 'it gave a risk figure that no source supplies', contradicts_decision: 'its verdict contradicted the independent check of the evidence'};
+    const REMOVAL_TEXT = {claim_verifier: 'the claim check found no support for it in the evidence', question_not_claim: 'it repeated the question instead of answering it', patient_risk_number: 'it gave a risk figure that no source supplies', lost_referent: 'it referred back to a sentence that was removed', contradicts_decision: 'its verdict contradicted the independent check of the evidence'};
     const removalText = (reason) => REMOVAL_TEXT[String(reason || '')] || 'it named a number or drug that is not in the evidence';
     const MEDICATION_CHECK_NOTE = 'Medication and allergy checks read free text and can miss items. No alert does not mean a drug is safe: check the chart and medication record.';
     // The medication rules lead the answer text with these lines; they are drawn as an alert.
