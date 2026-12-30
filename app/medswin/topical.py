@@ -641,15 +641,69 @@ def _ordinary_english(term: str) -> bool:
     return _one_letter_apart_in(term, words)
 
 
+# Another way a passage may write a drug that the word list also knows as an ordinary word.
+_DRUG_FORMS = {
+    "adrenaline": r"\bepinephrine\b",
+    "amphetamine": r"amfetamine",
+    "aspirin": r"\bacetylsalicylic\b",
+    "benzylpenicillin": r"\bpenicillin g\b",
+    "calcium": r"calca?emi",
+    "coumadin": r"\bwarfarin\b",
+    "digitalis": r"\bdig(?:oxin|itoxin)\b",
+    "ergometrine": r"ergonovine",
+    "ergonovine": r"ergometrine",
+    "heparin": r"\b(?:lmwh|enoxaparin|dalteparin|tinzaparin|nadroparin)\b",
+    "hypericum": r"\bst\.? john",
+    "insulin": r"\binsulins?\b|\b(?:glargine|detemir|degludec|lispro)\b",
+    "iron": r"\bferr(?:ous|ic|itin|umoxytol)\b",
+    "magnesium": r"magnesa?emi",
+    "niacin": r"\bnicotinic\b",
+    "opium": r"\bopiates?\b",
+    "potassium": r"kala?emi",
+    "staphylex": r"\bflucloxacillin\b",
+    "tocopherol": r"\bvitamin e\b",
+    "tramal": r"\btramadol\b",
+}
+
+
+# Common drugs the safety rules have no entry for, so their lexicon does not list them.
+_OTHER_DRUGS = frozenset(
+    "adrenaline atropine caffeine chloroquine cocaine digitalis ephedrine ketamine lithium nicotine "
+    "opium oxytocin quinidine quinine streptomycin".split()
+)
+
+
+@lru_cache(maxsize=1)
+def _drug_names() -> frozenset:
+    """One-word drug names that evidence must contain. "asa" is also an anaesthetic grade."""
+    from app.safety.drug_rules import ALIASES, ALLERGY_CLASSES, CLASSES
+
+    names = set(ALIASES) | _OTHER_DRUGS
+    for members in (*CLASSES.values(), *ALLERGY_CLASSES.values()):
+        names.update(members)
+    return frozenset(name for name in names if " " not in name and name != "asa")
+
+
+def _drug_name(term: str) -> str | None:
+    """The listed drug a term names, in the singular, or None."""
+    for form in (term, term[:-1] if term.endswith("s") else ""):
+        if form in _drug_names():
+            return form
+    return None
+
+
 def _must_appear(term: str) -> bool:
     """A name the evidence must contain: a drug, gene, trial or coined name, or a year such as 2029.
 
     A dose or a patient's age ("70", "10mg") need not appear, and neither does an ordinary word.
+    A listed drug name is required even when the word list also has it, as with aspirin.
     """
     if term.isdigit():
         return len(term) == 4
     if term in _ROMAN_TO_ARABIC:
         return False
+    if _drug_name(term):
+        return True
     if _ordinary_english(term):
         return False
     if any(ch.isdigit() for ch in term):
@@ -711,7 +765,15 @@ def _alias_groups(query: str) -> Dict[str, frozenset]:
 
 def _name_present(term: str, query: str, text: str, words: frozenset) -> bool:
     forms = _alias_groups(query).get(term, frozenset({term}))
-    return any(term_matches(form, text, words) for form in forms)
+    if any(term_matches(form, text, words) for form in forms):
+        return True
+    drug = _drug_name(term)
+    if not drug:
+        return False
+    if drug != term and term_matches(drug, text, words):
+        return True
+    pattern = _DRUG_FORMS.get(drug)
+    return bool(pattern and re.search(pattern, text))
 
 
 # Ordinary English that still marks a biomedical or clinical question. A CDSS
