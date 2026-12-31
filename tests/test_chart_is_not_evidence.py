@@ -51,3 +51,17 @@ def test_a_guideline_warning_about_a_drug_on_the_chart_still_counts_in_full() ->
 def test_a_chart_caution_still_counts_against_a_guideline_recommendation() -> None:
     pairs = chart_contradictions("Avoid apixaban: previous major bleeding on apixaban.", [_guideline()])
     assert "high" in {pair.severity for pair in pairs}
+
+
+def test_a_warning_in_another_chart_note_still_shows_against_an_order() -> None:
+    order = _entry("chart-order", SourceType.EMR, "patient_applicability",
+                   "Plan: continue apixaban 5 mg twice daily.", EvidencePolarity.SUPPORTS)
+    bleed = _entry("chart-bleed", SourceType.EMR, "safety_contraindications",
+                   "Discharge summary 2025: major GI bleed on apixaban, transfused 4 units.", EvidencePolarity.SAFETY)
+    assert {pair.severity for pair in detect_contradictions([order, bleed])} == {"medium"}
+
+
+def test_a_warning_in_a_note_the_summary_line_did_not_come_from_still_shows() -> None:
+    old = _entry("chart-old", SourceType.EMR, "safety_contraindications",
+                 "Previous anaphylaxis to apixaban in 2025.", EvidencePolarity.SAFETY)
+    assert {pair.severity for pair in chart_contradictions("Plan: switch to apixaban today.", [old])} == {"medium"}

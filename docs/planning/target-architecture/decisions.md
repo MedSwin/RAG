@@ -37,5 +37,5 @@
 - 2026-12-31: The release gate reads the gold-only citation precision until a clinician confirms the adjudicated judgements (`confirmed_by` and `confirmed_on` in the adjudication file).
 - 2026-12-31: An operator outside a patient's care team must give a recorded reason before reading the chart, and in cloud mode the embedding and preprocessing routes are operator only. Requiring role checks in cloud mode was offered and not chosen.
 - 2026-12-31: A passage tagged to a patient is treated as chart text whatever its source type: the hosted decider and embedder rules, and the chunk routes, apply the care-team rule to it. A chunk listing never spans patients; an operator names one patient.
-- 2026-12-31: The patient's chart never conflicts with itself, and a warning a model reads into a chart passage is a caution on the answer, not a refusal. Rule-based chart cautions and allergy alerts are unchanged.
+- 2026-12-31: The patient's chart never refuses against itself. A warning read from a chart passage, including one note disagreeing with another, is a caution on the answer. Rule-based chart cautions and allergy alerts are unchanged.
 - 2026-12-31: ADR 0007 step 3 is done (live redaction probe on `1630691`). Hosted generation may be enabled outside evaluation; the default stays off.

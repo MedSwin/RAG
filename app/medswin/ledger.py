@@ -2258,12 +2258,26 @@ def _unscored_order(entry: EvidenceLedgerEntry) -> Optional[tuple[str, str]]:
     return None
 
 
+def _holds_line(entry: EvidenceLedgerEntry, span: str) -> bool:
+    """True for a chart passage that itself holds every sentence of a line read from the chart summary."""
+    if entry.source_type != SourceType.EMR:
+        return False
+
+    def squash(value: str) -> str:
+        return " ".join((value or "").lower().split())
+
+    passage = squash(entry.text)
+    lines = [line for line in (squash(part).strip(" .") for part in re.split(r"(?<=[.;])\s+", span)) if line]
+    return bool(lines) and all(line in passage for line in lines)
+
+
 def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[ContradictionPair]:
     """Pair a chart caution with a selected recommendation for the same drug.
 
     The chart synopsis is not a retrieved passage. A dose line is not a caution.
-    A drug named outside the caution sentence does not form a conflict. A retrieved
-    chart passage is the same record as the synopsis, so the two are never paired.
+    A drug named outside the caution sentence does not form a conflict. A chart passage
+    is never paired with a line it holds itself, and two chart passages that disagree
+    are a caution, never high.
     """
     from app.scoring.coverage import _QUALIFY, _ungoverned_caution
 
@@ -2281,7 +2295,7 @@ def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[
     seen = set()
     if has_caution and (caution or qualify):
         for entry in ledger:
-            if entry.chunk_id == PATIENT_CHART_ID or entry.source_type == SourceType.EMR:
+            if entry.chunk_id == PATIENT_CHART_ID or _holds_line(entry, text):
                 continue
             for claim in entry.claims:
                 if claim.polarity != EvidencePolarity.SUPPORTS or claim.facet == "safety_contraindications":
@@ -2352,7 +2366,7 @@ def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[
         orders.append((recommendation, "Chart recommendation:"))
     for order_text, label in orders:
         for entry in ledger:
-            if entry.chunk_id == PATIENT_CHART_ID or entry.source_type == SourceType.EMR:
+            if entry.chunk_id == PATIENT_CHART_ID or _holds_line(entry, order_text):
                 continue
             for claim in entry.claims:
                 if claim.polarity == EvidencePolarity.QUALIFIES:
@@ -2410,7 +2424,13 @@ def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[
                     grade_b=entry.evidence_grade.score,
                 )
             )
-    return pairs
+    from_chart = {entry.chunk_id for entry in ledger if entry.source_type == SourceType.EMR}
+    return [
+        pair.model_copy(update={"severity": "medium"})
+        if pair.severity == "high" and from_chart & {pair.chunk_id_a, pair.chunk_id_b}
+        else pair
+        for pair in pairs
+    ]
 
 
 def _weak_patient_mention(entry: EvidenceLedgerEntry, claim: EvidenceClaim) -> bool:
@@ -2493,11 +2513,11 @@ def detect_contradictions(ledger: List[EvidenceLedgerEntry]) -> List[Contradicti
         key = (facet, support.chunk_id, conflict.chunk_id)
         if support.chunk_id == conflict.chunk_id or key in seen:
             return
-        # The patient's chart is the subject of the question, not evidence about a treatment. It never
-        # argues with itself, and a warning a model read into it is a caution on the answer, not a reason
-        # to refuse. The medication rules and chart_contradictions read the chart directly.
+        # The patient's chart is the subject of the question, not evidence about a treatment. A warning a
+        # model read into it is a caution on the answer, not a reason to refuse, and a chart passage
+        # is never paired with the chart summary made from it.
         from_chart = conflict.source_type == SourceType.EMR
-        if from_chart and support.source_type == SourceType.EMR:
+        if from_chart and PATIENT_CHART_ID in (support.chunk_id, conflict.chunk_id):
             return
         seen.add(key)
         level = severity or _pair_severity(support, conflict)
