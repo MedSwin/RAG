@@ -17,6 +17,7 @@ from app.api.tenant import require_operator_in_cloud
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.core.gpu import release_gpu_cache
 from app.core.state import get_model_manager
 from app.models.pooling import cls_pool
 from app.services.adapters.embedding import EmbeddingClient
@@ -93,6 +94,8 @@ def _local_embed(texts: List[str], normalize: bool) -> tuple[List[List[float]], 
         outputs = embed_model(**inputs)
         embedding = cls_pool(outputs.last_hidden_state, inputs["attention_mask"])
         array = embedding.cpu().numpy().astype(np.float32)
+    del inputs, outputs, embedding
+    release_gpu_cache()
     return array.tolist(), int(embedding_dim)
 
 

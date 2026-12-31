@@ -6,6 +6,7 @@ import logging
 from typing import List, Dict, Tuple, Union
 import json
 
+from app.core.gpu import release_gpu_cache
 from app.models.pooling import inference_device
 from app.services.medswin.governance import lead_with_caution, redact_phi_text
 
@@ -163,6 +164,7 @@ class DocumentReranker:
                 else:
                     probs = F.softmax(logits, dim=-1)[:, 1].detach().cpu().tolist()
                 scores.extend(float(p) for p in probs)
+        release_gpu_cache()
         return scores
     
     def rerank_documents(self, query: str, documents: List[Dict], top_k: int = 3) -> List[Dict]:

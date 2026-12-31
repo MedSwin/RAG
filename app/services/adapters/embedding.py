@@ -263,6 +263,7 @@ class EmbeddingClient:
     async def _local_embed(self, texts: List[str]) -> Optional[List[np.ndarray]]:
         """Use the process-local embedding model when the HTTP endpoint is down."""
         try:
+            from app.core import gpu
             from app.core.state import get_model_manager
             import torch
 
@@ -293,6 +294,7 @@ class EmbeddingClient:
                     pooled = _cls_pool(outputs.last_hidden_state)
                     vectors.extend(row.astype(np.float32) for row in pooled.cpu().numpy())
                     del inputs, outputs, pooled
+            gpu.release_gpu_cache()
             return vectors
 
         return await loop.run_in_executor(None, _encode)
