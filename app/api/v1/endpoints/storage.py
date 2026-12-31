@@ -658,10 +658,11 @@ async def list_chunks(
             if not _is_operator(http_request):
                 raise HTTPException(status_code=403, detail="An operator role is required to list a chart")
             await require_care_team(http_request, patient_id, org_id)
-            filters["patient_id"] = patient_id
+            filters["$or"] = [{"patient_id": patient_id}, {"metadata.patient_id": patient_id}]
         elif settings.ENABLE_AUTH:
             filters["source_type"] = {"$ne": "EMR"}
             filters["patient_id"] = {"$in": [None, ""]}
+            filters["metadata.patient_id"] = {"$in": [None, ""]}
         if source:
             filters["metadata.source"] = source
         if task:

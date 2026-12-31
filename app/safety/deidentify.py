@@ -189,14 +189,21 @@ _GIVEN_NAME = _words("""
 """)
 
 
-_FRAMED_LOWER = re.compile(r"\b(?:[Ff]or|[Aa]bout|[Rr]egarding)[ \t]+(?P<name>[a-z]+)(?=\s*(?:,|['’]s\b))")
+_FRAMED_LOWER = re.compile(
+    r"\b(?:[Ff]or|[Aa]bout|[Rr]egarding)[ \t]+(?P<name>[a-z]+)(?:[ \t]+(?P<family>[a-z]+))?(?=\s*(?:,|['’]s\b))"
+)
 
 
 # Field names that may follow a titled name before their colon: "Mr Lee Age: 70".
 _CHART_LABELS = _words("""
-    address age allergies allergy assessment bmi diagnosis discharge history hospital impression medication medications
-    meds notes observations plan problems reason review room sex summary unit ward weight
+    address age alcohol allergies allergy assessment background bloods bmi bp complaint diagnosis diet discharge ecg
+    exam examination family follow height history hospital hr imaging impression investigations labs medication
+    medications meds mobility notes obs observations plan presentation problems progress reason results review room
+    rr sats sex smoking social spo summary temp today unit vitals ward weight xray
 """)
+
+
+_SURNAME_WORDS = _words("bed call day high home may short ward will young")
 
 
 def _bare(word: str) -> str:
@@ -223,11 +230,14 @@ def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lo
             break
         raw = match.group(0)
         bare = _bare(raw)
-        if bare in _NOT_NAME and not (words and bare in _PARTICLES):
+        # "Mr Young", "Mrs Ward": directly after a title, these everyday words are surnames.
+        surname_word = titled and not words and bare in _SURNAME_WORDS and bool(re.match(_UP, raw))
+        if bare in _NOT_NAME and not surname_word and not (words and bare in _PARTICLES):
             break
         if re.match(r"[ \t]*[:=]", text[match.end():]):
             # "Age:" is a chart label. After a title, "Mrs Wexford:" is still her name.
-            if titled and re.match(_UP, raw) and not raw.isupper() and bare not in _CHART_LABELS and not _is_clinical(raw):
+            # Directly after the title it can only be a name: Ward is a common surname.
+            if titled and re.match(_UP, raw) and not raw.isupper() and (not words or (bare not in _CHART_LABELS and not _is_clinical(raw))):
                 words.append(raw)
                 end = match.end()
             break
@@ -244,7 +254,7 @@ def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lo
             if not (lower_ok and (not words or lower_name)):
                 break
             lower_name = True
-        if _is_clinical(raw):
+        if _is_clinical(raw) and not surname_word:
             # "Ischaemic Heart Disease" is not a person; a clinical word after a name only ends it.
             return (start, []) if not words or not labelled else (end, words)
         if not labelled and not words and bare in _PROTECTED and not re.match(rf"[ \t]+{_UP}{_LETTER}+", text[match.end():]):
@@ -370,11 +380,15 @@ _INTRODUCED = re.compile(
 
 def _framed_given_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     """A known given name typed in lower case in a framing clause: "for margaret, is ...?"."""
-    return [
-        (match.start("name"), match.end("name"), [match.group("name")])
-        for match in _FRAMED_LOWER.finditer(text)
-        if match.group("name") in _GIVEN_NAME
-    ]
+    spans: List[Tuple[int, int, List[str]]] = []
+    for match in _FRAMED_LOWER.finditer(text):
+        name, family = match.group("name"), match.group("family")
+        if name not in _GIVEN_NAME:
+            continue
+        if family and (family in _NOT_NAME or _is_clinical(family)):
+            family = None
+        spans.append((match.start("name"), match.end("family" if family else "name"), [name, family] if family else [name]))
+    return spans
 
 
 def has_lower_given_name(text: str) -> bool:

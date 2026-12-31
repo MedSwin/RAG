@@ -56,6 +56,39 @@ def test_a_tolerated_drug_is_still_not_an_allergen(text):
     assert not any("cefazolin" in found.lower() for found in chart_allergies("Allergies: " + text))
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tolerated cefazolin (no reaction), penicillin anaphylaxis",
+        "tolerates cefazolin, penicillin - vomiting",
+        "tolerates cefazolin, penicillin causes headaches",
+        "penicillin - rash, takes cefazolin",
+        "reaction when given penicillin",
+        "given penicillin, developed rash",
+        "takes penicillin - vomiting",
+        "tolerated cefazolin and penicillin anaphylaxis",
+    ],
+)
+def test_an_allergen_next_to_a_tolerated_drug_still_alerts(text):
+    assert _allergens(text, "amoxicillin")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cefazolin - tolerated well",
+        "cefazolin: tolerated, no reaction",
+        "penicillin anaphylaxis, cefazolin tolerated well",
+        "penicillin but cephalosporins are fine",
+        "penicillin, safe to take cefazolin",
+        "Allergic to penicillin but tolerates cefazolin.",
+    ],
+)
+def test_a_drug_recorded_as_tolerated_is_not_an_allergen(text):
+    assert "cefazolin" not in {allergen for allergen, _ in allergy_classes([_tolerance_cut(text)])}
+    assert "cephalosporins" not in _tolerance_cut(text)
+
+
 def _passage(source_type, patient_id=None):
     return SimpleNamespace(source_type=source_type, patient_id=patient_id, text="Text.", calibrated_score=0.9)
 
@@ -72,6 +105,12 @@ def test_a_lower_case_name_before_a_question_stays_local_and_is_redacted(query):
     assert lead_in_may_name_someone(query)
     cleaned = deidentify_patient_text(query)
     assert "margaret" not in cleaned and "jack" not in cleaned
+
+
+def test_a_lower_case_first_name_and_surname_in_a_framing_clause_are_removed():
+    cleaned = deidentify_patient_text("query for margaret smith, is she fit for surgery?")
+    assert "margaret" not in cleaned and "smith" not in cleaned
+    assert lead_in_may_name_someone("for margaret smith, is apixaban safe?")
 
 
 @pytest.mark.parametrize("query", ["for adults, is warfarin safe with aspirin?", "in pregnancy, is metformin safe?"])
@@ -91,13 +130,19 @@ def test_patient_linked_guidance_is_de_identified_before_hosted_embedding(monkey
     assert public == rows[1]["text"]
 
 
-@pytest.mark.parametrize("text", ["Mrs Wexford: review warfarin.", "Plan for Mrs Margaret Wexford: review warfarin."])
+@pytest.mark.parametrize("text", ["Mrs Wexford: review warfarin.", "Plan for Mrs Margaret Wexford: review warfarin.", "Mrs Ward: review warfarin."])
 def test_a_titled_name_before_a_colon_is_removed(text):
     cleaned = deidentify_patient_text(text)
-    assert "Wexford" not in cleaned and "review warfarin" in cleaned
+    assert "Wexford" not in cleaned and "Ward" not in cleaned and "review warfarin" in cleaned
 
 
-@pytest.mark.parametrize("label", ["Age: 70", "Medications: warfarin", "DOB: unknown", "INR: 3.4"])
+def test_a_surname_that_is_an_everyday_word_is_removed_without_touching_the_word_elsewhere():
+    cleaned = deidentify_patient_text("Mr Young, 72, was moved to the ward. Mr Ward needs review. Young adults differ.")
+    assert "Mr Young" not in cleaned and "Mr Ward" not in cleaned
+    assert "to the ward" in cleaned and "adults differ" in cleaned
+
+
+@pytest.mark.parametrize("label", ["Age: 70", "Medications: warfarin", "DOB: unknown", "INR: 3.4", "Imaging: CT clear", "Obs: stable", "Sats: 95%"])
 def test_a_label_after_a_titled_name_is_kept(label):
     assert label.split(":")[0] + ":" in deidentify_patient_text("Mr Citizen " + label)
 
@@ -127,17 +172,22 @@ class _Chunks:
         return next((dict(r) for r in self.rows if r["chunk_id"] == chunk_id), None)
 
     async def list_chunks(self, skip=0, limit=100, filters=None):
+        def value(row, key):
+            for part in key.split("."):
+                row = (row or {}).get(part)
+            return row
+
         def matches(row, clause):
             for key, want in clause.items():
-                if key == "$and":
-                    if not all(matches(row, part) for part in want):
+                if key == "$or":
+                    if not any(matches(row, part) for part in want):
                         return False
                 elif isinstance(want, dict):
-                    if "$ne" in want and row.get(key) == want["$ne"]:
+                    if "$ne" in want and value(row, key) == want["$ne"]:
                         return False
-                    if "$in" in want and row.get(key) not in want["$in"]:
+                    if "$in" in want and value(row, key) not in want["$in"]:
                         return False
-                elif row.get(key) != want:
+                elif value(row, key) != want:
                     return False
             return True
 
@@ -165,6 +215,12 @@ def test_one_reason_does_not_list_every_chart(chunks, members, records):
     listing = chunks.get("/api/v1/storage/chunks", params={"org_id": "org-a"}, headers=_headers("operator", REASON))
     assert _ids(listing) == ["c-lit"]
     assert records == []
+
+
+def test_a_passage_tagged_only_in_metadata_is_not_listed(chunks, members, records, monkeypatch):
+    tagged = {"chunk_id": "c-meta", "text": "Plan.", "source_type": "LIT", "org_id": "org-a", "metadata": {"patient_id": "pt-3"}}
+    monkeypatch.setattr(_Chunks, "rows", [*_Chunks.rows, tagged])
+    assert _ids(chunks.get("/api/v1/storage/chunks", params={"org_id": "org-a"}, headers=_headers("clinician"))) == ["c-lit"]
 
 
 def test_an_operator_lists_one_named_chart_with_a_reason(chunks, members, records):

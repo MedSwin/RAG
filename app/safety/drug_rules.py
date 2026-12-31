@@ -686,18 +686,21 @@ def allergy_classes(allergies: Iterable[str]) -> List[Tuple[str, str]]:
     return list(dict.fromkeys(out))
 
 
-def _records_tolerance(clause: str) -> bool:
-    """Whether a clause says a drug was taken without harm. A reaction word keeps the clause."""
-    if _NO_REACTION.search(clause):
-        return True
-    return not _REACTION_WORD.search(clause) and bool(_TOLERATED.search(clause))
-
-
 def _tolerance_cut(text: str) -> str:
-    """A recorded allergy text without the clauses that record a tolerated drug. A further allergen
-    after "but" is kept: missing it is worse than an extra alert."""
-    first, *rest = _CLAUSE_BREAK.split(str(text or ""))
-    return ", ".join(part.strip() for part in [first, *(c for c in rest if not _records_tolerance(c))] if part.strip())
+    """A recorded allergy text without the drugs it says are tolerated. Only those words are removed,
+    and only when nothing suggests harm: an extra alert is safer than a missed allergen."""
+    text = str(text or "")
+    for pattern in _TOLERATED_FORMS:
+        position = 0
+        while match := pattern.search(text, position):
+            before = _CLAUSE_EDGE.split(text[: match.start()])[-1]
+            after = _NEXT_DRUG.split(text[match.end():])[0]
+            if _NEGATED_BEFORE.search(before) or _HARM.search(_NO_REACTION.sub(" ", before + " " + after)):
+                position = match.end()
+                continue
+            text = text[: match.start()] + " " + text[match.end():]
+            position = match.start()
+    return _DANGLING.sub("", " ".join(text.split()))
 
 
 def _allergy_phrase(text: str) -> str:
@@ -759,6 +762,44 @@ def check_allergies(allergies: Iterable[str], drugs: Iterable[str]) -> List[Medi
 
 
 _ALLERGENS = "|".join(re.escape(w) for w in sorted({*ALLERGY_CLASS_WORDS, *_NAMES}, key=lambda w: (-len(w), w)))
+# PAR-16: wording that says a drug is tolerated. Drugs are joined by "and" or "or" only: after a comma
+# the next drug may be a further allergen.
+_DRUG_RUN = rf"(?:(?:{_ALLERGENS})\b(?:\s*(?:/|&|\band\b|\bor\b)\s*(?:{_ALLERGENS})\b)*)"
+_AFTER_TOLERATED = (
+    r"(?=\s*(?:$|[,;.()]|(?:well|fine|safely|uneventfully|without|with\s+no|no\s+(?:issue|problem|reaction)s?"
+    r"|previously|before|since|after|and|or|but|in\s+\d{4})\b))"
+)
+_SAFELY = (
+    r"(?:uneventfully|safely|without(?:\s+any)?\s+(?:issue|problem|reaction|incident|difficulty)s?"
+    r"|with\s+no\s+(?:issue|problem|reaction)s?|(?:and\s+)?tolerated(?:\s+(?:it\s+)?well)?|fine)"
+)
+_TOLERATED_FORMS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "tolerated cefazolin", "takes cefazolin", "can take cefazolin"
+        rf"\b(?:tolerat(?:ed|es|ing)|takes|taking|can\s+(?:take|have)|safe\s+to\s+(?:take|give))\s+{_DRUG_RUN}{_AFTER_TOLERATED}",
+        # "has had cefazolin without any problem": bare "had" or "given" may be how the reaction began.
+        rf"\b(?:has\s+had|have\s+had|had\s+had|received|given|taken)\s+{_DRUG_RUN}\s+{_SAFELY}",
+        # "cefazolin - tolerated well", "cephalosporins are fine", "cefazolin was given uneventfully"
+        rf"\b{_DRUG_RUN}\s*(?:[:(\-–]\s*)?(?:(?:was|is|are|were|has\s+been|have\s+been)\s+)?(?:(?:given|taken|used)\s+)?"
+        rf"(?:well[\s-]+)?(?:tolerated(?!\s+(?:{_ALLERGENS})\b)|uneventfully|safely|safe\b|fine\b|okay\b|ok\b)",
+        # "not allergic to cefazolin", "no reaction to cefazolin"
+        rf"\b(?:not\s+allergic\s+to|no\s+(?:known\s+)?(?:allergy|reaction)\s+to)\s+{_DRUG_RUN}",
+    )
+)
+_CLAUSE_EDGE = re.compile(r"[,.;()]|\b(?:but|however|although)\b", re.IGNORECASE)
+_NEXT_DRUG = re.compile(rf"\b(?:{_ALLERGENS})\b", re.IGNORECASE)
+_NEGATED_BEFORE = re.compile(r"(?:\b(?:not|never|cannot|unable|failed|poorly)\b|n't\b)[^,.;]{0,20}$", re.IGNORECASE)
+_NO_REACTION = re.compile(
+    r"\b(?:no|without(?:\s+any)?)\s+(?:known\s+)?(?:reaction|allergy|issue|problem|incident|difficulty)s?\b|\bnot\s+allergic\b",
+    re.IGNORECASE,
+)
+_HARM = re.compile(
+    r"\b(?:anaphyla\w*|angio[- ]?o?edema|rash|hives|urticaria|swelling|swollen|wheez\w*|itch\w*|vomit\w*|nausea\w*|diarrh\w*"
+    r"|headache\w*|dizz\w*|reaction|allerg\w*|intoleran\w*|develop\w*|caus\w*|became|resulted|led\s+to|stopped)\b",
+    re.IGNORECASE,
+)
+_DANGLING = re.compile(r"^[\s,;:\-–]+|(?:[\s,;:\-–(]|\b(?:but|however|although|and|or)\b)+$", re.IGNORECASE)
 # "Allergies: penicillin", "allergic to penicillin", "allergy penicillin". Free text after "allergy"
 # is read only behind "to" or a colon, so "allergy means amoxicillin should not be used" records nothing.
 _ALLERGY_LINE = re.compile(
@@ -780,24 +821,7 @@ _ALLERGEN_FIRST = re.compile(
 # Only a known drug or allergen class word is read after the phrase, so "rash care" records nothing.
 _KNOWN_ALLERGEN_LIST = rf"(?:{_ALLERGENS})\b(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?(?:{_ALLERGENS})\b)*"
 _REACTION_ALLERGY = re.compile(rf"{_REACTION_STEM}{_QUALIFIERS}({_KNOWN_ALLERGEN_LIST})", re.IGNORECASE)
-# PAR-16: a clause after a contrast may record what the patient tolerates, or a further allergen.
-_CLAUSE_BREAK = re.compile(r"\b(?:but|however|although)\b|;|(?<!not )(?<!n't )(?<!never )(?<!been )(?<!be )(?<!to )(?<!poorly )(?=\btolerat)", re.IGNORECASE)
 _ALLERGY_EXCEPTION = re.compile(r"\bexcept\b", re.IGNORECASE)
-_NO_REACTION = re.compile(
-    r"\b(?:not allergic|no (?:known )?(?:reaction|allergy|issue|problem)s?"
-    r"|without (?:any )?(?:reaction|issue|problem|incident|difficulty)s?)\b",
-    re.IGNORECASE,
-)
-_REACTION_WORD = re.compile(
-    r"\b(?:anaphyla\w*|angio[- ]?o?edema|rash|hives|urticaria|swelling|wheez\w*|reaction|allerg\w*|intoleran\w*)\b"
-    r"|(?:\b(?:not|never|cannot|unable|failed|poorly)\b|n't\b)[^,;.]{0,20}\btolerat",
-    re.IGNORECASE,
-)
-_TOLERATED = re.compile(
-    r"\b(?:tolerat\w*|uneventful\w*|safely|safe|fine|okay|ok|takes|taking|taken|received|given|has had|have had|had had"
-    r"|can (?:take|have))\b",
-    re.IGNORECASE,
-)
 # "NKDA except penicillin", "Allergies: none apart from sulfa": the exception is an allergy.
 _ALLERGY_EXCEPT = re.compile(
     r"(?:\bnkda\b|\bno\s+known(?:\s+drug)?\s+allerg(?:y|ies)\b|\ballerg(?:y|ies)\s*[:\-]\s*(?:nil|none)\b)"
@@ -866,7 +890,7 @@ def chart_allergies(text: str) -> List[str]:
             allergen = re.match(rf"(?i)(?:{_ALLERGENS})", phrase)
             if allergen and _RULED_OUT_AFTER.match(phrase[allergen.end():]):
                 continue
-            if re.match(r"(?i)(nil|none|nkda|no known)", phrase):
+            if not phrase or re.match(r"(?i)(nil|none|nkda|no known)", phrase):
                 continue
             found.append(phrase)
     return list(dict.fromkeys(found))
