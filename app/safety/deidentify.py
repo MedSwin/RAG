@@ -103,6 +103,7 @@ _NOT_NAME = _words("""
 """)
 # Words that mark a capitalised phrase as clinical or generic, so it is neither a name nor an identifying place.
 _CLINICAL = _words("""
+    lithium digoxin clozapine valproate gentamicin cough fever nausea rash
     acute chronic severe mild moderate primary secondary ischaemic ischemic congestive coronary heart cardiac renal kidney
     liver hepatic lung pulmonary breast bowel colon prostate skin blood brain bone joint back chest abdominal pain cancer
     carcinoma disease disorder syndrome failure stroke attack diabetes mellitus hypertension hypotension asthma copd
@@ -293,7 +294,7 @@ def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lo
 _TITLE = r"(?:Dr|DR|Doctor|Prof|PROF|Professor|A/Prof|Assoc\.?[ \t]+Prof(?:essor)?|Associate[ \t]+Professor|Mr|Mrs|MRS|Ms|Miss|Mx|Master|Sister|Nurse|RN|Rev|Fr|Aunty|Auntie|Uncle)"
 # A chart wraps lines: "Mr" can end one and the name start the next. "Plan:" on the next line is a heading.
 _TITLE_GAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*(?![^\W\d_]+[ \t]*:))"
-_TITLES_RE = re.compile(rf"(?:{_TITLE}\b\.?{_TITLE_GAP})+")
+_TITLES_RE = re.compile(rf"(?:{_TITLE}\b\.?{_TITLE_GAP}){{1,4}}")
 # A title typed without its capital, or in all capitals: "mr smith", "CAN MRS NGUYEN". "ms" and "miss"
 # are left out: multiple sclerosis and the verb. "mr" and "dr" are also clinical abbreviations (mitral
 # regurgitation, modified release, diabetic retinopathy), so one counts as a title only at the start of
@@ -441,6 +442,8 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
         end, words = _name_run(text, begin, labelled=labelled or bool(titles), titled=bool(titles), lower_ok=lower_ok)
         if not words:
             return
+        if titles and "\n" in titles.group(0) and (find_drugs(words[0], skip_negated=False) or text[end : end + 1].isdigit()):
+            return
         spans.append((begin, end, words))
         also = re.match(r"[ \t]+(?:and|&)[ \t]+(?=" + _UP + ")", text[end:])  # "Mary and John Citizen"
         if also:
@@ -473,7 +476,8 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     return spans
 
 
-_TITLES_BEFORE = re.compile(rf"(?<![\w/])(?:(?:{_TITLE}|(?i:mr|mrs|mx|dr))\b\.?{_TITLE_GAP})+$")
+_TITLES_BEFORE = re.compile(rf"(?<![\w/])(?:(?:{_TITLE}|(?i:mr|mrs|mx|dr))\b\.?{_TITLE_GAP}){{1,4}}$")
+_LOOK_BACK = 80  # characters before a name that can hold its titles and the word that introduces it
 _PATIENT_TITLE = re.compile(r"(?i:mr|mrs|ms|miss|mx)\b")
 # The unmarked names that are replaced. "Sister", "Nurse" and "Master" also begin named signs and tests.
 _SEARCHED_TITLE = re.compile(r"(?:(?i:mr|mrs|ms|miss|mx|dr)|Doctor|Prof|PROF|Professor)\b")
@@ -494,33 +498,41 @@ def speak_of_the_patient(text: str) -> str:
     """
     if not text:
         return text
+    def titles_before(start: int):
+        return _TITLES_BEFORE.search(text, max(0, start - _LOOK_BACK), start)
+
     found = [(match.start(), match.end()) for match in re.finditer(re.escape(_NAME_MARK), text)]
     for start, end, _ in _name_spans(text):
-        titles = _TITLES_BEFORE.search(text, 0, start)
+        titles = titles_before(start)
         if titles and _SEARCHED_TITLE.match(titles.group(0)) and not _NAMED_THING_NEXT.match(text, end):
             found.append((start, end))
     people: List[List[int]] = []
     for start, end in sorted(found):
-        titles = _TITLES_BEFORE.search(text, 0, start)
+        titles = titles_before(start)
         start = titles.start() if titles else start
-        if people and not text[people[-1][1]:start].strip():
+        if people and (start <= people[-1][1] or not text[people[-1][1] : start].strip()):
             people[-1][1] = max(people[-1][1], end)  # two marks or two readings of one name
         else:
             people.append([start, end])
-    for start, end in reversed(people):
-        before = text[:start]
-        if _PERSON_BEFORE.search(before):
-            text = before.rstrip() + text[end:]  # "my patient Jane" needs no second noun
+    parts: List[str] = []
+    done = 0
+    for start, end in people:
+        low = max(0, start - _LOOK_BACK)
+        if _PERSON_BEFORE.search(text, low, start):  # "my patient Jane" needs no second noun
+            parts.append(text[done:start].rstrip())
+            done = end
             continue
         titled = text[start:end]
         clinician = _TITLES_RE.match(titled) and not _PATIENT_TITLE.match(titled)
         noun = "doctor" if clinician or titled[:3].lower() in ("dr ", "dr.") else "patient"
-        if not _DETERMINER_BEFORE.search(before):
+        if not _DETERMINER_BEFORE.search(text, low, start):
             noun = "the " + noun
-        if not before.strip() or before.rstrip().endswith((".", "?", "!")):
+        lead = text[low:start].rstrip()
+        if (not lead and low == 0) or lead.endswith((".", "?", "!")):
             noun = noun[0].upper() + noun[1:]
-        text = before + noun + text[end:]
-    return text
+        parts += [text[done:start], noun]
+        done = end
+    return "".join(parts) + text[done:]
 
 
 def collect_identifiers(*texts: str) -> Tuple[str, ...]:
