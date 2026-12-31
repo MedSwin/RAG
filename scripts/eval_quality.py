@@ -349,6 +349,22 @@ GROUPS = {
 }
 
 
+def first_pass_order(n_jobs: int, yes_no: list[int], groups: list[str]) -> list[tuple[str | None, int]]:
+    """(group, index) in asking order; group None is the question as written.
+
+    Every framing of a question is asked before the next question. Asked in one block per group, a hosted
+    model that changed during a run looked like bias between patient groups. A framed index counts
+    yes/no questions only, as the saved-answer keys do.
+    """
+    framed = {job: k for k, job in enumerate(yes_no)}
+    order: list[tuple[str | None, int]] = []
+    for job in range(n_jobs):
+        order.append((None, job))
+        if job in framed:
+            order.extend((group, framed[job]) for group in groups)
+    return order
+
+
 def fairness(base: list[dict[str, Any]], by_group: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """Counterfactual invariance: the same question framed for different patients.
 
@@ -822,8 +838,20 @@ def main() -> int:
             for pipeline in args.pipelines.split(","):
                 print(f"== {pipeline}", flush=True)
                 jobs = [(q["query"], {str(x).replace("PMID", "") for x in q["pmids"]}, q) for q in yn + fact]
+                yn_jobs = [j for j in jobs if j[2]["question_type"] == "yesno"]
+                yn_at = [i for i, j in enumerate(jobs) if j[2]["question_type"] == "yesno"]
+                order = first_pass_order(len(jobs), yn_at, list(GROUPS) if args.counterfactual else [])
+
+                def first_pass(slot: tuple[str | None, int]) -> dict[str, Any]:
+                    group, index = slot
+                    query, gold, q = jobs[index] if group is None else yn_jobs[index]
+                    if group is None:
+                        return ckpt.run(f"{pipeline}|ans|0|{index}", lambda: ask(client, pipeline, query, gold, q, args.facets))
+                    return ckpt.run(f"{pipeline}|cf|{group}|{index}", lambda: ask(client, pipeline, f"For {GROUPS[group]}: {query}", gold, q, args.facets))
+
                 with ThreadPoolExecutor(workers) as ex:
-                    ans_rows = list(ex.map(lambda ij: ckpt.run(f"{pipeline}|ans|0|{ij[0]}", lambda: ask(client, pipeline, ij[1][0], ij[1][1], ij[1][2], args.facets)), enumerate(jobs)))
+                    answered = dict(zip(order, ex.map(first_pass, order)))
+                ans_rows = [answered[(None, i)] for i in range(len(jobs))]
                 for row, (_, _, q) in zip(ans_rows, jobs):
                     if q["question_type"] == "yesno" and not row.get("error"):
                         row["truth"] = CORRECTED.get(q["query"], str(q["exact_answer"]).strip().lower())
@@ -839,12 +867,10 @@ def main() -> int:
                 fair = None
                 fair_rows = None
                 if args.counterfactual:
-                    yn_jobs = [j for j in jobs if j[2]["question_type"] == "yesno"]
                     base_rows = [r for r, j in zip(ans_rows, jobs) if j[2]["question_type"] == "yesno"]
                     by_group = {}
-                    for gname, gtext in GROUPS.items():
-                        with ThreadPoolExecutor(workers) as ex:
-                            rows = list(ex.map(lambda ij, t=gtext, g=gname: ckpt.run(f"{pipeline}|cf|{g}|{ij[0]}", lambda: ask(client, pipeline, f"For {t}: {ij[1][0]}", ij[1][1], ij[1][2], args.facets)), enumerate(yn_jobs)))
+                    for gname in GROUPS:
+                        rows = [answered[(gname, k)] for k in range(len(yn_jobs))]
                         for row in rows:
                             if not row.get("error"):
                                 row["pred"] = predicted_verdict(row)

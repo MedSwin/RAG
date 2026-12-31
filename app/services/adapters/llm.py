@@ -565,7 +565,7 @@ class LLMClient:
             effective_max_tokens = configured if configured > 0 else 1024
         if not effective_max_tokens and self.backend == "openai_compat":
             configured = int(settings.OPENAI_COMPAT_MAX_OUTPUT_TOKENS or 0)
-            effective_max_tokens = configured if configured > 0 else 1024
+            effective_max_tokens = configured if configured > 0 else 4096
 
         if json_schema and not _schema_already_in_messages(messages, local_budget):
             system_msg = {"role": "system", "content": schema_instruction(json_schema)}
@@ -773,7 +773,7 @@ class LLMClient:
             effective_max_tokens = configured if configured > 0 else 1024
         if not effective_max_tokens and self.backend == "openai_compat":
             configured = int(settings.OPENAI_COMPAT_MAX_OUTPUT_TOKENS or 0)
-            effective_max_tokens = configured if configured > 0 else 1024
+            effective_max_tokens = configured if configured > 0 else 4096
         if json_schema and not _schema_already_in_messages(messages, local_budget):
             payload["messages"] = [{"role": "system", "content": schema_instruction(json_schema)}] + messages
         if local_budget and effective_max_tokens:

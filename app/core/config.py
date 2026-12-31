@@ -94,9 +94,11 @@ class Settings(BaseSettings):
     OPENAI_COMPAT_BASE_URL: Optional[str] = None
     OPENAI_COMPAT_API_KEY: Optional[str] = None
     OPENAI_COMPAT_MODEL: str = "google/gemini-3.5-flash"
-    OPENAI_COMPAT_MAX_OUTPUT_TOKENS: int = 1024
+    # A ceiling, not a target. Full structured answers run to about 1,000 tokens and some routes spend
+    # part of the budget on reasoning; 1,024 cut about one reply in five, which was then withheld.
+    OPENAI_COMPAT_MAX_OUTPUT_TOKENS: int = 4096
     # Output cap for the one retry of a hosted synthesis reply that was cut at the first cap.
-    SYNTHESIS_LENGTH_RETRY_MAX_TOKENS: int = 2048
+    SYNTHESIS_LENGTH_RETRY_MAX_TOKENS: int = 8192
     FREE_ROUTER_API_URL: Optional[str] = None
     FREE_ROUTER_API_KEY: Optional[str] = None
     SYSTEM_EVAL_MODE: bool = False
