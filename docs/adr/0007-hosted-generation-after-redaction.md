@@ -30,6 +30,11 @@ FreeRouter forwards prompts to outside model providers. In the 13 December 2026 
 - Answer wording may be written by the hosted `fr-fast` route, which can resolve to a Gemini model, from redacted text. The yes/no decision model stays pinned to `jev/jev-latest` (ADR 0006). This applies only once step 3 is done.
 - Step 3 is not done. Hosted generation stays off outside evaluation runs (`ALLOW_HOSTED_MODELS` defaults to false in `app/core/config.py`) until a live probe with redaction on has been run.
 
+### Step 3 done, 31 December 2026 (approved by the product owner in advance, on the probes passing)
+- Live probes ran on commit `1630691` with the real router, a synthetic chart and a proxy that recorded every request body to it. 40 hosted chat and decision requests across seven streamed questions carried no trace of the synthetic patient's name, record number, date of birth (in the form the chart used) or street. A stopped question sent none.
+- Hosted generation may now be enabled outside evaluation. `ALLOW_HOSTED_MODELS` still defaults to false, so a deployment has to turn it on.
+- Limits: the probes covered chat and decision calls, not hosted embedding or rerank, which were local in that run. Names that are not labelled, titled or listed can still reach the hosted model, as accepted on 30 December 2026.
+
 ## Consequences
 - With hosted generation the model does not see stop dates. A medicine that only its date kept relevant is named to the model without the date. The fixed medication rules still read the original chart and question.
 - Redacted patient text leaves the machine, which raises Australian Privacy Principle 8 (cross-border disclosure). Pattern-based redaction reduces the risk of identification; it does not remove it.
