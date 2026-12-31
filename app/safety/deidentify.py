@@ -172,6 +172,7 @@ _CAP = rf"{_UP}{_LETTER}*(?:['’\-]{_LETTER}+)*"
 # Only a short word keeps its full stop ("St. Mary"); after a longer one the sentence has ended.
 _CAP_RUN = rf"(?:(?:{_CAP}|{_UP}{_LETTER}{{0,2}}\.)[ \t]+)"
 _NAME_MARK = "[REDACTED_NAME]"
+_NAME_PREFIX = r"(?:(?:al|el|d)[-'’])"  # "al-Rashid", "d'Angelo"
 # Given names that are not ordinary English, months, or clinical words. Used only on patient
 # text, so "Margaret needs a dose" is redacted even when the chart never labelled the name.
 # Months and words such as May stay out of this list.
@@ -232,7 +233,7 @@ def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lo
         bare = _bare(raw)
         # "Mr Young", "Mrs Ward": directly after a title, these everyday words are surnames.
         surname_word = titled and not words and bare in _SURNAME_WORDS and bool(re.match(_UP, raw))
-        if bare in _NOT_NAME and not surname_word and not (words and bare in _PARTICLES):
+        if bare in _NOT_NAME and not surname_word and bare not in _PARTICLES:  # "de Souza": judged below
             break
         if re.match(r"[ \t]*[:=]", text[match.end():]):
             # "Age:" is a chart label. After a title, "Mrs Wexford:" is still her name.
@@ -241,7 +242,7 @@ def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lo
                 words.append(raw)
                 end = match.end()
             break
-        capital = bool(re.match(_UP, raw))
+        capital = bool(re.match(rf"{_NAME_PREFIX}?{_UP}", raw))
         if bare in _PARTICLES and not capital or (words and bare in _PARTICLES):
             # "van der Merwe": a particle counts only when a surname follows the run of particles.
             follows = re.match(rf"(?:[ \t]+(?:{'|'.join(sorted(_PARTICLES))}))*[ \t]+({_LETTER}+)", text[match.end():])
@@ -285,7 +286,9 @@ def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lo
 
 
 _TITLE = r"(?:Dr|DR|Doctor|Prof|PROF|Professor|A/Prof|Assoc\.?[ \t]+Prof(?:essor)?|Associate[ \t]+Professor|Mr|Mrs|MRS|Ms|Miss|Mx|Master|Sister|Nurse|RN|Rev|Fr)"
-_TITLES_RE = re.compile(rf"(?:{_TITLE}\b\.?[ \t]+)+")
+# A chart wraps lines: "Mr" can end one and the name start the next. "Plan:" on the next line is a heading.
+_TITLE_GAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*(?![^\W\d_]+[ \t]*:))"
+_TITLES_RE = re.compile(rf"(?:{_TITLE}\b\.?{_TITLE_GAP})+")
 # A title typed without its capital, or in all capitals: "mr smith", "CAN MRS NGUYEN". "ms" and "miss"
 # are left out: multiple sclerosis and the verb. "mr" and "dr" are also clinical abbreviations (mitral
 # regurgitation, modified release, diabetic retinopathy), so one counts as a title only at the start of
@@ -317,7 +320,9 @@ def _uncased_titled_spans(text: str) -> List[Tuple[int, int, List[str]]]:
             continue
         words: List[str] = []
         begin = end = pos = match.end()
-        while len(words) < 2:
+        while sum(_bare(item) not in _PARTICLES for item in words) < 2:
+            if words and _bare(words[0]) in _PARTICLES and _bare(words[-1]) not in _PARTICLES:
+                break  # "de la cruz" is one surname
             word = _WORD_RE.match(text, pos)
             if not word:
                 break
@@ -369,7 +374,9 @@ _CUE = re.compile(
 )
 # "Daughter (Aroha)", "Son: Rangi 0491 570 313": without the bracket or number it reads as family history.
 _RELATIVE = re.compile(rf"\b(?i:{_RELATION})[ \t]*(?:\((?={_CAP}(?:[ \t]+{_CAP})?\))|[:\-–][ \t]*(?={_CAP}(?:[ \t]+{_CAP})?[ \t,(]*(?:ph|mob|\+61|0\d|\[REDACTED_PHONE)))")
-_TITLED = re.compile(rf"(?<![\w/]){_TITLE}\b\.?[ \t]+(?={_UP})")
+_TITLED = re.compile(
+    rf"(?<![\w/]){_TITLE}\b\.?{_TITLE_GAP}(?=(?:(?:{'|'.join(sorted(_PARTICLES))})[ \t]+)*{_NAME_PREFIX}?{_UP})"
+)
 # "Margaret Castellano is a 67-year-old", "Thanh Rautenbach, 54M", "Aroha Hale (DOB".
 _INTRODUCED = re.compile(
     rf"(?<![\w'’\-])(?={_UP})(?P<name>{_CAP_RUN}{{0,3}}{_CAP})"
@@ -437,11 +444,14 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     return spans
 
 
-_TITLES_BEFORE = re.compile(rf"(?<![\w/])(?:(?:{_TITLE}|(?i:mr|mrs|mx|dr))\b\.?[ \t]+)+$")
+_TITLES_BEFORE = re.compile(rf"(?<![\w/])(?:(?:{_TITLE}|(?i:mr|mrs|mx|dr))\b\.?{_TITLE_GAP})+$")
 _PATIENT_TITLE = re.compile(r"(?i:mr|mrs|ms|miss|mx)\b")
 # The unmarked names that are replaced. "Sister", "Nurse" and "Master" also begin named signs and tests.
 _SEARCHED_TITLE = re.compile(r"(?:(?i:mr|mrs|ms|miss|mx|dr)|Doctor|Prof|PROF|Professor)\b")
 _PERSON_BEFORE = re.compile(rf"\b(?i:patient|pt|client|{_RELATION})[ \t]*,?[ \t]+$")
+_NAMED_THING_NEXT = re.compile(
+    r"(?:['’]s)?[ \t]+(?:sign|syndrome|score|criteria|nodule|reflex|manoeuvre|maneuver|classification)\b", re.IGNORECASE
+)
 _DETERMINER_BEFORE = re.compile(r"\b(?i:the|a|an|this|that|my|our|his|her|their|your)[ \t]+$")
 
 
@@ -458,7 +468,7 @@ def speak_of_the_patient(text: str) -> str:
     found = [(match.start(), match.end()) for match in re.finditer(re.escape(_NAME_MARK), text)]
     for start, end, _ in _name_spans(text):
         titles = _TITLES_BEFORE.search(text, 0, start)
-        if titles and _SEARCHED_TITLE.match(titles.group(0)):
+        if titles and _SEARCHED_TITLE.match(titles.group(0)) and not _NAMED_THING_NEXT.match(text, end):
             found.append((start, end))
     people: List[List[int]] = []
     for start, end in sorted(found):
