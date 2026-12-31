@@ -166,12 +166,14 @@ class ClaimVerifier:
             return None
         import torch
 
-        # Claim-major, matching the rows read back below. A claim too long to fit stays at 0.0.
-        inputs = [self._fit_input(chunk, claim_for_check(claim)) for claim in claims for chunk in chunks]
-        scores: List[float] = [0.0] * len(inputs)
-        todo = [i for i, text in enumerate(inputs) if text is not None]
         batch = 8
         with self._infer_lock, torch.inference_mode():
+            # Claim-major, matching the rows read back below. A claim too long to fit stays at 0.0.
+            # Sizing the inputs uses the shared tokenizer, which refuses a second thread, so it
+            # happens under the same lock as the batch encoding.
+            inputs = [self._fit_input(chunk, claim_for_check(claim)) for claim in claims for chunk in chunks]
+            scores: List[float] = [0.0] * len(inputs)
+            todo = [i for i, text in enumerate(inputs) if text is not None]
             for i in range(0, len(todo), batch):
                 part = todo[i : i + batch]
                 enc = self._tokenizer(
