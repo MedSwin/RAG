@@ -13,6 +13,7 @@ import asyncio
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -23,11 +24,26 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+def _own_copy(tokenizer):
+    """A copy of the embedder's tokenizer for counting tokens.
+
+    Counting switches truncation off, and a fast tokenizer refuses that change while another thread is
+    encoding with it ("Already borrowed").
+    """
+    try:
+        copy = deepcopy(tokenizer)
+        copy.encode("")  # settle the copy's settings before the two workers share it
+        return copy
+    except Exception as exc:  # noqa: BLE001 - a tokenizer that cannot be copied is used as it is
+        logger.warning("Tokenizer could not be copied for preprocessing: %s", type(exc).__name__)
+        return tokenizer
+
+
 class PreprocessingService:
     """Token-aware dialogue chunking with one bounded worker pool."""
 
     def __init__(self, tokenizer):
-        self.tokenizer = tokenizer
+        self.tokenizer = _own_copy(tokenizer)
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="medswin-preprocess")
 
     async def chunk_medical_dialogues(

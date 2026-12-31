@@ -51,3 +51,20 @@ def test_two_answers_checked_at_once_do_not_collide_in_the_tokenizer() -> None:
 
     with ThreadPoolExecutor(4) as pool:
         assert list(pool.map(check, range(8))) == [[0.5, 0.5]] * 8
+
+
+def test_preprocessing_counts_tokens_on_its_own_copy_of_the_tokenizer() -> None:
+    """Counting tokens switches truncation off, which would change the embedder's tokenizer under it."""
+    from app.services.preprocessing import PreprocessingService
+
+    class _Shared:
+        truncation = True
+
+        def encode(self, text, add_special_tokens=True):
+            self.truncation = False
+            return text.split()
+
+    shared = _Shared()
+    service = PreprocessingService(shared)
+    assert service._count_tokens("two words") == 2
+    assert shared.truncation is True
