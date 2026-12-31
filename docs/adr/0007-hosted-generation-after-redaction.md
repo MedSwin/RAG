@@ -35,6 +35,11 @@ FreeRouter forwards prompts to outside model providers. In the 13 December 2026 
 - Hosted generation may now be enabled outside evaluation. `ALLOW_HOSTED_MODELS` still defaults to false, so a deployment has to turn it on.
 - Limits: the probes covered chat and decision calls, not hosted embedding or rerank, which were local in that run. Names that are not labelled, titled or listed can still reach the hosted model, as accepted on 30 December 2026.
 
+### Gaps found after step 3, 31 December 2026
+- The probes used one synthetic person with a plain name, so they did not show that other name forms passed. Testing afterwards found that commit `1630691` sends these unredacted: surnames with a particle ("de la Cruz", "van der Berg", "al-Rashid", "bin Ahmad"), a name on the line after its title, "KAUR, Harpreet" headers with no label, "Aunty" before a name, Vietnamese and accented names with no cue, and dotted dates of birth. They are fixed in the commits after it.
+- Do not send real patient text to a hosted model from `1630691` or earlier.
+- Still passed to the model: names with no label, title or cue and no listed given name; a mixed-case "Family, Given" followed only by a verb or "post-op"; a preferred name in brackets; a suburb without a postcode; an intersection without a street number.
+
 ## Consequences
 - With hosted generation the model does not see stop dates. A medicine that only its date kept relevant is named to the model without the date. The fixed medication rules still read the original chart and question.
 - Redacted patient text leaves the machine, which raises Australian Privacy Principle 8 (cross-border disclosure). Pattern-based redaction reduces the risk of identification; it does not remove it.

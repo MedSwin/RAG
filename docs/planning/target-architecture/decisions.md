@@ -39,3 +39,4 @@
 - 2026-12-31: A passage tagged to a patient is treated as chart text whatever its source type: the hosted decider and embedder rules, and the chunk routes, apply the care-team rule to it. A chunk listing never spans patients; an operator names one patient.
 - 2026-12-31: The patient's chart never refuses against itself. A warning read from a chart passage, including one note disagreeing with another, is a caution on the answer. Rule-based chart cautions and allergy alerts are unchanged.
 - 2026-12-31: ADR 0007 step 3 is done (live redaction probe on `1630691`). Hosted generation may be enabled outside evaluation; the default stays off.
+- 2026-12-31: Search and ranking read a named person as "the patient"; the medication rules keep the clinician's wording. A name or its redaction mark had dropped every passage under the inclusion threshold (0.005 and 0.391 against 0.895).
