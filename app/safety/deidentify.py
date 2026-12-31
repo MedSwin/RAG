@@ -61,7 +61,7 @@ _MRN_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-_DOB_RE = re.compile(r"\b(?:DOB|date of birth)\s*[:#-]?\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b", re.IGNORECASE)
+_DOB_RE = re.compile(r"\b(?:DOB|D\.O\.B\.?|date of birth)\s*[:#-]?\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b", re.IGNORECASE)
 
 
 def redact_phi_text(text: str) -> str:
@@ -159,7 +159,7 @@ _COMMON_WORDS = _words("""
     skip chase love lord law laws power powers sands still early late more less much many moody noble power walker child
     childs ward garden gardener care carer curry dose test cross means hall house home newton watt joule li
 """)
-_PARTICLES = _words("van von der den de da del della di du dos la le bin binti al el ter")
+_PARTICLES = _words("van von der den de da del della di du dos la le bin binti bint binte ibn thi al el ter")
 _PROTECTED = _EPONYMS | _COMMON_WORDS
 
 # A capitalised word before one of these is a condition ("Duchenne muscular dystrophy"), not a relative.
@@ -204,7 +204,12 @@ _CHART_LABELS = _words("""
 """)
 
 
-_SURNAME_WORDS = _words("bed call day high home may short ward will young")
+_SURNAME_WORDS = _words("april bed call day high home june may short ward will young")
+
+
+def _unaccented(word: str) -> str:
+    plain = "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c))
+    return plain.replace("đ", "d").replace("Đ", "D")
 
 
 def _bare(word: str) -> str:
@@ -285,7 +290,7 @@ def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lo
     return end, words
 
 
-_TITLE = r"(?:Dr|DR|Doctor|Prof|PROF|Professor|A/Prof|Assoc\.?[ \t]+Prof(?:essor)?|Associate[ \t]+Professor|Mr|Mrs|MRS|Ms|Miss|Mx|Master|Sister|Nurse|RN|Rev|Fr)"
+_TITLE = r"(?:Dr|DR|Doctor|Prof|PROF|Professor|A/Prof|Assoc\.?[ \t]+Prof(?:essor)?|Associate[ \t]+Professor|Mr|Mrs|MRS|Ms|Miss|Mx|Master|Sister|Nurse|RN|Rev|Fr|Aunty|Auntie|Uncle)"
 # A chart wraps lines: "Mr" can end one and the name start the next. "Plan:" on the next line is a heading.
 _TITLE_GAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*(?![^\W\d_]+[ \t]*:))"
 _TITLES_RE = re.compile(rf"(?:{_TITLE}\b\.?{_TITLE_GAP})+")
@@ -385,6 +390,29 @@ _INTRODUCED = re.compile(
 )
 
 
+# A record field after the pair shows a person. A verb or "post-op" also follows a clinical list
+# ("Oedema, Ascites post-op"), so it counts only with a family name in capitals, an initial or a known name.
+_LISTED = re.compile(
+    rf"(?m)^[ \t]*(?:[-•*][ \t]*)?(?P<family>{_CAP}),[ \t]+(?P<given>{_CAP}|{_UP}\.)(?:[ \t]+{_UP}\.)?"
+    r"(?:(?P<record>(?=[ \t]*[,(]?[ \t]*(?:DOB\b|d\.o\.b|MRN\b|URN?\b|\d{1,3}[ \t]*(?:[MF]\b|yo\b|y/o\b|y\.o|years?[ \t]+old\b)|aged\b)))"
+    r"|(?=[ \t]+(?:post-?op\b|(?:(?:was|is)[ \t]+)?(?:seen|reviewed|presented|presents|attended|admitted|discharged)\b)))"
+)
+
+
+def _listed_spans(text: str) -> List[Tuple[int, int, List[str]]]:
+    spans: List[Tuple[int, int, List[str]]] = []
+    for match in _LISTED.finditer(text):
+        family, given = match.group("family"), match.group("given")
+        initial = given.endswith(".")
+        if match.group("record") is None and not (initial or family.isupper() or _bare(given) in _GIVEN_NAME):
+            continue
+        words = [family] if initial else [family, given]
+        if any(_bare(word) in _NOT_NAME or _is_clinical(word) for word in words):
+            continue
+        spans.append((match.start("family"), match.end(), words))
+    return spans
+
+
 def _framed_given_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     """A known given name typed in lower case in a framing clause: "for margaret, is ...?"."""
     spans: List[Tuple[int, int, List[str]]] = []
@@ -428,6 +456,7 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
         take(match.start(), labelled=True)
     spans.extend(_uncased_titled_spans(text))
     spans.extend(_framed_given_spans(text))
+    spans.extend(_listed_spans(text))
     for pattern in (_CUE, _RELATIVE):
         for match in pattern.finditer(text):
             take(match.end(), labelled=False)
@@ -508,7 +537,7 @@ def collect_identifiers(*texts: str) -> Tuple[str, ...]:
                 for part in {word, *word.split("-")}:
                     bare = _bare(part)
                     if len(bare) > 1 and bare not in _NOT_NAME and bare not in _PARTICLES and not _is_clinical(part):
-                        found.add(part)
+                        found.update((part, _unaccented(part)))
     return tuple(sorted(found, key=lambda item: (-len(item), item)))
 
 
@@ -695,7 +724,7 @@ def _redact_unlabelled_given_names(text: str) -> str:
     for match in re.finditer(rf"\b{_UP}{_LETTER}{{2,}}\b", text):
         word = match.group(0)
         bare = _bare(word)
-        if match.start() < done or bare not in _GIVEN_NAME or bare in _NOT_NAME or _is_clinical(word):
+        if match.start() < done or _unaccented(bare) not in _GIVEN_NAME or bare in _NOT_NAME or _is_clinical(word):
             continue
         end = match.end()
         particle = False
@@ -706,7 +735,7 @@ def _redact_unlabelled_given_names(text: str) -> str:
                 break
             if _bare(follows.group(1)) in _NOT_NAME or _is_clinical(follows.group(1)):
                 break
-            particle = particle or follows.start(1) - follows.start() > 1
+            particle = particle or follows.start(1) - follows.start() > 1 or _unaccented(_bare(follows.group(1))) in _PARTICLES
             end = follows.end()
         if end > match.end() and not (
             particle
@@ -714,6 +743,9 @@ def _redact_unlabelled_given_names(text: str) -> str:
             or (_ASKED_ABOUT.search(text, max(0, match.start() - 8), match.start()) and _PERSON_VERB.match(text, end))
         ):
             end = match.end()
+        tail = re.match(rf"-{_UP}[a-zà-ž]+(?![\w-])", text[end:])  # "Wei-Lin", not the cell line "MIA-PaCa-2"
+        if tail:
+            end += tail.end()
         out += [text[done : match.start()], _NAME_MARK]
         done = end
     return "".join(out) + text[done:]
