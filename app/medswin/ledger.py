@@ -2262,7 +2262,8 @@ def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[
     """Pair a chart caution with a selected recommendation for the same drug.
 
     The chart synopsis is not a retrieved passage. A dose line is not a caution.
-    A drug named outside the caution sentence does not form a conflict.
+    A drug named outside the caution sentence does not form a conflict. A retrieved
+    chart passage is the same record as the synopsis, so the two are never paired.
     """
     from app.scoring.coverage import _QUALIFY, _ungoverned_caution
 
@@ -2280,7 +2281,7 @@ def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[
     seen = set()
     if has_caution and (caution or qualify):
         for entry in ledger:
-            if entry.chunk_id == PATIENT_CHART_ID:
+            if entry.chunk_id == PATIENT_CHART_ID or entry.source_type == SourceType.EMR:
                 continue
             for claim in entry.claims:
                 if claim.polarity != EvidencePolarity.SUPPORTS or claim.facet == "safety_contraindications":
@@ -2351,7 +2352,7 @@ def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[
         orders.append((recommendation, "Chart recommendation:"))
     for order_text, label in orders:
         for entry in ledger:
-            if entry.chunk_id == PATIENT_CHART_ID:
+            if entry.chunk_id == PATIENT_CHART_ID or entry.source_type == SourceType.EMR:
                 continue
             for claim in entry.claims:
                 if claim.polarity == EvidencePolarity.QUALIFIES:
@@ -2492,13 +2493,22 @@ def detect_contradictions(ledger: List[EvidenceLedgerEntry]) -> List[Contradicti
         key = (facet, support.chunk_id, conflict.chunk_id)
         if support.chunk_id == conflict.chunk_id or key in seen:
             return
+        # The patient's chart is the subject of the question, not evidence about a treatment. It never
+        # argues with itself, and a warning a model read into it is a caution on the answer, not a reason
+        # to refuse. The medication rules and chart_contradictions read the chart directly.
+        from_chart = conflict.source_type == SourceType.EMR
+        if from_chart and support.source_type == SourceType.EMR:
+            return
         seen.add(key)
+        level = severity or _pair_severity(support, conflict)
+        if from_chart and level == "high":
+            level = "medium"
         pairs.append(
             ContradictionPair(
                 facet=facet,
                 chunk_id_a=support.chunk_id,
                 chunk_id_b=conflict.chunk_id,
-                severity=severity or _pair_severity(support, conflict),
+                severity=level,
                 reason=reason,
                 grade_a=support.evidence_grade.score,
                 grade_b=conflict.evidence_grade.score,
