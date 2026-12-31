@@ -11,6 +11,7 @@ import re
 from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from app.safety.deidentify import has_lower_given_name
 from app.safety.untrusted import quote_untrusted
 from app.services.prompts import premise as premise_prompt
 from app.services.prompts.structured import extract_json_object
@@ -74,7 +75,7 @@ def lead_in_may_name_someone(query: str) -> bool:
     text = query or ""
     lead = text[: len(text) - len(_without_lead_in(text))]
     known = _LEAD_IN_OPENERS | _POPULATION_WORDS
-    return any(
+    return has_lower_given_name(lead) or any(
         word[0].isupper() and any(c.islower() for c in word[1:]) and word not in known
         for word in re.findall(r"[^\W\d_]+", lead)
     )

@@ -37,7 +37,7 @@ Responses include `pipeline`, `generator_profile`, `answer_artifact`, `ranked_ev
 | POST | `/api/v1/storage/index/build` | Build the ANN index (operator) |
 | POST | `/api/v1/storage/benchmark/reset` | Clear one organisation's benchmark data (operator, evaluation mode only) |
 | GET | `/api/v1/storage/stats` | Storage statistics; operator-only fields hidden from other callers |
-| GET | `/api/v1/storage/chunks/{chunk_id}` | One stored chunk (EMR chunks need operator, with the care-team rule above) |
+| GET | `/api/v1/storage/chunks/{chunk_id}` | One stored chunk (chart chunks, and any chunk tagged to a patient, need operator, with the care-team rule above) |
 | POST | `/api/v1/storage/validate` | Validate stored data for one organisation |
 | POST | `/cds-services/{service_id}` | CDS Hooks call for a service (see below) |
 | POST | `/cds-services/{service_id}/feedback` | Feedback on a CDS card |
@@ -71,7 +71,7 @@ The verifier is on by default (`CLAIM_VERIFIER_ENABLED=true`, since 2026-12-11) 
 
 `POST /api/v1/differential` takes `presentation`, `user_id` and `org_id`, and optionally `patient_id` and `session_id`. With authentication on, a named `patient_id` is allowed only when the clinician is on that patient's care team. The same care-team check applies to chat, streamed chat, and the CDS Hooks cards. It is made again when a numbered stream is reattached.
 
-**Operator chart access.** An operator who is not on the patient's care team must send `X-Access-Reason` (10 to 500 characters) with any request that reads the chart: chat, differential, CDS Hooks, stream reattach and cancel, retrieval search with a `patient_id`, reading one chart chunk, and exporting a trace that names a patient. Without it the answer is 403. The reason, user, organisation, patient, route and time are written to `access_overrides` before the chart is read; if that write fails the answer is 503. `GET /api/v1/storage/chunks` leaves chart rows out for a signed operator unless the header is present, and then records the listing with patient `*`. The web pages have no reason field, so an operator cannot chat about a patient outside their care team from the browser.
+**Operator chart access.** An operator who is not on the patient's care team must send `X-Access-Reason` (10 to 500 characters) with any request that reads the chart: chat, differential, CDS Hooks, stream reattach and cancel, retrieval search with a `patient_id`, reading one chart chunk, and exporting a trace that names a patient. Without it the answer is 403. The reason, user, organisation, patient, route and time are written to `access_overrides` before the chart is read; if that write fails the answer is 503. `GET /api/v1/storage/chunks` never lists chart rows or patient-tagged passages across patients; an operator names one `patient_id` to list that patient's rows, under the same care-team or reason rule. A chart chunk that names no patient needs the reason, recorded with patient `*`. The web pages have no reason field, so an operator cannot chat about a patient outside their care team from the browser.
 
 1. The model writes a one-sentence problem representation, key findings and 3 to 5 candidate diagnoses.
 2. Evidence is retrieved for each candidate and finding, merged round-robin.

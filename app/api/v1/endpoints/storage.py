@@ -597,15 +597,19 @@ async def clear_chunks(
         raise HTTPException(status_code=500, detail="Failed to clear chunks")
 
 
-async def _may_list_charts(http_request: Request, org_id: str) -> bool:
-    """A listing spans patients, so a signed operator sees chart rows only with a recorded reason."""
-    user = subject_identity(str(getattr(http_request.state, "user_id", "") or ""))
-    if not settings.ENABLE_AUTH or not user:
+async def _orphan_chart_opened(http_request: Request, org_id: str) -> bool:
+    """A chart row that names no patient: a signed operator reads it only with a recorded reason."""
+    if not settings.ENABLE_AUTH:
         return True
-    if not given_reason(http_request):
+    user = subject_identity(str(getattr(http_request.state, "user_id", "") or ""))
+    if not user or not given_reason(http_request):
         return False
     await require_access_reason(http_request, org_id, user, "*")
     return True
+
+
+def _patient_of(chunk: Dict[str, Any]) -> str:
+    return str(chunk.get("patient_id") or (chunk.get("metadata") or {}).get("patient_id") or "")
 
 
 @router.get("/chunks/{chunk_id}")
@@ -618,13 +622,14 @@ async def get_chunk(
     org_id = bind_org(http_request, org_id)
     try:
         chunk = await storage_service.get_chunk(chunk_id, org_id=org_id)
-        if not chunk or (_is_chart(chunk) and not _is_operator(http_request)):
+        # A passage tagged to a patient is patient text whatever its source type.
+        private = bool(chunk) and (_is_chart(chunk) or bool(_patient_of(chunk)))
+        if not chunk or (private and not _is_operator(http_request)):
             raise HTTPException(status_code=404, detail="Chunk not found")
-        if _is_chart(chunk):
-            patient = chunk.get("patient_id") or (chunk.get("metadata") or {}).get("patient_id")
-            if patient:
-                await require_care_team(http_request, str(patient), org_id)
-            elif not await _may_list_charts(http_request, org_id):
+        if private:
+            if _patient_of(chunk):
+                await require_care_team(http_request, _patient_of(chunk), org_id)
+            elif not await _orphan_chart_opened(http_request, org_id):
                 raise HTTPException(status_code=403, detail="Reading this chart row needs a reason in the X-Access-Reason header")
         return _public_chunk(chunk)
     except HTTPException:
@@ -642,13 +647,21 @@ async def list_chunks(
     limit: int = Query(100, ge=1, le=1000),
     source: Optional[str] = None,
     task: Optional[str] = None,
+    patient_id: Optional[str] = None,
     storage_service: StorageService = Depends(get_storage_service),
 ):
     org_id = bind_org(http_request, org_id)
     try:
         filters: Dict[str, Any] = {"org_id": org_id}
-        if not _is_operator(http_request) or not await _may_list_charts(http_request, org_id):
+        if patient_id:
+            # One chart at a time: its care team, or a reason recorded against that patient.
+            if not _is_operator(http_request):
+                raise HTTPException(status_code=403, detail="An operator role is required to list a chart")
+            await require_care_team(http_request, patient_id, org_id)
+            filters["patient_id"] = patient_id
+        elif settings.ENABLE_AUTH:
             filters["source_type"] = {"$ne": "EMR"}
+            filters["patient_id"] = {"$in": [None, ""]}
         if source:
             filters["metadata.source"] = source
         if task:

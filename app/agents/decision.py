@@ -23,7 +23,7 @@ import httpx
 
 from app.core.config import settings
 from app.safety import drug_rules
-from app.safety.patient_text import question_for_decider
+from app.safety.patient_text import is_patient_linked, question_for_decider
 from app.safety.untrusted import quote_untrusted
 from app.services.medswin.governance import redact_phi_text
 from app.services.prompts import decision as prompt
@@ -199,7 +199,8 @@ def applies(query: str, passages: Sequence[Any]) -> bool:
         return False
     if "\n\nPatient chart:" in query:
         return False
-    return not any(str(getattr(getattr(p, "source_type", ""), "value", getattr(p, "source_type", ""))).upper() == "EMR" for p in passages)
+    # A passage tagged to a patient is patient text whatever its source type.
+    return not any(is_patient_linked(getattr(p, "source_type", ""), getattr(p, "patient_id", None)) for p in passages)
 
 
 def not_checked(query: str, passages: Sequence[Any]) -> Optional[Dict[str, Any]]:

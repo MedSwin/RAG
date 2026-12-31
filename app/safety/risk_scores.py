@@ -57,7 +57,7 @@ def _age_from_chart(text: str) -> Optional[int]:
     for pattern in (_AGE, _COMPACT_AGE_SEX):
         for match in pattern.finditer(text):
             # "her 80-year-old mother": the age comes before the relative it belongs to.
-            # "a 72 year old mother" and "mother of three" are the patient; "80 year old mother" is not.
+            # "a 72 year old mother of three" is the patient; "an 80 year old mother" may be a relative, so it is dropped.
             theirs = re.match(
                 rf"[\s-]*(?:(?:years?|yrs?)[\s-]*)?(?:old[\s-]*)?{KIN}\b(?!\s+of\b)", text[match.end():], re.I
             )

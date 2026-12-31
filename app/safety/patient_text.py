@@ -125,7 +125,7 @@ def document_texts_for_embedding(
         names_by_patient = chart_names_by_patient(rows)
     out: List[str] = []
     for row, text in zip(rows, texts):
-        if str(getattr(row.get("source_type"), "value", row.get("source_type"))).upper() == "EMR":
+        if is_patient_linked(row.get("source_type"), row.get("patient_id")):
             names = names_by_patient.get(str(row.get("patient_id") or ""), ())
             out.append(deidentify_patient_text(text, names))
         else:

@@ -3593,7 +3593,7 @@ def test_a_failed_chunk_file_keeps_the_chart_text_off_disk(tmp_path, monkeypatch
             return _Coll()
 
     class _Client:
-        def __init__(self, _url):
+        def __init__(self, _url, **_options):
             return None
 
         def __getitem__(self, _name):

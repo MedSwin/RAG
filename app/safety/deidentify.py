@@ -189,6 +189,16 @@ _GIVEN_NAME = _words("""
 """)
 
 
+_FRAMED_LOWER = re.compile(r"\b(?:[Ff]or|[Aa]bout|[Rr]egarding)[ \t]+(?P<name>[a-z]+)(?=\s*(?:,|['’]s\b))")
+
+
+# Field names that may follow a titled name before their colon: "Mr Lee Age: 70".
+_CHART_LABELS = _words("""
+    address age allergies allergy assessment bmi diagnosis discharge history hospital impression medication medications
+    meds notes observations plan problems reason review room sex summary unit ward weight
+""")
+
+
 def _bare(word: str) -> str:
     """Lower case, without a final full stop or possessive."""
     return re.sub(r"['’]s?$", "", word.rstrip(".").replace("’", "'").lower())
@@ -199,7 +209,7 @@ def _is_clinical(word: str) -> bool:
     return bare in _CLINICAL or (len(bare) >= 7 and bool(_CLINICAL_SUFFIX.search(bare))) or bool(find_drugs(bare, skip_negated=False, structured=True))
 
 
-def _name_run(text: str, start: int, *, labelled: bool, lower_ok: bool = False, limit: int = 5) -> Tuple[int, List[str]]:
+def _name_run(text: str, start: int, *, labelled: bool, titled: bool = False, lower_ok: bool = False, limit: int = 5) -> Tuple[int, List[str]]:
     """Read a person's name at ``start``: (where it ends, its words). No words when it does not read as one.
 
     ``labelled`` means a label or title says a name comes next, so an eponym or a common word can be one.
@@ -213,7 +223,13 @@ def _name_run(text: str, start: int, *, labelled: bool, lower_ok: bool = False, 
             break
         raw = match.group(0)
         bare = _bare(raw)
-        if re.match(r"[ \t]*[:=]", text[match.end():]) or (bare in _NOT_NAME and not (words and bare in _PARTICLES)):
+        if bare in _NOT_NAME and not (words and bare in _PARTICLES):
+            break
+        if re.match(r"[ \t]*[:=]", text[match.end():]):
+            # "Age:" is a chart label. After a title, "Mrs Wexford:" is still her name.
+            if titled and re.match(_UP, raw) and not raw.isupper() and bare not in _CHART_LABELS and not _is_clinical(raw):
+                words.append(raw)
+                end = match.end()
             break
         capital = bool(re.match(_UP, raw))
         if bare in _PARTICLES and not capital or (words and bare in _PARTICLES):
@@ -352,6 +368,20 @@ _INTRODUCED = re.compile(
 )
 
 
+def _framed_given_spans(text: str) -> List[Tuple[int, int, List[str]]]:
+    """A known given name typed in lower case in a framing clause: "for margaret, is ...?"."""
+    return [
+        (match.start("name"), match.end("name"), [match.group("name")])
+        for match in _FRAMED_LOWER.finditer(text)
+        if match.group("name") in _GIVEN_NAME
+    ]
+
+
+def has_lower_given_name(text: str) -> bool:
+    """Whether a framing clause holds a known given name typed in lower case."""
+    return bool(_framed_given_spans(text or ""))
+
+
 def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     """Every place where a label, title or sentence pattern shows a person's name."""
     spans: List[Tuple[int, int, List[str]]] = []
@@ -359,7 +389,7 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     def take(start: int, labelled: bool, lower_ok: bool = False) -> None:
         titles = _TITLES_RE.match(text, start)
         begin = titles.end() if titles else start
-        end, words = _name_run(text, begin, labelled=labelled or bool(titles), lower_ok=lower_ok)
+        end, words = _name_run(text, begin, labelled=labelled or bool(titles), titled=bool(titles), lower_ok=lower_ok)
         if not words:
             return
         spans.append((begin, end, words))
@@ -376,6 +406,7 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     for match in _TITLED.finditer(text):
         take(match.start(), labelled=True)
     spans.extend(_uncased_titled_spans(text))
+    spans.extend(_framed_given_spans(text))
     for pattern in (_CUE, _RELATIVE):
         for match in pattern.finditer(text):
             take(match.end(), labelled=False)

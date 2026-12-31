@@ -121,11 +121,6 @@ class _Chunks:
     async def get_chunk(self, chunk_id, org_id=None):
         return next((dict(r) for r in self.rows if r["chunk_id"] == chunk_id), None)
 
-    async def list_chunks(self, skip=0, limit=100, filters=None):
-        excluded = ((filters or {}).get("source_type") or {}).get("$ne")
-        return [dict(r) for r in self.rows if r["source_type"] != excluded]
-
-
 @pytest.fixture
 def chunks():
     return _client(storage.router, "/api/v1/storage", {storage.get_storage_service: lambda: _Chunks()})
@@ -136,15 +131,6 @@ def test_an_operator_reading_one_chart_chunk_must_give_a_reason(chunks, members,
     assert chunks.get(url, params={"org_id": "org-a"}, headers=_headers("operator")).status_code == 403
     assert chunks.get(url, params={"org_id": "org-a"}, headers=_headers("operator", REASON)).status_code == 200
     assert [r["patient_id"] for r in records] == ["pt-1"]
-
-
-def test_listing_chunks_shows_an_operator_chart_rows_only_with_a_reason(chunks, members, records):
-    plain = chunks.get("/api/v1/storage/chunks", params={"org_id": "org-a"}, headers=_headers("operator")).json()
-    assert [c["chunk_id"] for c in plain["chunks"]] == ["c-lit"]
-    assert records == []
-    full = chunks.get("/api/v1/storage/chunks", params={"org_id": "org-a"}, headers=_headers("operator", REASON)).json()
-    assert [c["chunk_id"] for c in full["chunks"]] == ["c-lit", "c-emr", "c-orphan"]
-    assert [r["patient_id"] for r in records] == ["*"]
 
 
 def test_a_chart_chunk_with_no_patient_still_needs_a_reason(chunks, members, records):

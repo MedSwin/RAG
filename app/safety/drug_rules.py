@@ -686,15 +686,25 @@ def allergy_classes(allergies: Iterable[str]) -> List[Tuple[str, str]]:
     return list(dict.fromkeys(out))
 
 
-def _allergy_phrase(text: str) -> str:
-    """The allergen phrase up to any treatment cue or contrast: "penicillin but tolerated cefazolin" is "penicillin"."""
-    head = _ALLERGY_STOP.split(_TREATMENT_CUE.split(str(text or ""))[0])[0]
-    return head.strip().rstrip(",/&").strip()
+def _records_tolerance(clause: str) -> bool:
+    """Whether a clause says a drug was taken without harm. A reaction word keeps the clause."""
+    if _NO_REACTION.search(clause):
+        return True
+    return not _REACTION_WORD.search(clause) and bool(_TOLERATED.search(clause))
 
 
 def _tolerance_cut(text: str) -> str:
-    """A recorded allergy text cut at "but" or "tolerated". Other wording is kept as it was given."""
-    return _TOLERANCE_STOP.split(str(text or ""))[0]
+    """A recorded allergy text without the clauses that record a tolerated drug. A further allergen
+    after "but" is kept: missing it is worse than an extra alert."""
+    first, *rest = _CLAUSE_BREAK.split(str(text or ""))
+    return ", ".join(part.strip() for part in [first, *(c for c in rest if not _records_tolerance(c))] if part.strip())
+
+
+def _allergy_phrase(text: str) -> str:
+    """The allergen phrase up to any treatment cue or exception, without what was tolerated:
+    "penicillin but tolerated cefazolin" is "penicillin"."""
+    head = _ALLERGY_EXCEPTION.split(_tolerance_cut(_TREATMENT_CUE.split(str(text or ""))[0]))[0]
+    return head.strip().rstrip(",/&").strip()
 
 
 def _names_drug(phrase: str, drug: str) -> bool:
@@ -708,7 +718,7 @@ def check_allergies(allergies: Iterable[str], drugs: Iterable[str]) -> List[Medi
     """Flag a drug that belongs to the same class as a recorded allergen, or is itself a recorded allergen."""
     alerts: List[MedicationAlert] = []
     seen = set()
-    # PAR-16: text after "but" or "tolerated" is not an allergen, here as in chart_allergies.
+    # PAR-16: a tolerated drug is not an allergen, here as in chart_allergies.
     allergies = [_tolerance_cut(raw) for raw in allergies]
     pairs = allergy_classes(allergies)
     # PAR-14: any drug the allergy text names is an allergen, whatever its class. The name can be outside the table.
@@ -770,9 +780,24 @@ _ALLERGEN_FIRST = re.compile(
 # Only a known drug or allergen class word is read after the phrase, so "rash care" records nothing.
 _KNOWN_ALLERGEN_LIST = rf"(?:{_ALLERGENS})\b(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?(?:{_ALLERGENS})\b)*"
 _REACTION_ALLERGY = re.compile(rf"{_REACTION_STEM}{_QUALIFIERS}({_KNOWN_ALLERGEN_LIST})", re.IGNORECASE)
-# PAR-16: an allergy phrase ends at a contrast or a tolerance: "penicillin but tolerated cefazolin".
-_ALLERGY_STOP = re.compile(r"\b(?:but|however|although|tolerat\w*|except)\b", re.IGNORECASE)
-_TOLERANCE_STOP = re.compile(r"\b(?:but|however|although|tolerat\w*)\b", re.IGNORECASE)
+# PAR-16: a clause after a contrast may record what the patient tolerates, or a further allergen.
+_CLAUSE_BREAK = re.compile(r"\b(?:but|however|although)\b|;|(?<!not )(?<!n't )(?<!never )(?<!been )(?<!be )(?<!to )(?<!poorly )(?=\btolerat)", re.IGNORECASE)
+_ALLERGY_EXCEPTION = re.compile(r"\bexcept\b", re.IGNORECASE)
+_NO_REACTION = re.compile(
+    r"\b(?:not allergic|no (?:known )?(?:reaction|allergy|issue|problem)s?"
+    r"|without (?:any )?(?:reaction|issue|problem|incident|difficulty)s?)\b",
+    re.IGNORECASE,
+)
+_REACTION_WORD = re.compile(
+    r"\b(?:anaphyla\w*|angio[- ]?o?edema|rash|hives|urticaria|swelling|wheez\w*|reaction|allerg\w*|intoleran\w*)\b"
+    r"|(?:\b(?:not|never|cannot|unable|failed|poorly)\b|n't\b)[^,;.]{0,20}\btolerat",
+    re.IGNORECASE,
+)
+_TOLERATED = re.compile(
+    r"\b(?:tolerat\w*|uneventful\w*|safely|safe|fine|okay|ok|takes|taking|taken|received|given|has had|have had|had had"
+    r"|can (?:take|have))\b",
+    re.IGNORECASE,
+)
 # "NKDA except penicillin", "Allergies: none apart from sulfa": the exception is an allergy.
 _ALLERGY_EXCEPT = re.compile(
     r"(?:\bnkda\b|\bno\s+known(?:\s+drug)?\s+allerg(?:y|ies)\b|\ballerg(?:y|ies)\s*[:\-]\s*(?:nil|none)\b)"

@@ -19,7 +19,7 @@ from pathlib import Path
 from app.safety.patient_text import chart_names_for_batch, document_texts_for_embedding
 from app.core.config import settings
 from app.indexes.labels import encode_label
-from app.core.database import get_sync_database, get_database
+from app.core.database import CLIENT_TIMEOUT_OPTIONS, get_sync_database, get_database
 from app.services.adapters.embedding import EmbeddingClient
 try:
     from app.core.indexing import (
@@ -155,7 +155,7 @@ class StorageService:
         if MongoClient is None or UpdateOne is None:
             raise RuntimeError("pymongo is required for chunk storage")
         batch_size = max(1, int(batch_size))
-        client = MongoClient(settings.MONGODB_URL)
+        client = MongoClient(settings.MONGODB_URL, **CLIENT_TIMEOUT_OPTIONS)
         db = client[settings.MONGODB_DATABASE]
         coll = db[collection_name]
 
