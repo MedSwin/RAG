@@ -23,6 +23,7 @@ from app.agents.synthesis import UNGROUNDED_ANSWER, SynthesisAgent
 from app.agents.weights import ReliabilityWeights
 from app.core import progress, telemetry
 from app.core.config import settings
+from app.safety.deidentify import speak_of_the_patient
 from app.safety.verifier import get_verifier
 from app.medswin.abstain import insufficient_answer
 from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores
@@ -201,7 +202,7 @@ async def follow_up_for_model(
         asked.extend(question for question in questions if question.strip())
     patient_text.remember(query, *(part for turn in prior for part in turn))
     clean = patient_text.patient_text_for_model
-    return with_prior_turns(clean(query), [(clean(asked), clean(answer)) for asked, answer in prior])
+    return speak_of_the_patient(with_prior_turns(clean(query), [(clean(asked), clean(answer)) for asked, answer in prior]))
 
 
 async def apply_medication_rules(

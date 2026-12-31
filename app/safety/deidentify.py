@@ -437,6 +437,53 @@ def _name_spans(text: str) -> List[Tuple[int, int, List[str]]]:
     return spans
 
 
+_TITLES_BEFORE = re.compile(rf"(?<![\w/])(?:(?:{_TITLE}|(?i:mr|mrs|mx|dr))\b\.?[ \t]+)+$")
+_PATIENT_TITLE = re.compile(r"(?i:mr|mrs|ms|miss|mx)\b")
+# The unmarked names that are replaced. "Sister", "Nurse" and "Master" also begin named signs and tests.
+_SEARCHED_TITLE = re.compile(r"(?:(?i:mr|mrs|ms|miss|mx|dr)|Doctor|Prof|PROF|Professor)\b")
+_PERSON_BEFORE = re.compile(rf"\b(?i:patient|pt|client|{_RELATION})[ \t]*,?[ \t]+$")
+_DETERMINER_BEFORE = re.compile(r"\b(?i:the|a|an|this|that|my|our|his|her|their|your)[ \t]+$")
+
+
+def speak_of_the_patient(text: str) -> str:
+    """The question as the search and ranking models read it: a person is "the patient".
+
+    The ranking model scores a passage against the words of the question. No passage holds a patient's name,
+    or the mark left where one was removed, and either drags every score under the inclusion threshold. Only a
+    marked name, or one after a patient's or doctor's title, is replaced, so eponyms keep their wording. The
+    medication rules read the clinician's own words instead.
+    """
+    if not text:
+        return text
+    found = [(match.start(), match.end()) for match in re.finditer(re.escape(_NAME_MARK), text)]
+    for start, end, _ in _name_spans(text):
+        titles = _TITLES_BEFORE.search(text, 0, start)
+        if titles and _SEARCHED_TITLE.match(titles.group(0)):
+            found.append((start, end))
+    people: List[List[int]] = []
+    for start, end in sorted(found):
+        titles = _TITLES_BEFORE.search(text, 0, start)
+        start = titles.start() if titles else start
+        if people and not text[people[-1][1]:start].strip():
+            people[-1][1] = max(people[-1][1], end)  # two marks or two readings of one name
+        else:
+            people.append([start, end])
+    for start, end in reversed(people):
+        before = text[:start]
+        if _PERSON_BEFORE.search(before):
+            text = before.rstrip() + text[end:]  # "my patient Jane" needs no second noun
+            continue
+        titled = text[start:end]
+        clinician = _TITLES_RE.match(titled) and not _PATIENT_TITLE.match(titled)
+        noun = "doctor" if clinician or titled[:3].lower() in ("dr ", "dr.") else "patient"
+        if not _DETERMINER_BEFORE.search(before):
+            noun = "the " + noun
+        if not before.strip() or before.rstrip().endswith((".", "?", "!")):
+            noun = noun[0].upper() + noun[1:]
+        text = before + noun + text[end:]
+    return text
+
+
 def collect_identifiers(*texts: str) -> Tuple[str, ...]:
     """The words of every person's name that a label, title or sentence pattern shows in ``texts``.
 
