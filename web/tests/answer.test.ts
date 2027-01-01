@@ -196,3 +196,24 @@ test("each new stage of a waiting question is spoken", () => {
 test("a copied answer says the medication check can miss items, even with no alert", () => {
   assert.match(copyText({ answer: "Give amoxicillin." }), /Medication and allergy checks read free text and can miss items/);
 });
+
+test("removed sentences are shown as unverified and stay out of the copied answer", () => {
+  const withRemoved = response({
+    answer_provenance: {
+      unsupported_claims: [
+        { sentence: "Her CHA2DS2-VASc score is 7.", reason: "claim_verifier" },
+        { sentence: "Her CHA2DS2-VASc score is 7.", reason: "claim_verifier" },
+        { reason: "claim_verifier" },
+      ],
+    },
+  });
+  const view = describeAnswer(withRemoved);
+  assert.deepEqual(view.withheldText.map((w) => w.text), ["Her CHA2DS2-VASc score is 7."]);
+  assert.match(view.withheldText[0]!.why, /claim check/);
+  assert.match(view.removed!, /^3 sentences were withheld/);
+  assert.doesNotMatch(copyText(withRemoved), /score is 7/);
+});
+
+test("a restored answer that kept no removed text lists none", () => {
+  assert.deepEqual(describeAnswer(response({ answer_provenance: { unsupported_claims: [{ reason: "claim_verifier" }] } })).withheldText, []);
+});

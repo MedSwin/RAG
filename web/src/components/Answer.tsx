@@ -78,6 +78,18 @@ function Limits({ view }: { view: AnswerView }) {
         {keyed(warnings).map(({ key, text }) => (
           <li key={key}>{text}</li>
         ))}
+        {view.withheldText.length ? (
+          <li>
+            <Icon name="warning" size={16} /> <strong>Withheld sentences: not verified, not part of the answer</strong>
+            <ul>
+              {view.withheldText.map((w) => (
+                <li key={w.text}>
+                  “{w.text}” <em>Removed because {w.why}.</em>
+                </li>
+              ))}
+            </ul>
+          </li>
+        ) : null}
       </ul>
     </section>
   );

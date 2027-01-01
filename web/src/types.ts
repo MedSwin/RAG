@@ -75,7 +75,7 @@ export type ChatResponse = {
   facet_matrix?: { rows?: FacetRow[] } | null;
   contradictions?: Contradiction[];
   contradiction_ledger?: { pairs?: Contradiction[] } | null;
-  answer_provenance?: { unsupported_claims?: { reason?: string }[] } | null;
+  answer_provenance?: { unsupported_claims?: { reason?: string; sentence?: string }[] } | null;
   medication_safety?: { alerts?: MedicationAlert[]; chart_passages?: number } | null;
   generator_profile?: string | null;
   retrieval_backend?: string | null;

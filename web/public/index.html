@@ -230,6 +230,11 @@
       const gaps = ungated ? [] : (decision.gaps || []);
       const removed = (data.answer_provenance || {}).unsupported_claims || [];
       const reasons = [...new Set(removed.map(r => removalText(r.reason)))];
+      // Shown apart and marked unverified. The browser store keeps no removed text, so a restored answer lists none.
+      const withheldTexts = [...new Map(removed.filter(r => r.sentence).map(r => [r.sentence, removalText(r.reason)]))];
+      const withheldList = withheldTexts.length
+        ? `<div class="notice"><strong>Withheld sentences: not verified, not part of the answer</strong><ul>${withheldTexts.map(([text, why]) => `<li>“${escapeHtml(text)}” <em>Removed because ${escapeHtml(why)}.</em></li>`).join('')}</ul></div>`
+        : '';
       const facets = data.facet_coverage || [];
       const passages = (data.evidence_bundle || {}).passages || [];
       const contradictions = data.contradictions || [];
@@ -258,6 +263,7 @@
         ${limitations.length ? `<ul class="notice">${limitations.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : ''}
         ${checked ? `<p class="${checked.warn ? 'notice' : 'meta'}">${escapeHtml(checked.text)}</p>` : ''}
         ${removed.length ? `<p class="notice">${removed.length} sentence${removed.length === 1 ? ' was' : 's were'} withheld from this answer: ${escapeHtml(reasons.join('; '))}. The withheld text is in the audit trace.</p>` : ''}
+        ${withheldList}
         ${disputed.length ? `<div class="notice"><strong>Sources disagree:</strong><ul>${disputed.map(c => `<li>${escapeHtml(facetName(c.facet))}: ${escapeHtml(c.reason || '')}</li>`).join('')}</ul></div>` : ''}
         <p class="meta">Uncertainty ${escapeHtml(data.uncertainty_level || 'not stated')} · Trace ${escapeHtml(data.trace_id || '')}</p>
         <p class="meta">${MEDICATION_CHECK_NOTE}</p>

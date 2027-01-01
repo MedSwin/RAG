@@ -220,6 +220,8 @@ export type AnswerView = {
   reason: string | null;
   gaps: string[];
   limitations: string[];
+  /** Sentences the checks removed. Shown apart, marked unverified, and never copied out with the answer. */
+  withheldText: { text: string; why: string }[];
   removed: string | null;
   verdict: { text: string; warn: boolean } | null;
   /** Plain words for each degraded check that did not run. Empty when every check ran. */
@@ -251,6 +253,9 @@ export function describeAnswer(response: ChatResponse): AnswerView {
 
   const claims = response.answer_provenance?.unsupported_claims || [];
   const reasons = [...new Set(claims.map((c) => removalText(c.reason)))];
+  const withheldText = [
+    ...new Map(claims.flatMap((c) => (c.sentence ? [[c.sentence, { text: c.sentence, why: removalText(c.reason) }] as const] : []))).values(),
+  ];
   const contradictions = response.contradictions || response.contradiction_ledger?.pairs || [];
   const grade = kind === "answered" || kind === "withheld" ? (naive ? null : gradeText(decision.grade)) : null;
   const checksMissing = kind === "failed" ? [] : checksMissingText(response.degraded_mode);
@@ -279,6 +284,7 @@ export function describeAnswer(response: ChatResponse): AnswerView {
     reason: basis.reason || (withheld ? decision.reason || null : null),
     gaps: naive ? [] : gapTexts(decision),
     limitations: basis.limitations || [],
+    withheldText,
     removed: claims.length
       ? `${claims.length} sentence${claims.length === 1 ? " was" : "s were"} withheld from this answer: ${reasons.join("; ")}. The withheld text is in the audit trace.`
       : null,
