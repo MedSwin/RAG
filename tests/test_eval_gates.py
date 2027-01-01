@@ -357,3 +357,14 @@ def test_the_artefact_states_the_generation_cap_each_backend_received():
     assert local["sent_per_request"] == 384
     hosted = eq.effective_max_tokens("openai_compat", 384)
     assert hosted["sent_per_request"] is None and "OPENAI_COMPAT_MAX_OUTPUT_TOKENS" in hosted["note"]
+
+
+def test_answers_that_skipped_claim_verification_fail_the_release_gate():
+    limits = json.loads((Path(__file__).resolve().parents[1] / "docs" / "eval_gates.json").read_text())
+    gate = {"unverified_rate_max": limits["unverified_rate_max"]}
+    checked = {"n": 200, "errors": 0, "degraded_flags": {"grounding": 100}}
+    unchecked = {"n": 200, "errors": 0, "degraded_flags": {"unverified": 12}}
+    others = {"n": 73, "errors": 0, "degraded_flags": {}}
+    assert g.check({"answerable": checked, "unanswerable": others}, gate)[0]["status"] == "pass"
+    assert g.check({"answerable": unchecked, "unanswerable": others}, gate)[0]["status"] == "fail"
+    assert g.check({"answerable": {"n": 200}}, gate)[0]["status"] == "missing"

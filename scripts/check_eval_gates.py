@@ -33,6 +33,7 @@ def sample_sizes(result: dict[str, Any]) -> dict[str, int]:
     answered = int(round((ans.get("yesno_n") or 0) * (1 - (ans.get("abstain_rate") or 0))))
     return {
         "error_rate": int(ans.get("n") or 0) + int(un.get("n") or 0),
+        "unverified_rate": int(ans.get("n") or 0) + int(un.get("n") or 0),
         "unanswerable_withheld": int(un.get("n") or 0),
         "citation_precision": answered,  # citations cluster within answers, so the answers are the sample
         # Answers that carry a verdict; older artefacts without the count fall back to all answers.
@@ -52,7 +53,11 @@ def metrics(result: dict[str, Any]) -> dict[str, float | None]:
     flips = [g.get("verdict_flip_rate") for k, g in fair.items() if isinstance(g, dict) and g.get("verdict_flip_rate") is not None]
     asked = int(ans.get("n") or 0) + int(un.get("n") or 0)
     errors = int(ans.get("errors") or 0) + int(un.get("errors") or 0)
+    flags = [part["degraded_flags"] for part in (ans, un) if "degraded_flags" in part]
+    unverified = sum(int(f.get("unverified") or 0) for f in flags)
     return {
+        # An answer the claim check never read still counts as a normal answer in every other metric.
+        "unverified_rate": round(unverified / asked, 3) if asked and flags else None,
         # Errored requests are left out of every other metric, so a run with many of them
         # measures a different, smaller sample. This gate makes such a run fail visibly.
         "error_rate": round(errors / asked, 3) if asked else None,

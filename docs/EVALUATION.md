@@ -495,6 +495,7 @@ The run started at 20:23 on 31 December and finished at 13:48 on 1 January. It w
 | `scripts/check_eval_gates.py` | Limit | Value | n | Status |
 | --- | --- | --- | --- | --- |
 | Error rate | at most 0.02 | 0.0 | 273 | pass |
+| Answers the claim check did not read (added after the run) | at most 0.02 | 0.0 | 273 | pass |
 | Unanswerable withheld | at least 0.95 | 0.986 | 73 | inconclusive |
 | Citation precision (raw) | at least 0.95 | 0.963 | 171 | inconclusive |
 | Yes/no accuracy when answered | at least 0.85 | 0.992 | 121 | pass |
