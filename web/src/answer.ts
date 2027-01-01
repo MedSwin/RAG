@@ -18,7 +18,7 @@ export const PIPELINE_NAMES: Record<string, string> = {
   all: "Compare all",
 };
 
-const ALERT_LINE = /^(Medication rule alert:|MEDICATION CHECK INCOMPLETE:)/;
+const ALERT_LINE = /^(Medication rule alert:|MEDICATION CHECK INCOMPLETE:|Chart conflict:)/;
 
 /**
  * Separate the medication alerts from the answer. The server writes them as lines near the top, but

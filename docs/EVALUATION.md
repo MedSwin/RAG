@@ -542,6 +542,16 @@ These changes came after the full run above and were **not** part of it: ranking
 - Live streamed probes on `f94ae11` (13 probes, `full` and hosted writing): no synthetic patient detail in any hosted request body. A follow-up that does not name the condition, and a question naming no condition, were withheld for lack of evidence.
 - Unit tests: 1,789 Python and 80 web.
 
+### Changes after `f94ae11` (1 January 2027, `4ee6f7a`)
+
+Also not part of the full run: treating place names and years as no sign of a medical question; dropping one passage with no source identity instead of withholding; reading names after the first comma of a recorded allergy list as current medicines; searching two people joined in one question as "the patient" and "another patient"; requiring the operator role for dashboard reads.
+
+- The push passed the change gate (40 questions): no wrong verdict, 23 right verdicts against a baseline of 12 to 13 with one lost, 8 of 8 unanswerable withheld, no errored request or decision. Abstention changed on 15% of questions against the baseline.
+- The previous push had 25 right verdicts. The two differences: the claim check removed the model's only sentence on one question, and `fr-decider` left another unsettled (probability 0.78 against 0.83). Neither question touches the changed code paths.
+- Across 373 evaluation questions, the only ones newly out of scope are "capital of France" and "weather in Melbourne tomorrow".
+- Live streamed probes on `4ee6f7a` (13 probes): no synthetic patient detail in any hosted request body.
+- Unit tests: 1,806 Python and 80 web.
+
 ## Graded gate with repeats and counterfactuals (`fr-fast`, 29 to 30 December 2026)
 
 Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --n-factoid 0 --n-unanswerable 73 --pipelines two-stage --repeats 3 --counterfactual --label graded-frfast-yn200-final`

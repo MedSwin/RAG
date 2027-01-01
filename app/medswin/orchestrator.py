@@ -28,11 +28,13 @@ from app.safety.verifier import get_verifier
 from app.medswin.abstain import ABSTENTION_OPENING, insufficient_answer
 from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores
 from app.medswin.gate import EvidenceGate, has_identity
+from app.medswin.search_question import search_question
 from app.medswin.ledger import (
     adjudicate_contradictions,
     apply_claim_alignment,
     build_retrieval_ledger,
     audit_chunk_ids,
+    caution_current_medicine,
     chart_contradictions,
     cited_caution_passages,
     detect_contradictions,
@@ -41,6 +43,7 @@ from app.medswin.ledger import (
     merge_agent_claims,
 )
 from app.medswin.topical import (
+    question_in_scope,
     INTENT_EFFICACY,
     LITERATURE_CAVEAT,
     population_caveat,
@@ -553,6 +556,21 @@ def _chart_synopsis(chunks: List, budget: int = 140) -> str:
 _MEDICATION_CHART_LIMIT = 20
 
 
+def chart_conflict_lines(contradictions) -> List[str]:
+    """One line for each current medicine that met a safety warning and was answered, not refused."""
+    medicines = sorted({pair.current_medicine for pair in contradictions or [] if pair.current_medicine and not pair.resolved})
+    return [
+        f"Chart conflict: the chart lists {medicine} as a current medicine, and the evidence carries a safety "
+        "warning against it. Review before it is continued."
+        for medicine in medicines
+    ]
+
+
+def lead_with_chart_conflicts(answer: str, contradictions) -> str:
+    lines = chart_conflict_lines(contradictions)
+    return "\n".join(lines) + "\n\n" + answer if lines else answer
+
+
 def medication_alert_lines(check: Optional[MedicationCheck]) -> List[str]:
     """One sentence per critical or warning alert, for the top of the answer."""
     lines: List[str] = []
@@ -828,6 +846,7 @@ class MedSwinOrchestrator:
                         degraded,
                         check_text=f"{said}\n{answer}",
                     )
+                    answer = lead_with_chart_conflicts(answer, evidence_bundle.contradictions)
                     citations = self._citations(evidence_bundle)
                     trace.completed_at = datetime.utcnow()
                     trace.final_answer = answer
@@ -932,6 +951,9 @@ class MedSwinOrchestrator:
                     check_text=f"{said}\n{answer}",
                 )
                 if medication_check.alerts or degraded.get("medication_rules"):
+                    answer_artifact.rendered_text = answer
+                if chart_conflict_lines(evidence_bundle.contradictions):
+                    answer = lead_with_chart_conflicts(answer, evidence_bundle.contradictions)
                     answer_artifact.rendered_text = answer
                 if (
                     not answer_artifact.abstained
@@ -1208,6 +1230,18 @@ class MedSwinOrchestrator:
             empty = EvidenceBundle(passages=[], total_tokens=0, cpg_count=0, emr_count=0, lit_count=0)
             return empty, None
 
+        # A chart patient's question is also ranked in the words of the fact that decides it.
+        rewritten = None
+        if self.policy.enable_reranker and _patient_chart(retrieval_query) and question_in_scope(query):
+            rewritten = await search_question(self.supervisor, query, _patient_chart(retrieval_query))
+            trace.tool_calls.append(
+                ToolCall(
+                    tool_name="retrieval.search_question",
+                    parameters={},
+                    result={"search_question": redact_phi_text(rewritten) if rewritten else None},
+                )
+            )
+
         source_type_filter = SourceType.CPG if constraints.get("guideline_only") else None
         facets = query_spec.facets or QueryNormalizer.build_facets(query, query_spec, constraints, patient_id)
         if not query_spec.facets:
@@ -1285,11 +1319,14 @@ class MedSwinOrchestrator:
             # The chart's caution lines ride on that query so allergy and safety text ranks. They also
             # sink a passage that answers the question and says nothing about them, so with a chart the
             # question is scored alone as well.
-            also: Dict[str, str] = {}
+            also: Dict[str, List[str]] = {}
             if _patient_chart(retrieval_query):
                 alone = LexicalRetriever.focus_query(topic_query(expand_query(query, hints)))
-                if alone != searched:
-                    also["also"] = alone
+                wordings = [alone] if alone != searched else []
+                if rewritten:
+                    wordings.append(rewritten)
+                if wordings:
+                    also["also"] = wordings
             candidates, rerank_trace = await self.retriever.rerank(searched, candidates, **also)
             rerank_trace.iteration = iteration
             trace.rerank_traces.append(rerank_trace)
@@ -1414,6 +1451,7 @@ class MedSwinOrchestrator:
                 _patient_chart(retrieval_query),
                 audited_ledger,
             )
+            contradictions = caution_current_medicine(_patient_chart(retrieval_query), audited_ledger, contradictions)
             check = self.gate.check(
                 selected_ledger,
                 facets,

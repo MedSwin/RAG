@@ -77,7 +77,17 @@ def _searched(patient_query):
 def test_a_chart_search_also_scores_the_question_alone():
     query, also = _searched(WITH_CHART)[0]
     assert "penicillin" in query
-    assert also and "penicillin" not in also and "anticoagulant" in also
+    assert also and all("penicillin" not in text for text in also) and "anticoagulant" in also[0]
+
+
+def test_a_chart_search_also_scores_the_model_s_search_question(monkeypatch):
+    async def rewrite(client, question, chart):
+        return "Which anticoagulant suits a patient with atrial fibrillation?"
+
+    monkeypatch.setattr("app.medswin.orchestrator.search_question", rewrite)
+    # The fixture's short question has no word the scope check counts as medical.
+    monkeypatch.setattr("app.medswin.orchestrator.question_in_scope", lambda query: True)
+    assert _searched(WITH_CHART)[0][1][-1] == "Which anticoagulant suits a patient with atrial fibrillation?"
 
 
 def test_a_search_without_a_chart_scores_once():

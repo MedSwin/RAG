@@ -28,6 +28,14 @@ def _no_hosted_decision_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_search_rewrite_by_default(monkeypatch):
+    """Unit tests must not call a model to reword a search. A test of the step turns it on."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "SEARCH_REWRITE_ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
 def _care_team_allows_by_default(monkeypatch, request):
     """Most unit tests have no care-team store. Tests of the check itself replace this."""
     if request.path.name == "test_care_team.py":

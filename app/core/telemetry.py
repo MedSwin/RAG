@@ -289,6 +289,7 @@ def release_stamp() -> Dict[str, str]:
             "CLAIM_VERIFIER_ENABLED",
             "CLAIM_VERIFIER_MIN_SUPPORT",
             "PREMISE_CHECK_ENABLED",
+            "SEARCH_REWRITE_ENABLED",
             "DECISION_MODEL_ENABLED",
             "DECISION_MODEL",
             "DECISION_MIN_PROBABILITY",

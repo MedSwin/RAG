@@ -54,3 +54,5 @@
 - 2027-01-01: In a recorded allergy list ("Allergies: aspirin, Zocor"), names after the first comma also count as current medicines, so they can raise an interaction alert, including some false ones.
 - 2027-01-01: Two people joined in one question are searched as "the patient" and "another patient".
 - 2027-01-01: Dashboard statistics, dataset, ingestion status and model reads need the operator role when the caller signs in.
+- 2027-01-02: With a patient chart, a model writes a short search question carrying the chart fact that decides the answer, from redacted text. Passages are also ranked against it; it is never shown and may not add or drop a drug.
+- 2027-01-02: A current medicine on the chart against a safety warning is answered with a "Chart conflict" caution instead of withheld. Other high-severity conflicts still withhold.

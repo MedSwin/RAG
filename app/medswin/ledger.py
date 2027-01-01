@@ -2433,6 +2433,32 @@ def chart_contradictions(chart: str, ledger: List[EvidenceLedgerEntry]) -> List[
     ]
 
 
+def caution_current_medicine(
+    chart: str, ledger: List[EvidenceLedgerEntry], pairs: List[ContradictionPair]
+) -> List[ContradictionPair]:
+    """Lower a high conflict between a medicine the patient is on and a safety warning, and name it.
+
+    The answer to such a question is usually to stop the medicine, which refusing cannot say (owner,
+    2027-01-02). A conflict between two sources, or one the chart itself warns about, still withholds.
+    """
+    chart_ids = {PATIENT_CHART_ID} | {entry.chunk_id for entry in ledger if entry.source_type == SourceType.EMR}
+    notes = [chart, *(entry.text or "" for entry in ledger if entry.source_type == SourceType.EMR)]
+    current = intervention_tokens(_chart_continuation_text("\n".join(notes)))
+    cautioned = []
+    for pair in pairs:
+        named = current & intervention_tokens(pair.reason.rsplit("|", 1)[-1])
+        if (
+            pair.severity == "high"
+            and not pair.resolved
+            and named
+            and len(chart_ids & {pair.chunk_id_a, pair.chunk_id_b}) == 1
+            and not pair.reason.startswith("Chart caution:")
+        ):
+            pair = pair.model_copy(update={"severity": "medium", "current_medicine": ", ".join(sorted(named))})
+        cautioned.append(pair)
+    return cautioned
+
+
 def _weak_patient_mention(entry: EvidenceLedgerEntry, claim: EvidenceClaim) -> bool:
     """True when a patient word names the drug but the line is not an order."""
     from app.scoring.coverage import _LOCAL_NEGATION

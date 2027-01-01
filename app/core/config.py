@@ -205,6 +205,9 @@ class Settings(BaseSettings):
     # says whether it supports or refutes it (app/agents/premise.py). One extra model call.
     # Off by default: on the local 7B its stance was right in 19 of 32 probe questions (59%), so it
     # moved the yes bias to a no bias without adding information (EVALUATION.md, 12 December).
+    # With a patient chart, a model words the question for the evidence ranker (owner, 2027-01-02).
+    SEARCH_REWRITE_ENABLED: bool = True
+    SEARCH_REWRITE_TIMEOUT_S: float = 20.0
     PREMISE_CHECK_ENABLED: bool = False
     # Yes/no verdicts on general (non-patient) questions come from FreeRouter's Decisions API; the
     # local 7B still writes the answer (ADR 0006, approved for production 12 December 2026). On the

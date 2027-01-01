@@ -61,6 +61,8 @@ class ContradictionPair(BaseModel):
     reason: str
     resolved: bool = False
     adjudication: Optional[str] = None
+    # Set when the pair is a medicine the patient is on against a safety warning: answered with a caution.
+    current_medicine: Optional[str] = None
     grade_a: float = 0.0
     grade_b: float = 0.0
 

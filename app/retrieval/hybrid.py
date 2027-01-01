@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Sequence, Union
 
 import numpy as np
 
@@ -220,17 +220,17 @@ class HybridRetriever:
         self,
         query: str,
         candidates: List[CandidatePassage],
-        also: Optional[str] = None,
+        also: Union[str, Sequence[str], None] = None,
     ) -> Tuple[List[CandidatePassage], RerankTrace]:
-        """Score each passage against ``query``, and against ``also`` when given, keeping the higher score."""
+        """Score each passage against ``query`` and each wording in ``also``, keeping its highest score."""
         if not self.reranker_client or not candidates:
             return candidates, RerankTrace(calibration_version=self.calibration.version)
         try:
             passages = [reranker_text(c) for c in candidates]
             raw = await self.reranker_client.rerank(query, passages, return_logits=True)
             calibrated = apply_calibration(raw, self.calibration)
-            if also:
-                calibrated = await self._keep_higher(calibrated, also, passages)
+            for wording in [also] if isinstance(also, str) else (also or []):
+                calibrated = await self._keep_higher(calibrated, wording, passages)
             for result in calibrated:
                 idx = result["index"]
                 if idx < len(candidates):
