@@ -171,3 +171,29 @@ def test_a_short_score_list_fails_the_request_instead_of_passing_claims():
     answer = {"answer": "Drug A lowers blood pressure in adults. Drug B lowers it in children."}
     with pytest.raises(RuntimeError):
         verify_answer(answer, ["Drug A lowers blood pressure."], lambda texts, claims: [0.9], 0.3)
+
+
+def _render_with(risks, removed, **extra):
+    from app.agents.synthesis import SynthesisAgent
+    from app.schemas.evidence import EvidenceBundle
+
+    bundle = EvidenceBundle(passages=[], total_tokens=0, cpg_count=0, emr_count=0, lit_count=0)
+    rendered, _ = SynthesisAgent(client=None)._render(
+        {"answer": "Apixaban is preferred.", "contraindications_risks": risks, **extra}, bundle, removed=removed
+    )
+    return rendered
+
+
+def test_a_contraindication_list_with_items_removed_says_it_is_incomplete():
+    gone = [{"field": "contraindications_risks", "sentence": "Moderate to severe mitral stenosis"}]
+    rendered = _render_with(["Mechanical heart valves"], gone)
+    assert "Contraindications/risks (incomplete: 1 item withheld):\n- Mechanical heart valves" in rendered
+    # With every item removed the heading stays, so the list does not read as "no risks".
+    assert "Contraindications/risks (incomplete: 2 items withheld): none kept." in _render_with([], gone * 2)
+
+
+def test_a_complete_list_or_a_withheld_answer_carries_no_such_label():
+    other = [{"field": "answer", "sentence": "Something else."}]
+    assert "Contraindications/risks:\n- Mechanical heart valves" in _render_with(["Mechanical heart valves"], other)
+    gone = [{"field": "contraindications_risks", "sentence": "Moderate to severe mitral stenosis"}]
+    assert "Contraindications/risks" not in _render_with([], gone, insufficient_evidence=True)

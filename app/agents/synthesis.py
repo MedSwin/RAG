@@ -192,6 +192,7 @@ class SynthesisAgent:
         answer_data: Dict[str, Any],
         evidence_bundle: EvidenceBundle,
         shown_ids: Optional[set[str]] = None,
+        removed: Optional[List[Dict[str, Any]]] = None,
     ) -> tuple[str, AnswerProvenance]:
         bundle_ids = {p.chunk_id for p in evidence_bundle.passages}
         allowed = bundle_ids if shown_ids is None else bundle_ids & set(shown_ids)
@@ -237,8 +238,15 @@ class SynthesisAgent:
         if answer_data.get("uncertainty"):
             sections.append(f"Uncertainty: {answer_data['uncertainty']}")
         risks = _text_items(answer_data.get("contraindications_risks"))
+        # A list the checks cut items from must not read as the whole list.
+        cut = sum(1 for item in removed or [] if item.get("field") == "contraindications_risks")
+        heading = "Contraindications/risks"
+        if cut and not answer_data.get("insufficient_evidence"):
+            heading += f" (incomplete: {cut} item{'' if cut == 1 else 's'} withheld)"
         if risks:
-            sections.append("Contraindications/risks:\n" + "\n".join(f"- {item}" for item in risks))
+            sections.append(f"{heading}:\n" + "\n".join(f"- {item}" for item in risks))
+        elif heading.endswith("withheld)"):
+            sections.append(f"{heading}: none kept.")
         next_steps = _text_items(answer_data.get("next_steps"))
         if next_steps:
             # Worded as points to weigh, not orders (UI audit F11): the clinician decides.
@@ -520,7 +528,7 @@ class SynthesisAgent:
                 query,
                 chart_texts_for_scores(query, [p.text or "" for p in shown if p.source_type == SourceType.EMR]),
             )
-        rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids)
+        rendered, provenance = self._render(answer_data, evidence_bundle, shown_ids=shown_ids, removed=removed)
         provenance.unsupported_claims = removed
         ideal = " ".join(str(answer_data.get("ideal_answer") or answer_data.get("answer") or "").split()[:200]) if benchmark else None
         artifact = AnswerArtifact(
