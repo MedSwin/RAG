@@ -92,3 +92,22 @@ def test_an_age_and_sex_shorthand_need_not_appear_in_the_evidence(shorthand):
 @pytest.mark.parametrize("name", ["brca1", "cox-2", "18f-fdg", "250mg-x", "p53"])
 def test_a_coined_name_with_digits_still_must_appear(name):
     assert _must_appear(name)
+
+
+def test_a_failed_second_pass_keeps_the_first_scores():
+    class FailsOnTheSecondCall(Reranker):
+        calls = 0
+
+        async def rerank(self, query, passages, return_logits=False):
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("reranker timed out")
+            return await super().rerank(query, passages, return_logits)
+
+    retriever = HybridRetriever(reranker_client=FailsOnTheSecondCall())
+    ranked, trace = asyncio.run(
+        retriever.rerank(WITH_CHART, [_passage("guideline"), _passage("allergy")], also=QUESTION)
+    )
+
+    assert {c.chunk_id: round(c.calibrated_score or 0, 2) for c in ranked} == _scored()
+    assert trace.error is None

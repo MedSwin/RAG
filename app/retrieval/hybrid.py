@@ -230,13 +230,7 @@ class HybridRetriever:
             raw = await self.reranker_client.rerank(query, passages, return_logits=True)
             calibrated = apply_calibration(raw, self.calibration)
             if also:
-                raw = await self.reranker_client.rerank(also, passages, return_logits=True)
-                best = {result["index"]: result for result in calibrated}
-                for result in apply_calibration(raw, self.calibration):
-                    held = best.get(result["index"])
-                    if held is None or result.get("p_hat", 0.0) > held.get("p_hat", 0.0):
-                        best[result["index"]] = result
-                calibrated = list(best.values())
+                calibrated = await self._keep_higher(calibrated, also, passages)
             for result in calibrated:
                 idx = result["index"]
                 if idx < len(candidates):
@@ -255,6 +249,21 @@ class HybridRetriever:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Reranking failed: %s", exc)
             return candidates, RerankTrace(calibration_version="identity:rerank-error", error=str(exc))
+
+    async def _keep_higher(self, calibrated: list, also: str, passages: List[str]) -> list:
+        """The higher of each passage's two scores. A failed second pass leaves the first as it was."""
+        try:
+            raw = await self.reranker_client.rerank(also, passages, return_logits=True)
+            second = apply_calibration(raw, self.calibration)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Second ranking pass failed; keeping the first: %s", exc)
+            return calibrated
+        best = {result["index"]: result for result in calibrated}
+        for result in second:
+            held = best.get(result["index"])
+            if held is None or result.get("p_hat", 0.0) > held.get("p_hat", 0.0):
+                best[result["index"]] = result
+        return list(best.values())
 
     def compute_fusion_scores(self, candidates: List[CandidatePassage]) -> List[CandidatePassage]:
         """Legacy-compatible fusion entrypoint."""
