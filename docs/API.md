@@ -19,11 +19,11 @@ Responses include `pipeline`, `generator_profile`, `answer_artifact`, `ranked_ev
 | Method | Route | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/dashboard/` | Dashboard page (HTML) |
-| GET | `/api/v1/dashboard/stats` | Dataset and corpus statistics |
+| GET | `/api/v1/dashboard/stats` | Dataset and corpus statistics (operator) |
 | POST | `/api/v1/dashboard/ingest/{dataset_name}` | Start a dataset ingest (operator) |
-| GET | `/api/v1/dashboard/dataset/{dataset_name}` | One dataset's details |
-| GET | `/api/v1/dashboard/status` | Ingest job status for every dataset |
-| GET | `/api/v1/dashboard/models` | Model names, repo ids and whether each is present; no server paths |
+| GET | `/api/v1/dashboard/dataset/{dataset_name}` | One dataset's details (operator) |
+| GET | `/api/v1/dashboard/status` | Ingest job status for every dataset (operator) |
+| GET | `/api/v1/dashboard/models` | Model names, repo ids and whether each is present; no server paths (operator) |
 | POST | `/api/v1/dashboard/download-models` | Download the required models (operator) |
 | POST | `/api/v1/embedding/embed` | Embed one text (per-caller quota; operator only in cloud mode) |
 | POST | `/api/v1/embedding/embed/batch` | Embed a batch of texts (per-caller quota; operator only in cloud mode) |
