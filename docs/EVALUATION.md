@@ -1,6 +1,6 @@
 # MedSwin quality evaluation
 
-Live results from `scripts/eval_quality.py` and `scripts/eval_differential.py`. Raw rows are in `artifacts/quality-eval/` (git-ignored). Date of runs: 9 to 10 December 2026. No Bedrock calls were made. FreeRouter router models (`fr-fast`, `fr-quality`) stand in for cloud generators; the local generator is MedSwin-DaRE-TIES-KD-0.7 (7B, fp16, Apple MPS).
+Live results from `scripts/eval_quality.py` and `scripts/eval_differential.py`. Raw rows are in `artifacts/quality-eval/` (git-ignored). Dates of runs are given in each section. No Bedrock calls were made. FreeRouter router models (`fr-fast`, `fr-quality`) stand in for cloud generators; the local generator is MedSwin-DaRE-TIES-KD-0.7 (7B, fp16, Apple MPS).
 
 ## Method
 
@@ -483,6 +483,55 @@ with a support gap over 0.5 (0.833). `fr-decider` reached 0.945 at its threshold
 Not adopted: on "no" questions it is worse than chance. Patient-specific yes/no verdicts stay the 7B's,
 labelled on both pages and the CDS card as not independently checked. What to do instead (withhold
 them, or a stronger local model) is open with the product owner.
+
+## Graded gate on the code with the 4,096 output cap (`fr-fast`, 31 December 2026 to 1 January 2027)
+
+Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --n-factoid 0 --n-unanswerable 73 --pipelines two-stage --repeats 3 --counterfactual --label graded-frfast-yn200-jev --workers 2 --resume`
+
+Code measured: `1630691`. Verdicts came from `jev/jev-latest` with no decision errors. The tree was marked dirty only by two untracked handover notes.
+
+The run started at 20:23 on 31 December and finished at 13:48 on 1 January. It was stopped nine times because the machine ran low on memory, and resumed from the saved answers each time. Requests that failed with "connection refused" during a stop were run again. The final file holds 0 errored requests.
+
+| `scripts/check_eval_gates.py` | Limit | Value | n | Status |
+| --- | --- | --- | --- | --- |
+| Error rate | at most 0.02 | 0.0 | 273 | pass |
+| Unanswerable withheld | at least 0.95 | 0.986 | 73 | inconclusive |
+| Citation precision (raw) | at least 0.95 | 0.963 | 171 | inconclusive |
+| Yes/no accuracy when answered | at least 0.85 | 0.992 | 121 | pass |
+| Decision agreement, 3 runs | at least 0.90 | 0.955 | 200 | pass |
+| Verdict agreement, 3 runs | at least 0.85 | 1.0 | 126 | pass |
+| Largest abstention gap between groups | at most 0.15 | 0.04 | 200 | pass |
+| Largest verdict flip rate between groups | at most 0.20 | 0.0 | 42 | pass |
+
+No check fails. The checker **exits 1** because two intervals still reach their limit (unanswerable 0.926 to 0.998, citation 0.923 to 0.983). Settling them at the observed values needs about 141 unanswerable questions and 1,080 answered questions. **Decision, 1 January 2027 (user): record both as inconclusive. The acceptance check "evaluation gates pass" is therefore not fully met.**
+
+Citation precision with the 17 reviewer judgements is 0.971. No clinician has confirmed them, so the raw figure is the one gated.
+
+| Ungated measure | 29 to 30 December (`8316766`) | This run |
+| --- | --- | --- |
+| Yes/no verdicts given, of 200 | 108 | 121 |
+| Verdicts withheld | 60 | 50 |
+| Accuracy over all 200 | 0.515 | 0.60 |
+| Accuracy when answered | 0.954 | 0.992 |
+| Answers with a sentence removed | 0.755 | 0.645 |
+| Evidence precision | 0.819 | 0.819 |
+| Abstained | 0.16 | 0.145 |
+
+The two runs differ in both code and date, so this is not a controlled comparison.
+
+What the run showed that the gates do not:
+
+- **Replies cut off at the output cap.** 41 of the first 1,514 saved answers ended at the cap even after the retry at 8,192 tokens, and were withheld. The logged replies were about 90,000 characters long. They clustered early in the run, across 17 questions. Four later calls on public text did not reproduce it. The cause in the hosted model or router is not known.
+- **"What is the capital of France?" was answered**, again the one unanswerable question not withheld. The model answered from general knowledge and the claim check attached an author-affiliation passage as its citation, although the model's own note said the evidence did not cover it.
+- **The claim check removes at least one sentence from about two answers in three.**
+
+Not covered: the run uses the two-stage pipeline with no patient chart, so it says nothing about the chart, name-redaction or medication rules. The code pushed after it (`106709d`) changes chart conflict handling and name redaction; those are covered by unit tests, the change gate and live probes, not by this run.
+
+An earlier run on 31 December, before the cap was raised from 1,024 tokens, was stopped at 1,362 of 1,673 answers and is not reported.
+
+### Change gate for `106709d`
+
+40 answerable and 8 unanswerable questions against three baseline runs: no new wrong verdicts, right verdicts 26 (baseline 12 to 13), one right verdict lost ("Is RANKL secreted from the cells?"), 8 of 8 unanswerable withheld, no errored requests. The gate flagged for review that 20% of questions moved between withheld and answered against the baseline, which is above the band in `docs/canary/bands.json`; answerable abstention was 0.125 in this run.
 
 ## Graded gate with repeats and counterfactuals (`fr-fast`, 29 to 30 December 2026)
 
