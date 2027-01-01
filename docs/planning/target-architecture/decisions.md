@@ -56,3 +56,4 @@
 - 2027-01-01: Dashboard statistics, dataset, ingestion status and model reads need the operator role when the caller signs in.
 - 2027-01-02: With a patient chart, a model writes a short search question carrying the chart fact that decides the answer, from redacted text. Passages are also ranked against it; it is never shown and may not add or drop a drug.
 - 2027-01-02: A current medicine on the chart against a safety warning is answered with a "Chart conflict" caution instead of withheld. Other high-severity conflicts still withhold.
+- 2027-01-02: The gate's second relevance check stays as it is for chart patients. The refusals it causes are recorded, to be fixed with a clinician-reviewed case set.

@@ -552,6 +552,27 @@ Also not part of the full run: treating place names and years as no sign of a me
 - Live streamed probes on `4ee6f7a` (13 probes): no synthetic patient detail in any hosted request body.
 - Unit tests: 1,806 Python and 80 web.
 
+## Patient-chart run: `full` pipeline with invented charts (2 January 2027)
+
+Command: `.venv/bin/python scripts/eval_patient_chart.py --out artifacts/quality-eval/patient-chart.json` (needs MongoDB and a hosted router; `fr-fast` writes).
+
+27 questions about 8 invented patients, over 11 short invented passages: 20 that should be answered, 7 that should not. Engineering wrote the cases and **no clinician has confirmed them**. It is a measurement, not a release gate.
+
+| Measure | `f451b08` (before) | `48210d4` (after) |
+| --- | --- | --- |
+| Answerable questions answered, of 20 | 4 | 11 |
+| Unanswerable questions withheld, of 7 | 7 | 7 |
+| Medication alerts raised, of 6 | 6 | 6 |
+| Expected passage cited, of answered cases that name one | 4 of 4 | 10 of 11 |
+| Requests carrying a patient name or record number to a hosted model | 0 | 0 |
+
+- **Cause of the first result.** The ranker scores a question that says "he" or "she" near zero against the passage that answers it: "Can he start propranolol?" 0.002, "Can a patient with asthma start propranolol?" 0.92. Adding the whole chart to the query did not help.
+- **Change.** A model now writes a short search question carrying the deciding chart fact, and passages are also ranked against it. A current medicine against a safety warning now answers with a "Chart conflict" caution instead of withholding (`preg-acei`).
+- **Still refused, 9.** For 8 the expected passage now passes the cut-off, and the gate's second relevance check refuses because the question names no drug and its own words ("analgesic", "monitored") are not matched. One (`maoi-ssri`, 0.28) is still below the cut-off. The owner chose to keep the check (2 January 2027).
+- **Read with care.** The rewrite instruction was chosen on this set (offline ranking: 3 of 20 expected passages before, 15 after), so the improvement is likely optimistic. The local 7B has not been measured on this step.
+- The push of `48210d4` passed the change gate (40 questions): no wrong verdict, 25 right verdicts against a baseline of 12 to 13 with one lost, 8 of 8 unanswerable withheld, no errored request or decision; abstention changed on 15%. Live streamed probes (13) on the same commit leaked nothing. Unit tests: 1,821 Python and 80 web.
+- One run on `48210d4` was discarded: the database container stopped partway, and the affected answers said the chart could not be read.
+
 ## Graded gate with repeats and counterfactuals (`fr-fast`, 29 to 30 December 2026)
 
 Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --n-factoid 0 --n-unanswerable 73 --pipelines two-stage --repeats 3 --counterfactual --label graded-frfast-yn200-final`
