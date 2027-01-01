@@ -48,6 +48,11 @@ _SOURCE_FACETS = {
 }
 
 
+def has_identity(passage: CandidatePassage) -> bool:
+    """Whether a passage can be cited: it names its chunk, its document and its kind of source."""
+    return bool(passage.chunk_id) and bool(passage.doc_id) and bool(passage.source_type)
+
+
 def _can_supply_name(passage: CandidatePassage) -> bool:
     """A named passage may support a limited answer at 0.50. A 0.10 mention may not."""
     if (passage.metadata or {}).get("weak_provenance"):
@@ -188,11 +193,11 @@ class EvidenceGate:
                 ]
                 mean_confidence = sum(scores) / len(scores) if scores else 0.0
         # ADR 0008 (approved by the owner, 2026-12-31): a usable passage flagged weak_provenance is
-        # dropped from the usable set. It does not withhold the answer. A missing chunk, document or
-        # source identity still does, through provenance_ok below.
+        # dropped from the usable set. So is one without a source identity (owner, 2027-01-01). The
+        # answer is withheld for identity only when nothing that could support it has one.
         usable_before_drop = usable
-        if any((p.metadata or {}).get("weak_provenance") for p in usable):
-            usable = [p for p in usable if not (p.metadata or {}).get("weak_provenance")]
+        if any((p.metadata or {}).get("weak_provenance") or not has_identity(p) for p in usable):
+            usable = [p for p in usable if not (p.metadata or {}).get("weak_provenance") and has_identity(p)]
             scores = [
                 score
                 for p in usable
@@ -223,11 +228,8 @@ class EvidenceGate:
         can_retrieve_more = iteration < self.max_loops - 1 and not stop_retrieval
         inclusion_ok = bool(usable)
         mean_ok = inclusion_ok and mean_confidence >= settings.SUFF_T_MEAN_CONF
-        # A weak unused hit may lack identity. Only passages that can support the answer must be sourced.
-        # Identity is checked before weak-provenance passages are dropped, so a usable passage that lacks
-        # its identity still blocks.
         sourced = usable_before_drop or passages
-        provenance_ok = all(bool(p.chunk_id) and bool(p.doc_id) and bool(p.source_type) for p in sourced)
+        provenance_ok = not sourced or any(has_identity(p) for p in sourced)
         from app.medswin.cds import _caution_drug_name, _caution_summary, _conflict_summary
 
         medium_open = any(not item.resolved and item.severity == "medium" for item in unresolved)

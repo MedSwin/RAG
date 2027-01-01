@@ -49,3 +49,8 @@
 - 2027-01-01: Clinician uploads to the shared literature corpus stay open.
 - 2027-01-01: Restored conversations keep patient answers with the chart sentences blanked, and the fallback page is kept at parity with the React app.
 - 2027-01-01: Gates that meet their limit without enough samples are recorded as inconclusive, not accepted as passed.
+- 2027-01-01: Geography and sport questions are out of scope: a place name or a year is not read as a medical name.
+- 2027-01-01: A passage without a source identity is dropped. The answer is withheld for identity only when nothing that could support it has one.
+- 2027-01-01: In a recorded allergy list ("Allergies: aspirin, Zocor"), names after the first comma also count as current medicines, so they can raise an interaction alert, including some false ones.
+- 2027-01-01: Two people joined in one question are searched as "the patient" and "another patient".
+- 2027-01-01: Dashboard statistics, dataset, ingestion status and model reads need the operator role when the caller signs in.

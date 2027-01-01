@@ -489,6 +489,9 @@ _NAMED_THING_NEXT = re.compile(
 _DETERMINER_BEFORE = re.compile(r"\b(?i:the|a|an|this|that|my|our|his|her|their|your)[ \t]+$")
 
 
+_JOINS_PEOPLE = re.compile(r"\s*(?:,|&|/|\band\b|\bor\b|\bwith\b|\bversus\b|\bvs\.?)\s*(?:(?:and|or)\s+)?", re.IGNORECASE)
+
+
 def speak_of_the_patient(text: str) -> str:
     """The question as the search and ranking models read it: a person is "the patient".
 
@@ -526,7 +529,11 @@ def speak_of_the_patient(text: str) -> str:
         titled = text[start:end]
         clinician = _TITLES_RE.match(titled) and not _PATIENT_TITLE.match(titled)
         noun = "doctor" if clinician or titled[:3].lower() in ("dr ", "dr.") else "patient"
-        if not _DETERMINER_BEFORE.search(text, low, start):
+        # "Mr A and Mrs B" are two people, though both marks read the same.
+        second = noun == "patient" and parts and parts[-1].lower().endswith("patient") and _JOINS_PEOPLE.fullmatch(text[done:start])
+        if second:
+            noun = "another patient"
+        elif not _DETERMINER_BEFORE.search(text, low, start):
             noun = "the " + noun
         lead = text[low:start].rstrip()
         if (not lead and low == 0) or lead.endswith((".", "?", "!")):

@@ -128,6 +128,13 @@ def test_a_patient_subject_does_not_match_a_bare_care_team_row(auth_on, monkeypa
     assert refused.value.status_code == 403
 
 
+@pytest.mark.parametrize("path", ["stats", "dataset/pubmedqa", "status", "models"])
+def test_dashboard_reads_need_the_operator_role(auth_on, path):
+    resp = TestClient(app).get(f"/api/v1/dashboard/{path}", headers=_headers())
+
+    assert resp.status_code == 403
+
+
 # API-08: /models names the models but does not return server filesystem paths.
 def test_models_listing_does_not_return_server_paths(auth_on):
     class Stub:
@@ -143,7 +150,7 @@ def test_models_listing_does_not_return_server_paths(auth_on):
 
     app.dependency_overrides[dashboard.get_model_service] = lambda: Stub()
     try:
-        resp = TestClient(app).get("/api/v1/dashboard/models", headers=_headers())
+        resp = TestClient(app).get("/api/v1/dashboard/models", headers=_headers(role="operator"))
     finally:
         app.dependency_overrides.pop(dashboard.get_model_service, None)
     assert resp.status_code == 200

@@ -252,9 +252,13 @@ def test_no_passages_and_missing_source_identity_are_withheld():
         calibrated_score=0.90,
         fusion_score=0.90,
     )
-    decision = _decide([unsourced, _literature()[1]])
-    assert decision.grade == "withheld"
-    assert "source identity" in decision.reason
+    alone = _decide([unsourced])
+    assert alone.grade == "withheld"
+    assert "source identity" in alone.reason
+    # Owner, 2027-01-01: beside a sourced passage it is dropped, and the answer stands on the rest.
+    beside = _decide([unsourced, _literature()[1]])
+    assert beside.grade != "withheld"
+    assert "source identity" not in (beside.reason or "")
 
 
 def test_a_weak_unused_passage_with_missing_identity_does_not_veto_sourced_evidence():

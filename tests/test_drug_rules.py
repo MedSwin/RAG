@@ -199,8 +199,8 @@ def test_only_the_first_item_of_a_denied_allergy_list_is_left_out():
     # A negation after the comma still applies to what follows it.
     assert find_drugs("Not allergic to penicillin, stopped phenelzine.") == []
     assert find_drugs("Not allergic to penicillin, not taking phenelzine.") == []
-    # An allergy that is recorded, not denied, is unchanged, and a later item is no recorded allergen.
-    assert find_drugs("Allergic to penicillin, amoxicillin.") == []
+    # A recorded list is read the same way since 1 January 2027 (tests/test_owner_choices_jan.py).
+    assert find_drugs("Allergic to penicillin, amoxicillin.") == ["amoxicillin"]
     assert chart_allergies("Not allergic to penicillin, phenelzine.") == []
 
 

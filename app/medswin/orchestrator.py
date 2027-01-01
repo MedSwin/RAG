@@ -27,7 +27,7 @@ from app.safety.deidentify import speak_of_the_patient
 from app.safety.verifier import get_verifier
 from app.medswin.abstain import ABSTENTION_OPENING, insufficient_answer
 from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores
-from app.medswin.gate import EvidenceGate
+from app.medswin.gate import EvidenceGate, has_identity
 from app.medswin.ledger import (
     adjudicate_contradictions,
     apply_claim_alignment,
@@ -1467,7 +1467,7 @@ class MedSwinOrchestrator:
                 )
 
         bundle = self.retriever.build_bundle(
-            selected,
+            [passage for passage in selected if has_identity(passage)],
             facet_coverage=coverage,
             evidence_ledger=selected_ledger,
             contradictions=contradictions,

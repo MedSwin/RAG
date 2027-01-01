@@ -866,8 +866,9 @@ async def dashboard_ui():
     return HTMLResponse(content=html_content)
 
 @router.get("/stats", response_model=DashboardStats)
-async def get_dashboard_stats(hf_service = Depends(get_hf_service)):
+async def get_dashboard_stats(http_request: Request, hf_service = Depends(get_hf_service)):
     """Get dashboard statistics."""
+    require_operator(http_request)
     import asyncio
     try:
         # Use cache if available, otherwise load with short timeout
@@ -943,9 +944,11 @@ async def start_dataset_ingestion(
 @router.get("/dataset/{dataset_name}")
 async def get_dataset_details(
     dataset_name: str,
+    http_request: Request,
     hf_service = Depends(get_hf_service)
 ):
     """Get detailed information about a specific dataset."""
+    require_operator(http_request)
     try:
         dataset_info = await hf_service.get_dataset_info(dataset_name)
         return dataset_info
@@ -956,8 +959,9 @@ async def get_dataset_details(
         raise HTTPException(status_code=500, detail="Failed to get dataset details")
 
 @router.get("/status")
-async def get_ingestion_statuses(ingestion_service = Depends(get_ingestion_service)):
+async def get_ingestion_statuses(http_request: Request, ingestion_service = Depends(get_ingestion_service)):
     """Get ingestion status for all datasets."""
+    require_operator(http_request)
     try:
         statuses = await ingestion_service.get_all_ingestion_statuses()
         return {"statuses": statuses}
@@ -967,8 +971,9 @@ async def get_ingestion_statuses(ingestion_service = Depends(get_ingestion_servi
         raise HTTPException(status_code=500, detail="Failed to get ingestion statuses")
 
 @router.get("/models")
-async def get_models_info(model_service = Depends(get_model_service)):
+async def get_models_info(http_request: Request, model_service = Depends(get_model_service)):
     """Get information about downloaded models."""
+    require_operator(http_request)
     try:
         models_info = await model_service.get_all_models_info()
         # local_path is a server filesystem path, so it stays out of the reply (API-08).

@@ -896,6 +896,30 @@ _BIOMEDICAL = frozenset(
 )
 
 
+# Country and capital names. A word the dictionary lacks may be a coined drug or gene name, but not one of these.
+_PLACES = frozenset(
+    """
+    afghanistan albania algeria andorra angola argentina armenia australia austria azerbaijan bahamas bahrain
+    bangladesh barbados belarus belgium belize benin bhutan bolivia bosnia botswana brazil brunei bulgaria
+    burkina burundi cambodia cameroon canada chile china colombia comoros congo croatia cuba cyprus czechia
+    denmark djibouti dominica ecuador egypt eritrea estonia eswatini ethiopia fiji finland france gabon gambia
+    germany ghana greece grenada guatemala guyana haiti honduras hungary iceland india indonesia iran iraq
+    ireland israel italy jamaica japan kazakhstan kenya kiribati kosovo kuwait kyrgyzstan laos latvia lebanon
+    lesotho liberia libya liechtenstein lithuania luxembourg madagascar malawi malaysia maldives malta mauritania
+    mauritius mexico micronesia moldova monaco mongolia montenegro morocco mozambique myanmar namibia nauru nepal
+    netherlands zealand nicaragua nigeria norway oman pakistan palau palestine panama papua paraguay peru
+    philippines poland portugal qatar romania russia rwanda samoa senegal serbia seychelles singapore slovakia
+    slovenia somalia spain sudan suriname sweden switzerland syria taiwan tajikistan tanzania thailand togo tonga
+    trinidad tunisia turkmenistan tuvalu uganda ukraine uruguay uzbekistan vanuatu venezuela vietnam yemen
+    zambia zimbabwe england scotland wales britain america korea africa europe asia emirates
+    canberra sydney melbourne brisbane perth adelaide wellington auckland london paris berlin madrid rome lisbon
+    dublin ottawa washington tokyo beijing delhi seoul bangkok jakarta manila hanoi cairo nairobi pretoria
+    moscow kyiv warsaw vienna brussels amsterdam stockholm oslo copenhagen helsinki athens ankara tehran baghdad
+    riyadh dubai lima santiago bogota caracas havana brasilia buenos aires
+    """.split()
+)
+
+
 def question_in_scope(query: str) -> bool:
     """Whether a question belongs in a clinical decision-support system.
 
@@ -911,9 +935,11 @@ def question_in_scope(query: str) -> bool:
     if find_drugs(query or ""):
         return True
     terms = key_terms(query)
-    if any(_must_appear(term) or _MEDICAL_WORD.search(term) for term in terms):
+    # A year or a place name is not a medical name, though the dictionary may lack the place.
+    names = [term for term in terms if term not in _PLACES and not term.isdigit()]
+    if any(_must_appear(term) for term in names) or any(_MEDICAL_WORD.search(term) for term in terms):
         return True
-    if any(term.isalpha() and not _ordinary_english(term) for term in terms):
+    if any(term.isalpha() and not _ordinary_english(term) for term in names):
         return True
     return any(term in _BIOMEDICAL or any(part in _BIOMEDICAL for part in term.split("-")) for term in terms)
 
