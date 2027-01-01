@@ -534,6 +534,14 @@ An earlier run on 31 December, before the cap was raised from 1,024 tokens, was 
 
 40 answerable and 8 unanswerable questions against three baseline runs: no new wrong verdicts, right verdicts 26 (baseline 12 to 13), one right verdict lost ("Is RANKL secreted from the cells?"), 8 of 8 unanswerable withheld, no errored requests. The gate flagged for review that 20% of questions moved between withheld and answered against the baseline, which is above the band in `docs/canary/bands.json`; answerable abstention was 0.125 in this run.
 
+### Changes after this run (1 January 2027, up to `f94ae11`)
+
+These changes came after the full run above and were **not** part of it: ranking a chart patient's evidence on the question alone as well; not requiring age shorthand such as "72F" in the evidence; reading names after the first comma of a "not allergic to" list as current medicines; showing removed sentences as not verified; heading a cut contraindication list as incomplete; keeping the first ranking scores when the second pass fails.
+
+- Each push passed the change gate (40 questions): no wrong verdict, 25 right verdicts against a baseline of 12 to 13 with one lost, 8 of 8 unanswerable withheld, no errored request or decision. Abstention changed on 17.5% of questions against the baseline (flagged for review).
+- Live streamed probes on `f94ae11` (13 probes, `full` and hosted writing): no synthetic patient detail in any hosted request body. A follow-up that does not name the condition, and a question naming no condition, were withheld for lack of evidence.
+- Unit tests: 1,789 Python and 80 web.
+
 ## Graded gate with repeats and counterfactuals (`fr-fast`, 29 to 30 December 2026)
 
 Command: `.venv/bin/python scripts/eval_quality.py --backend openai_compat --model fr-fast --dataset bioasq_yesno_balanced --n-yesno 200 --n-factoid 0 --n-unanswerable 73 --pipelines two-stage --repeats 3 --counterfactual --label graded-frfast-yn200-final`

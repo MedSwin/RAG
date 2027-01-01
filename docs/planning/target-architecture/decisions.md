@@ -44,3 +44,8 @@
 - 2027-01-01: After "not allergic to" or "no known allergy to", only what stands before the first comma is treated as denied. A later name is read as a current medicine, so it can raise an interaction alert, including some false ones. It is still not recorded as an allergen.
 - 2027-01-01: Both chat pages show the sentences the checks removed, marked "not verified, not part of the answer", including when the whole answer was withheld. They are not copied out with the answer and not kept in the browser store.
 - 2027-01-01: A contraindication list that the checks cut items from is headed "incomplete: N items withheld", and keeps that heading when no item is left. The claim check is not relaxed for short list items: framing them as sentences let an item the evidence never states score 0.42 against the 0.3 threshold.
+- 2027-01-01: Answer wording may be written by Gemini through `fr-fast`, from redacted text; the decision model stays pinned to Jev.
+- 2027-01-01: The TGA position is left as it is; the features stay on and no regulatory record is added here.
+- 2027-01-01: Clinician uploads to the shared literature corpus stay open.
+- 2027-01-01: Restored conversations keep patient answers with the chart sentences blanked, and the fallback page is kept at parity with the React app.
+- 2027-01-01: Gates that meet their limit without enough samples are recorded as inconclusive, not accepted as passed.
