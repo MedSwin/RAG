@@ -25,7 +25,7 @@ from app.core import progress, telemetry
 from app.core.config import settings
 from app.safety.deidentify import speak_of_the_patient
 from app.safety.verifier import get_verifier
-from app.medswin.abstain import insufficient_answer
+from app.medswin.abstain import ABSTENTION_OPENING, insufficient_answer
 from app.safety.risk_scores import attach_computed_score, chart_texts_for_scores
 from app.medswin.gate import EvidenceGate
 from app.medswin.ledger import (
@@ -166,7 +166,8 @@ def with_prior_turns(query: str, prior: List[tuple]) -> str:
     lines = ["Earlier in this conversation:"]
     for asked, answer in kept[-3:]:
         lines.append(f"Clinician: {asked}")
-        if answer:
+        # A withheld turn's answer says only that nothing was found. Carried forward it swamps the follow-up.
+        if answer and ABSTENTION_OPENING not in answer and UNGROUNDED_ANSWER not in answer:
             lines.append(f"Answer: {answer[:500]}")
     lines.append(f"Follow-up: {query}")
     return "\n".join(lines)

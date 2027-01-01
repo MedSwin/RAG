@@ -8,9 +8,14 @@ from app.core.config import settings
 from app.medswin.topical import facet_label
 from app.safety.grounding import split_sentences
 from app.safety.risk_numbers import RiskNumbers, without_patient_risk_figures, without_state_instructions
+from app.schemas.enums import SourceType
 from app.schemas.evidence import PolicyDecision
 from app.schemas.facets import FacetCoverage
 from app.services.medswin.governance import ensure_cds_language, redact_phi_text
+
+
+# How every refusal opens. A later turn looks for it so that a refusal is not carried forward.
+ABSTENTION_OPENING = "The available evidence is insufficient to provide a grounded clinician decision-support"
 
 
 _ABSTAIN_MARKERS = (
@@ -48,7 +53,12 @@ def abstention_matches(content: str, expect_abstain: bool) -> bool:
 
 
 def _query_for_abstention(query: str) -> str:
-    """Echo the question without repeating a patient risk figure no source supplied."""
+    """Echo the question without repeating a patient risk figure no source supplied.
+
+    A follow-up is searched with its earlier turns in front. The clinician is shown only what they asked.
+    """
+    if query.startswith("Earlier in this conversation:"):
+        query = query.rsplit("\nFollow-up: ", 1)[-1]
     asked = without_patient_risk_figures(without_state_instructions(query) or query) or query
     risks = RiskNumbers(asked, published=(), chart=())
     kept = [sentence for sentence in split_sentences(asked) if not risks.unsourced(sentence)]
@@ -90,6 +100,9 @@ def insufficient_answer(
         elif row.status in {"missing", "uncertain", "contradicted"} and row.facet not in missing:
             missing.append(row.facet)
 
+    # A guideline that says "patient" is not this patient's record: name the record only when one was read.
+    if not any(getattr(p, "source_type", None) == SourceType.EMR for p in passages or []):
+        covered = [name for name in covered if name != "patient_applicability"]
     covered_text = ", ".join(facet_label(name) for name in covered) if covered else "none confirmed"
     missing_text = (
         ", ".join(facet_label(name) for name in missing) if missing else "evidence that answers this question"
@@ -136,7 +149,7 @@ def insufficient_answer(
             sentence = evidence_line if evidence_line.endswith((".", "!", "?")) else f"{evidence_line}."
             conflict += f" {sentence}"
     body = (
-        f"The available evidence is insufficient to provide a grounded clinician decision-support "
+        f"{ABSTENTION_OPENING} "
         f"answer for the query: {redact_phi_text(_query_for_abstention(query))}. "
         f"Evidence found: {covered_text}. "
         f"Not found, or not certain: {missing_text}.{conflict} "
