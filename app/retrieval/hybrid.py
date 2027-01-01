@@ -220,13 +220,23 @@ class HybridRetriever:
         self,
         query: str,
         candidates: List[CandidatePassage],
+        also: Optional[str] = None,
     ) -> Tuple[List[CandidatePassage], RerankTrace]:
+        """Score each passage against ``query``, and against ``also`` when given, keeping the higher score."""
         if not self.reranker_client or not candidates:
             return candidates, RerankTrace(calibration_version=self.calibration.version)
         try:
             passages = [reranker_text(c) for c in candidates]
             raw = await self.reranker_client.rerank(query, passages, return_logits=True)
             calibrated = apply_calibration(raw, self.calibration)
+            if also:
+                raw = await self.reranker_client.rerank(also, passages, return_logits=True)
+                best = {result["index"]: result for result in calibrated}
+                for result in apply_calibration(raw, self.calibration):
+                    held = best.get(result["index"])
+                    if held is None or result.get("p_hat", 0.0) > held.get("p_hat", 0.0):
+                        best[result["index"]] = result
+                calibrated = list(best.values())
             for result in calibrated:
                 idx = result["index"]
                 if idx < len(candidates):

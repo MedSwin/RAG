@@ -146,7 +146,7 @@ class _StagedRetriever:
         )
         return [cpg, safety], RetrievalTrace(dense_count=2, lexical_count=2, union_count=2)
 
-    async def rerank(self, query, candidates):
+    async def rerank(self, query, candidates, **_kwargs):
         return candidates, RerankTrace(calibration_version="test-e2e")
 
     def rank(self, candidates, facets=None):

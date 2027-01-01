@@ -28,7 +28,7 @@ class FakeRetriever:
         )
         return [passage], RetrievalTrace(union_count=1)
 
-    async def rerank(self, query, candidates):
+    async def rerank(self, query, candidates, **_kwargs):
         return candidates, RerankTrace(calibration_version="test")
 
     def fuse_and_select(self, candidates, facets=None, agent_weights=None):
@@ -86,7 +86,7 @@ def test_the_dense_query_drops_the_chart_history():
             self.rerank_queries = []
             self.retrieve_queries = []
 
-        async def rerank(self, query, candidates):
+        async def rerank(self, query, candidates, **_kwargs):
             self.rerank_queries.append(query)
             return await super().rerank(query, candidates)
 

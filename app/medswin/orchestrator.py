@@ -1281,10 +1281,16 @@ class MedSwinOrchestrator:
                 )
             )
 
-            candidates, rerank_trace = await self.retriever.rerank(
-                LexicalRetriever.focus_query(topic_query(loop_query)),
-                candidates,
-            )
+            searched = LexicalRetriever.focus_query(topic_query(loop_query))
+            # The chart's caution lines ride on that query so allergy and safety text ranks. They also
+            # sink a passage that answers the question and says nothing about them, so with a chart the
+            # question is scored alone as well.
+            also: Dict[str, str] = {}
+            if _patient_chart(retrieval_query):
+                alone = LexicalRetriever.focus_query(topic_query(expand_query(query, hints)))
+                if alone != searched:
+                    also["also"] = alone
+            candidates, rerank_trace = await self.retriever.rerank(searched, candidates, **also)
             rerank_trace.iteration = iteration
             trace.rerank_traces.append(rerank_trace)
             trace.tool_calls.append(
