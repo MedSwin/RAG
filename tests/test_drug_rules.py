@@ -186,12 +186,22 @@ def test_a_drug_named_after_but_in_a_negated_clause_is_current():
     assert find_drugs("Do not stop warfarin.") == ["warfarin"]
 
 
-def test_a_denied_allergy_list_is_not_turned_into_current_medicines():
-    # PAR-01: "Not allergic to penicillin, phenelzine." does not say the patient takes phenelzine.
-    # It stays out of the current list and records no allergy. "taking phenelzine" remains the way to say it.
-    assert find_drugs("Not allergic to penicillin, phenelzine.") == []
+def test_only_the_first_item_of_a_denied_allergy_list_is_left_out():
+    # PAR-01, decided 2027-01-01: after "not allergic to", only what stands before the first comma is
+    # covered. A later name may be a medicine the patient takes, so it is read as current and can alert.
+    assert find_drugs("Not allergic to penicillin, phenelzine.") == ["phenelzine"]
+    assert find_drugs("No known allergies to sulfa or penicillin, warfarin, aspirin.") == ["warfarin", "aspirin"]
+    assert find_drugs("No reaction to latex, phenelzine.") == ["phenelzine"]
+    assert check_interactions(find_drugs("Not allergic to penicillin, phenelzine."), ["fluoxetine"])
+    # The first item, and an "and"/"or" list before any comma, stay out of the current medicines.
+    assert find_drugs("Not allergic to penicillin.") == []
+    assert find_drugs("Not allergic to penicillin or amoxicillin.") == []
+    # A negation after the comma still applies to what follows it.
+    assert find_drugs("Not allergic to penicillin, stopped phenelzine.") == []
+    assert find_drugs("Not allergic to penicillin, not taking phenelzine.") == []
+    # An allergy that is recorded, not denied, is unchanged, and a later item is no recorded allergen.
+    assert find_drugs("Allergic to penicillin, amoxicillin.") == []
     assert chart_allergies("Not allergic to penicillin, phenelzine.") == []
-    assert find_drugs("Not allergic to penicillin, taking phenelzine.") == ["phenelzine"]
 
 
 @pytest.mark.parametrize(

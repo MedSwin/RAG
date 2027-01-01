@@ -484,7 +484,10 @@ _ALLERGY_WORD = r"(?:(?:not|no(?:\s+known)?(?:\s+[\w-]+)?)\s+)?\b(?:allerg\w*|an
 # Words that look like a negation but leave the drug in use or proposed.
 _NOT_A_NEGATION = re.compile(
     # "not allergic to latex, taking X": what follows is current treatment, not the allergen.
-    rf"{_ALLERGY_WORD}[^.;\n]*?(?<!\bnot )(?<!\bstopped )(?<!\bceased )(?=\b(?:taking|takes|using|uses|receiving|on|medications?|meds|continue[sd]?|continuing)\b)"
+    # "not allergic to penicillin, phenelzine": the denial covers what stands before the first comma.
+    # A later name may be a medicine the patient takes, and an extra alert is safer than a missed one.
+    r"\b(?:not\s+allergic\s+to|no\s+(?:known\s+)?(?:allergy|allergies|reaction)\s+to)\b[^,.;\n]*,"
+    rf"|{_ALLERGY_WORD}[^.;\n]*?(?<!\bnot )(?<!\bstopped )(?<!\bceased )(?=\b(?:taking|takes|using|uses|receiving|on|medications?|meds|continue[sd]?|continuing)\b)"
     # "anaphylaxis to penicillin, start X": X is proposed, and must reach the allergy rule.
     rf"|{_ALLERGY_WORD}[^.;\n]*?(?:[,:—–]|\b(?:so|then|and|but)\b)\s*(?:(?:so|then|please|you\s+(?:can|may|should))\s+)*"
     r"(?=(?:start|give|prescribe|commence|initiate|use|add|continue)\b)"
