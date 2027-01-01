@@ -173,6 +173,7 @@ _CAP = rf"{_UP}{_LETTER}*(?:['’\-]{_LETTER}+)*"
 # Only a short word keeps its full stop ("St. Mary"); after a longer one the sentence has ended.
 _CAP_RUN = rf"(?:(?:{_CAP}|{_UP}{_LETTER}{{0,2}}\.)[ \t]+)"
 _NAME_MARK = "[REDACTED_NAME]"
+_PREFIXED_SURNAME = re.compile(rf"(?:(?:[Aa]l|[Ee]l)-|[Dd]['’]){_UP}")
 _NAME_PREFIX = r"(?:(?:al|el|d)[-'’])"  # "al-Rashid", "d'Angelo"
 # Given names that are not ordinary English, months, or clinical words. Used only on patient
 # text, so "Margaret needs a dose" is redacted even when the chart never labelled the name.
@@ -747,7 +748,12 @@ def _redact_unlabelled_given_names(text: str) -> str:
                 break
             if _bare(follows.group(1)) in _NOT_NAME or _is_clinical(follows.group(1)):
                 break
-            particle = particle or follows.start(1) - follows.start() > 1 or _unaccented(_bare(follows.group(1))) in _PARTICLES
+            particle = (
+                particle
+                or follows.start(1) - follows.start() > 1
+                or _unaccented(_bare(follows.group(1))) in _PARTICLES
+                or bool(_PREFIXED_SURNAME.match(follows.group(1)))  # "Al-Zahra", "D'Angelo"; not "Al-hydroxide"
+            )
             end = follows.end()
         if end > match.end() and not (
             particle

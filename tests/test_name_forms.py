@@ -52,3 +52,14 @@ def test_clinical_lists_are_kept(text):
 
 def test_a_hyphenated_cell_line_is_not_taken_as_the_rest_of_a_name():
     assert "PaCa-2" in deidentify_patient_text("Cell lines: MIA-PaCa-2 and U-937.")
+
+
+@pytest.mark.parametrize("text", ["Fatima Al-Zahra takes warfarin.", "Ahmed El-Sayed, 70, takes warfarin.", "Sophie D'Angelo takes warfarin."])
+def test_a_prefixed_surname_after_a_listed_given_name_goes_too(text):
+    hidden = deidentify_patient_text(text)
+    assert not any(part in hidden for part in ("Zahra", "Sayed", "Angelo"))
+    assert "warfarin" in hidden
+
+
+def test_a_medicine_that_looks_prefixed_is_kept():
+    assert "Al-hydroxide" in deidentify_patient_text("Give Thomas Al-hydroxide 500 mg.")
