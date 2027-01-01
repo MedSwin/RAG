@@ -32,8 +32,8 @@ def test_a_current_medicine_against_a_warning_becomes_a_named_caution():
     assert {pair.severity for pair in cautioned} == {"medium"}
     assert {pair.current_medicine for pair in cautioned} == {"ramipril"}
     assert chart_conflict_lines(cautioned) == [
-        "Chart conflict: the chart lists ramipril as a current medicine, and the evidence carries a safety "
-        "warning against it. Review before it is continued."
+        "Chart conflict: the chart lists ramipril as a current medicine, and the evidence raises a conflict or "
+        "caution about it. Check the cited evidence before it is continued."
     ]
 
 

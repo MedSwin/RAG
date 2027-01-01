@@ -557,11 +557,15 @@ _MEDICATION_CHART_LIMIT = 20
 
 
 def chart_conflict_lines(contradictions) -> List[str]:
-    """One line for each current medicine that met a safety warning and was answered, not refused."""
+    """One line for each current medicine that met a conflict and was answered, not refused.
+
+    The pair may be a contraindication or only a stated preference for another drug, so the line
+    does not call it a safety warning.
+    """
     medicines = sorted({pair.current_medicine for pair in contradictions or [] if pair.current_medicine and not pair.resolved})
     return [
-        f"Chart conflict: the chart lists {medicine} as a current medicine, and the evidence carries a safety "
-        "warning against it. Review before it is continued."
+        f"Chart conflict: the chart lists {medicine} as a current medicine, and the evidence raises a conflict or "
+        "caution about it. Check the cited evidence before it is continued."
         for medicine in medicines
     ]
 
