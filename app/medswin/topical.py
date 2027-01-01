@@ -697,6 +697,10 @@ def _drug_name(term: str) -> str | None:
     return None
 
 
+# Chart shorthand for age and sex ("72F", "58M", "45yo"): it says who the patient is, not what is asked.
+_AGE_SHORTHAND = re.compile(r"(?:1[01]\d|[1-9]?\d)(?:f|m|y|yr|yo|yof|yom)")
+
+
 def _must_appear(term: str) -> bool:
     """A name the evidence must contain: a drug, gene, trial or coined name, or a year such as 2029.
 
@@ -705,7 +709,7 @@ def _must_appear(term: str) -> bool:
     """
     if term.isdigit():
         return len(term) == 4
-    if term in _ROMAN_TO_ARABIC:
+    if term in _ROMAN_TO_ARABIC or _AGE_SHORTHAND.fullmatch(term):
         return False
     if _drug_name(term):
         return True

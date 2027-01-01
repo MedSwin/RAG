@@ -2,6 +2,9 @@
 
 import asyncio
 
+import pytest
+
+from app.medswin.topical import _must_appear
 from app.retrieval.hybrid import HybridRetriever
 from app.schemas.enums import PipelineId, SourceType
 from app.schemas.evidence import CandidatePassage, QuerySpec
@@ -79,3 +82,13 @@ def test_a_chart_search_also_scores_the_question_alone():
 
 def test_a_search_without_a_chart_scores_once():
     assert _searched(QUESTION)[0][1] is None
+
+
+@pytest.mark.parametrize("shorthand", ["72F", "58M", "45yo", "3yr"])
+def test_an_age_and_sex_shorthand_need_not_appear_in_the_evidence(shorthand):
+    assert not _must_appear(shorthand.lower())
+
+
+@pytest.mark.parametrize("name", ["brca1", "cox-2", "18f-fdg", "250mg-x", "p53"])
+def test_a_coined_name_with_digits_still_must_appear(name):
+    assert _must_appear(name)
